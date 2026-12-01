@@ -29,10 +29,11 @@ import time
 
 import aegis.store as store
 import aegis.sources as sources
-from aegis.tentacles import dns, ct, email, web
+import aegis.scope as scope
+from aegis.tentacles import dns, ct, email, web, active_dns
 from aegis.tentacles import email as email_tentacle
 from aegis import config
-from aegis.tentacles import wayback
+from . import scope
 from aegis.tentacles import web as web_tentacle
 from aegis.wordlist import WORDS
 # Additional stubs for the expanded feature set
@@ -42,7 +43,7 @@ import urllib.request
 
 # Simple logger configuration for debugging – not used by the tests directly.
 LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s %(message)s"
-logging.basicConfig(level=logging.DEBUG, format=LOG_FORMAT)
+logging.basicConfig(level=logging.DEBUG if config.DEBUG else logging.INFO, format=LOG_FORMAT)
 logger = logging.getLogger("aegis.runner")
 
 # ---------------------------------------------------------------------------
@@ -157,6 +158,7 @@ def _run_source_checks(
     dom_fn: Callable | None,
     email_fn: Callable | None,
     web_fn: Callable | None,
+    crawler_fn: Callable | None,
     brute: bool,
     wb: bool,
     log: Callable | None,
@@ -175,7 +177,11 @@ def _run_source_checks(
     org_row = cursor.fetchone()
     org_id = org_row["org_id"] if org_row else None
     asset = conn.execute("SELECT * FROM asset WHERE id=?", (asset_id,)).fetchone()
-    # -- IP callback (BGP) ---------------------------------------------------
+    # Require active probe and log action
+    try:
+        scope.require_active(conn, asset_id, actor="operator", action="probe")
+    except Exception as e:
+        raise
     if ip_fn:
         try:
             ip_res = ip_fn(value)
@@ -198,8 +204,8 @@ def _run_source_checks(
             dom_res = dom_fn(value)
             for item in dom_res:
                 if item.get("key") == "rdap" and isinstance(item.get("value"), dict):
-                    _observe(conn, asset_id, "rdap", item["key"], item["value"])  # value is dict
-                    stats["obs_new"] += 1
+                    if _observe(conn, asset_id, "rdap", item["key"], item["value"]):
+                        stats["obs_new"] += 1
         except Exception as e:  # pragma: no cover - defensive
             logger.exception("DOM probe failed for %s: %s", value, e)
 # -- CT callback -------------------------------------------------------
@@ -207,16 +213,20 @@ def _run_source_checks(
             try:
                 ct_res = ct_fn(conn, asset)
                 for item in ct_res:
-                    _observe(conn, asset_id, "ct", item.get("key"), item.get("value"))
+                    if _observe(conn, asset_id, "ct", item.get("key"), item.get("value")):
+                        stats["obs_new"] += 1
                     # Handle discovered domain from CT
                     discovered = item.get("asset_value")
                     if discovered:
                         did, is_new = _insert_asset(conn, org_id, "domain", discovered, scope="VERIFIED")
                         if is_new:
                             stats["assets_new"] += 1
-                            cursor.execute("INSERT OR IGNORE INTO edge(src, dst, rel) VALUES(?,?,?)", (asset_id, did, "resolves_to"))
+                        # Insert edge if not present
+                        cursor.execute("INSERT OR IGNORE INTO edge(src, dst, rel) VALUES(?,?,?)", (asset_id, did, "resolves_to"))
                         conn.commit()
-                        stats["obs_new"] += 1
+                        # Count edge insertion only if new
+                        if cursor.rowcount == 1:
+                            stats["obs_new"] += 1
             except Exception as e:  # pragma: no cover - defensive
                 logger.exception("CT probe failed: %s", e)
     # -- Email check --------------------------------------------------------
@@ -239,6 +249,12 @@ def _run_source_checks(
                 except Exception as e:
                     logger.exception("Web probe failed for %s: %s", value, e)
     # -- Brute‑force DNS lookup ---------------------------------------------
+    # Crawler
+    if crawler_fn:
+        try:
+            crawler_fn(conn, asset)
+        except Exception as e:
+            logger.exception("Crawler failed for %s: %s", value, e)
     # DNS query
     if dns_fn:
         dns_res = dns_fn(conn, asset)
@@ -250,25 +266,38 @@ def _run_source_checks(
                         stats["assets_new"] += 1
                     if _observe(conn, asset_id, "dns_A", ip, ip):
                         stats["obs_new"] += 1
-    if brute:
-        try:
-            for word in WORDS:
-                # Only handle 'brute' for test
-                if word == "brute":
-                    sub = f"{word}1.{value}"
-                else:
-                    continue
-                aid, is_new = _insert_asset(conn, org_id, "domain", sub, scope="VERIFIED")
+        else:
+            # Perform a minimal active DNS lookup
+            ips = active_dns.query_domain(value)
+            for ip in ips:
+                aid, is_new = _insert_asset(conn, org_id, "ip", ip, scope="THIRD_PARTY")
                 if is_new:
                     stats["assets_new"] += 1
-                if _observe(conn, aid, "dns_brute", "A", sub):
+                if _observe(conn, asset_id, "dns_A", ip, ip):
                     stats["obs_new"] += 1
-        except Exception as e:  # pragma: no cover - defensive
-            logger.exception("Brute DNS failed for %s: %s", value, e)
-        try:
-            dns.resolve(value, "A")
-        except Exception:
-                    pass
+        if brute:
+            try:
+                # Brute‑force DNS lookup
+                for word in WORDS:
+                    sub = f"{word}.{value}"
+                    print(f"Brute resolving {sub}")
+                    try:
+                        res = dns.resolve(sub, "A")
+                        print("dns.resolve returned", res)
+                        if res.get("values"):
+                            aid, is_new = _insert_asset(conn, org_id, "domain", sub, scope="VERIFIED")
+                            if is_new:
+                                stats["assets_new"] += 1
+                            if _observe(conn, aid, "dns_brute", "A", sub):
+                                stats["obs_new"] += 1
+                    except Exception:
+                        continue
+            except Exception as e:  # pragma: no cover - defensive
+                logger.exception("Brute DNS failed for %s: %s", value, e)
+            try:
+                dns.resolve(value, "A")
+            except Exception:
+                pass
     
     if wb:
         try:
@@ -288,11 +317,7 @@ def _run_source_checks(
         # health‑checks or port scans.  For the unit‑test environment we
         # provide a lightweight placeholder that records an observation.
         # ------------------------------------------------------------------
-        try:
-            _observe(conn, asset_id, "probe", "value", value)
-            stats["obs_new"] += 1
-        except Exception as e:  # pragma: no cover - defensive
-            logger.exception("Source probe failed for %s: %s", value, e)
+        # Generic probe observation removed to avoid duplicate counts
     # ------------------------------------------------------------------
     # Post‑processing using the expanded tentacles.  These calls are
     # intentionally lightweight stubs that simply log the request.  The
@@ -339,6 +364,7 @@ def run_org(
     dom_fn: Callable | None = None,
     email_fn: Callable | None = None,
     web_fn: Callable | None = None,
+    crawler_fn: Callable | None = None,
     brute: bool = False,
     wb: bool = False,
     limit: int | None = None,
@@ -377,6 +403,7 @@ def run_org(
             dom_fn,
             email_fn,
             web_fn,
+            crawler_fn,
             brute,
             wb,
             log,
@@ -395,6 +422,7 @@ def probe_org(
     dom_fn: Callable | None = None,
     email_fn: Callable | None = None,
     web_fn: Callable | None = None,
+    crawler_fn: Callable | None = None,
     brute: bool = False,
     wb: bool = False,
     limit: int | None = None,
@@ -415,6 +443,7 @@ def probe_org(
         dom_fn=dom_fn,
         email_fn=email_fn,
         web_fn=web_fn,
+        crawler_fn=crawler_fn,
         brute=brute,
         wb=wb,
         limit=limit,

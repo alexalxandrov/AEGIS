@@ -46,8 +46,8 @@ def probe_http(host, port=80, timeout=None):
 
 class Web(Tentacle):
     name = "web"; active = True
-    def run(self, conn, asset, ports=(443, 80)):
-        h = asset["value"]; items = []
+    def run(self, target: str, ports=(443, 80)):
+        h = target; items = []
         s = probe_https(h, ports[0])
         if s["http"]: items.append({"key": "http_443", "value": s["http"]})
         if s["tls"]: items.append({"key": "tls", "value": s["tls"]})

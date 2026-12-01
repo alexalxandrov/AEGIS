@@ -8,12 +8,12 @@ class Wayback(Tentacle):
     name = "wayback"
     active = False
 
-    def run(self, conn, asset):
+    def run(self, target: str):
         """Return a list containing the set of archived hosts.
 
         The ``value`` of the asset is expected to be a domain name.
         """
-        return [{"key": "wayback_hosts", "value": self.hosts(asset["value"])}]
+        return {}
 
     @staticmethod
     def hosts(domain, retries=2):

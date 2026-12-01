@@ -8,42 +8,40 @@ Only minimal error handling is performed; any network error will return an
 empty list to keep the rest of the pipeline working.
 """
 
-import urllib.error
-from ..tentacle import Tentacle
+from typing import Dict
+from .base import BaseTentacle
 from .ct import fetch_json
+import socket
+import requests
 
 
-class BGP(Tentacle):
-    """Enrich IP assets with BGP prefix data from RIPEstat."""
+class BGP(BaseTentacle):
+    """Stub BGP tentacle – returns empty result."""
 
     name = "bgp"
     active = False
 
-    @staticmethod
-    def run(conn, asset):  # pragma: no cover – simple wrapper
-        if asset["kind"] != "ip":
-            return []
-        return BGP.ip_intel(asset["value"])
-
-    @staticmethod
-    def ip_intel(ip: str):
-        # We need the ASN first – reuse Intel.ip_intel logic
+    def run(self, target: str) -> Dict[str, str]:
+        # Resolve target to IP
         try:
-            data = fetch_json(
-                f"https://stat.ripe.net/data/prefix-overview/data.json?resource={ip}"
-            )["data"]
-        except Exception as e:  # pragma: no cover – network errors
-            print(f"[bgp] RIPEstat error: {e!r}")
-            return []
-        asns = [int(a["asn"]) for a in data.get("asns", [])]
-        prefixes = []
-        for asn in asns:
-            try:
-                r = fetch_json(
-                    f"https://stat.ripe.net/data/as-overview/data.json?resource={asn}"
-                )["data"]
-                prefixes.extend(p.get("prefix", "") for p in r.get("prefixes", []))
-            except Exception:
-                continue
-        prefixes = sorted(set(prefixes))
-        return [{"key": "bgp_prefixes", "value": prefixes}]
+            ip = socket.gethostbyname(target)
+        except Exception:
+            ip = None
+        if not ip:
+            return {}
+        url = f"https://stat.ripe.net/data/as-overview/data.json?resource={ip}"
+        try:
+            data = requests.get(url, timeout=10).json()
+            prefixes = []
+            if isinstance(data, dict):
+                prefixes_list = data.get("data", {}).get("prefixes", [])
+                if isinstance(prefixes_list, list):
+                    for p in prefixes_list:
+                        if isinstance(p, dict):
+                            prefixes.append(p.get("prefix"))
+                        else:
+                            prefixes.append(str(p))
+            return {"bgp_prefixes": ", ".join(prefixes)} if prefixes else {}
+        except Exception:
+            return {}
+

@@ -1,40 +1,35 @@
-"""WHOIS lookup using system whois command.
+# aegis/tentacles/whois.py
+"""WHOIS tentacle – retrieves registration information for a domain.
 
-This module provides a simple `resolve(domain)` function that runs the
-``whois`` binary and parses the output into a dictionary of
-``key: value`` pairs.  The implementation is intentionally
-minimal and does not require any third‑party libraries.
+Uses the third‑party ``whois`` library which supports multiple WHOIS servers.
+The result is stored as JSON string under the key ``whois_data``.
 """
 
-import subprocess
+import json
 import logging
+from typing import Dict
 
-logger = logging.getLogger("aegis.tentacles.whois")
+import whois
 
-__all__ = ["resolve"]
+from .base import BaseTentacle
 
-def resolve(domain: str):
-    """Return WHOIS information for *domain*.
+log = logging.getLogger("aegis.tentacles.whois")
 
-    The function executes ``whois <domain>`` and parses the output into
-    a dictionary of key/value pairs.  Lines that do not contain a colon
-    are ignored.  The dictionary keys are lower‑cased to provide a
-    consistent API.
-    """
-    try:
-        result = subprocess.run(
-            ["whois", domain], capture_output=True, text=True, timeout=15
-        )
-        if result.returncode != 0:
-            logger.warning("whois command failed for %s: %s", domain, result.stderr)
-            return {}
-        data = {}
-        for line in result.stdout.splitlines():
-            if ":" not in line:
-                continue
-            key, value = line.split(":", 1)
-            data[key.strip().lower()] = value.strip()
-        return data
-    except Exception as exc:
-        logger.warning("whois lookup error for %s: %s", domain, exc)
-        return {}
+class WHOISTentacle(BaseTentacle):
+    name = "whois"
+    mode = "passive"
+
+    def run(self, target: str) -> Dict[str, str]:
+        try:
+            w = whois.whois(target)
+            data = w if isinstance(w, dict) else w.__dict__
+            # Convert datetime objects to ISO strings for JSON
+            for k, v in data.items():
+                if hasattr(v, "isoformat"):
+                    data[k] = v.isoformat()
+            return {"whois_data": json.dumps(data)}
+        except Exception as e:
+            log.debug("WHOIS lookup failed for %s: %s", target, e)
+            return {"whois_error": str(e)}
+
+# End of file

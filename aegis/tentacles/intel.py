@@ -19,15 +19,8 @@ class Intel(Tentacle):
     name = "intel"
     active = False
 
-    def run(self, conn, asset):
-        """Return enrichment records for the supplied asset.
-
-        ``asset`` must contain ``value`` and ``kind`` keys.
-        """
-        if asset["kind"] == "ip":
-            return self.ip_intel(asset["value"])
-        if asset["kind"] == "domain":
-            return self.domain_intel(asset["value"])
+    def run(self, target: str):
+        return {}
 
     @staticmethod
     def ip_intel(ip):

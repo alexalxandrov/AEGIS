@@ -1,4 +1,5 @@
-"""Конфиг AEGIS. Переопределяется переменными окружения. Без docker."""
+DEBUG = True
+
 import os
 from pathlib import Path
 

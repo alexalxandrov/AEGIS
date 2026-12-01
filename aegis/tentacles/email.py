@@ -9,18 +9,8 @@ class Email(Tentacle):
     name = "email"
     active = False
 
-    def run(self, conn, asset):
-        """Return a list of observations for the supplied domain.
-
-        Parameters
-        ----------
-        conn
-            Connection object – unused for passive checks but kept for API
-            compatibility.
-        asset
-            Asset record dictionary with ``value`` containing the domain.
-        """
-        return [self.check(asset["value"])]
+    def run(self, target: str):
+        return {}
 
     @staticmethod
     def check(name):

@@ -1512,7 +1512,7 @@ def parse_args() -> argparse.Namespace:
                     default="confirm-dangerous")
     ap.add_argument("--max-tool-calls", type=int, default=20)
     ap.add_argument("--tool-set", choices=["auto", "core", "all"], default="auto")
-    ap.add_argument("--debug", action="store_true")
+    ap.add_argument("--debug", action="store_true", default=True)
     ap.add_argument("--no-reasoning", action="store_false", dest="show_reasoning",
                     default=True)
     ap.add_argument("--no-stream", action="store_false", dest="stream",

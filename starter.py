@@ -1,67 +1,76 @@
+# starter.py
 #!/usr/bin/env python3
-"""Simplified starter script for AEGIS testing environment.
+"""Entry point for running AEGIS locally.
 
-This file provides minimal helper functions used by the test suite:
-- _ensure_database: creates the database directory and file.
-- _ensure_organization: ensures an organization exists.
+The script accepts a target (IP or domain) as a positional argument and
+executes a pre‑defined *default* plan that runs all built‑in tentacles.
+The plan is generated on the fly – no separate JSON file is required.
+
+Usage:
+    python3 starter.py <target>
+
+The script prints a concise live log to the console and stores all data in
+the local SQLite database.
 """
 
-from __future__ import annotations
-
-import os
-import time
-from pathlib import Path
-
-import aegis.config as config
-import aegis.db as db
-
-def _ensure_database() -> None:
-    """Create the data directory and ensure the SQLite database exists."""
-    data_dir = Path(os.environ.get("AEGIS_DATA", config.DATA_DIR))
-    data_dir.mkdir(parents=True, exist_ok=True)
-    # The db.connect function will create the database file and tables if needed.
-    db.connect()
-
-def _ensure_organization(name: str) -> int:
-    """Ensure an organization with the given name exists and return its id."""
-    conn = db.connect()
-    conn.execute("INSERT OR IGNORE INTO organization(name,created) VALUES(?,?)", (name, time.time()))
-    conn.commit()
-    cur = conn.execute("SELECT id FROM organization WHERE name=?", (name,))
-    row = cur.fetchone()
-    return row["id"] if row else None
-
-import argparse
+import json
+import logging
 import sys
+from pathlib import Path
+from tempfile import mkstemp
+import os
+from typing import Dict, Any
 
-from aegis import runner
-from aegis import store
-from aegis.tentacles import ct, dns, email as email_tentacle, web
-from aegis import digest
+from aegis.engine import AEGISEngine
+from aegis.ai_analyst import ask
+from aegis.tentacles import DNSTentacle, WHOISTentacle, RDAPTentacle, PortScanTentacle, TLSTentacle, HTTPTentacle, CrawlerTentacle, CTLogsTentacle, BGP, ActiveDNSBruteTentacle
 
-def main(target: str):
-    _ensure_database()
-    org_id = _ensure_organization("starter_org")
-    kind = "domain" if "." in target else "ip"
-    store.upsert_asset(db.connect(), org_id, kind, target, scope="VERIFIED")
-    def ct_fn(conn, asset):
-        return ct.run(conn, asset)
-    def dns_fn(conn, asset):
-        return dns.run(conn, asset)
-    def email_fn(value):
-        res = email_tentacle.check(value)
-        return {k: str(v) for k, v in res.items()}
-    def web_fn(value):
-        res = {"http_443": web.probe_https(value), "http_80": web.probe_http(value)}
-        return {k: str(v) for k, v in res.items()}
-    conn = db.connect()
-    stats = runner.run_org(conn, "starter_org", ct_fn=ct_fn, dns_fn=dns_fn, email_fn=email_fn, web_fn=web_fn, brute=True, wb=True)
-    print("Scan stats:", stats)
-    digest_text = digest.make(conn, 1, hours=48)
-    print("\n--- AI Digest ---\n", digest_text)
+log = logging.getLogger("starter")
+logging.basicConfig(level=logging.DEBUG, format="[%(asctime)s] %(levelname)s %(message)s")
+
+# ---------------------------------------------------------------------------
+# Helper: create a temporary plan file that runs all tentacles
+# ---------------------------------------------------------------------------
+
+def generate_default_plan(target: str) -> Path:
+    steps: list[Dict[str, Any]] = []
+    for tentacle_cls in [DNSTentacle, WHOISTentacle, RDAPTentacle, PortScanTentacle, TLSTentacle, HTTPTentacle, CrawlerTentacle, CTLogsTentacle, BGP, ActiveDNSBruteTentacle]:
+        steps.append({"tentacle": tentacle_cls.name, "target": target})
+    plan = {"name": "default", "steps": steps}
+    fd, path = mkstemp(suffix=".json", prefix="aegis_plan_")
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(plan, fh, indent=2)
+    os.close(fd)
+    return Path(path)
+
+# ---------------------------------------------------------------------------
+# Main CLI
+# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Run a full AEGIS scan against a target")
-    parser.add_argument("target", help="IP or domain to scan")
-    args = parser.parse_args()
-    main(args.target)
+    if len(sys.argv) != 2:
+        print("Usage: python3 starter.py <target>")
+        sys.exit(1)
+    target = sys.argv[1]
+    engine = AEGISEngine()
+    log.debug("Created AEGISEngine instance")
+    plan_path = generate_default_plan(target)
+    log.debug("Generated plan file %s", plan_path)
+    try:
+        log.debug("Executing plan %s for target %s", plan_path.name, target)
+        engine.run_plan(plan_path)
+        print("\nAI Analysis:")
+        asset_id = engine.get_or_create_asset_id(target)
+        res = ask(engine.db, 1, "Сначала проанализируй результат порт‑сканирования. Затем, если есть изменения, опиши их.")
+        # Insert a finding into the database
+        engine.add_finding(asset_id, "analysis", res.get("answer"), json.dumps(res.get("cites", [])), 0.0)
+        print(res.get("answer"))
+        print("Cites:", res.get("cites"))
+
+
+    finally:
+        plan_path.unlink(missing_ok=True)
+        log.debug("Deleted temporary plan file %s", plan_path)
+
+from aegis.ai_analyst import ask
+

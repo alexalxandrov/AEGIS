@@ -1,111 +1,47 @@
-"""TLS‑analysis tentacle.
+# aegis/tentacles/tls.py
+"""TLS tentacle – retrieves server certificate information.
 
-This module provides a :class:`TLS` tentacle that performs lightweight
-inspection of an HTTPS endpoint.  The goal is to gather:
-
-* TLS protocol version (TLSv1.2/TLSv1.3)
-* Negotiated cipher suite
-* Optional support for TLS‑RPT and MTA‑STS by querying the respective DNS
-  TXT records.
-
-The implementation uses the standard :mod:`ssl` and :mod:`socket` modules
-and falls back gracefully when any of the optional dependencies (``dnspython``)
-are not available.
+It connects to ``target`` on port 443 (or custom ``tls_port`` from config)
+and extracts subject, issuer, validity period, SANs and supported protocols.
+The data is stored under ``tls_cert`` as JSON string.
 """
 
-from __future__ import annotations
-
-import socket
+import json
 import ssl
-from dataclasses import dataclass
-from typing import Dict, Optional
+import socket
+import logging
+from typing import Dict
 
-try:  # optional dependency for DNS‑record queries
-    import dns.resolver
-except Exception:  # pragma: no cover - dns not mandatory in test env
-    dns_resolver = None
+from .base import BaseTentacle
 
-from ..tentacle import Tentacle
+log = logging.getLogger("aegis.tentacles.tls")
 
-__all__ = ["TLS"]
+class TLSTentacle(BaseTentacle):
+    name = "tls"
+    mode = "active"
+    requires_scope = True
 
-
-def _ssl_connect(host: str, port: int = 443, timeout: float = 5.0) -> Optional[ssl.SSLSocket]:
-    """Attempt an SSL handshake and return the wrapped socket.
-
-    Returns ``None`` when the handshake fails or the socket cannot be
-    established.
-    """
-    try:
-        context = ssl.create_default_context()
-        raw_sock = socket.create_connection((host, port), timeout=timeout)
-        ssock = context.wrap_socket(raw_sock, server_hostname=host)
-        # Force a handshake so ``ssock.version`` is populated
-        ssock.do_handshake()
-        return ssock
-    except Exception:
-        return None
-
-
-def _get_cipher_info(ssock: ssl.SSLSocket) -> Dict[str, str]:
-    """Return a minimal cipher description from an established socket."""
-    cipher = ssock.cipher()
-    # cipher() returns (cipher_name, protocol, secret_bits)
-    if cipher:
-        return {"cipher": cipher[0], "protocol": cipher[1], "bits": cipher[2]}
-    return {"cipher": "unknown", "protocol": "unknown", "bits": 0}
-
-
-def _dns_txt(domain: str, record: str) -> Optional[str]:
-    """Return the first TXT record for ``record.<domain>``.
-
-    ``record`` should be the sub‑domain part, e.g. ``"_tlsrpt"``.
-    """
-    if dns_resolver is None:
-        return None
-    fqdn = f"{record}.{domain}"
-    try:
-        answers = dns_resolver.resolve(fqdn, "TXT", raise_on_no_answer=False)
-        if answers:
-            return " ".join([txt.to_text().strip('"') for txt in answers])
-    except Exception:
-        pass
-    return None
-
-
-class TLS(Tentacle):
-    """Collect TLS‑related metadata for a domain.
-
-    The :py:meth:`run` method accepts a connection object (currently unused) and
-    an ``asset`` dictionary containing at least the key ``"value"`` with the
-    domain name.
-    """
-
-    def __init__(self) -> None:
-        self.name = "tls"
-
-    def run(self, conn, asset):  # pragma: no cover - trivial wrapper
-        domain = asset.get("value")
-        if not domain:
-            return []
-        ssock = _ssl_connect(domain)
-        if ssock is None:
-            return [{"key": "tls", "value": {"valid": False, "error": "connection"}}]
-        cipher_info = _get_cipher_info(ssock)
-        # Close the socket
+    def run(self, target: str) -> Dict[str, str]:
+        port = int(self.config.get("TLS_PORT", 443)) if self.config else 443
+        timeout = float(self.config.get("TLS_TIMEOUT", 5)) if self.config else 5.0
+        cert_info = {}
         try:
-            ssock.shutdown(socket.SHUT_RDWR)
-            ssock.close()
-        except Exception:
-            pass
-        # Optional TLS‑RPT and MTA‑STS records
-        tlsrpt = _dns_txt(domain, "_tlsrpt")
-        mta_sts = _dns_txt(domain, "_mta-sts")
-        result = {
-            "cipher": cipher_info.get("cipher"),
-            "protocol": cipher_info.get("protocol"),
-            "bits": cipher_info.get("bits"),
-            "tlsrpt": tlsrpt,
-            "mta_sts": mta_sts,
-        }
-        return [{"key": "tls", "value": result}]
+            context = ssl.create_default_context()
+            with socket.create_connection((target, port), timeout=timeout) as sock:
+                with context.wrap_socket(sock, server_hostname=target) as ssock:
+                    cert = ssock.getpeercert()
+                    cert_info = {
+                        "subject": cert.get("subject", []),
+                        "issuer": cert.get("issuer", []),
+                        "notBefore": cert.get("notBefore"),
+                        "notAfter": cert.get("notAfter"),
+                        "serialNumber": cert.get("serialNumber"),
+                        "version": cert.get("version"),
+                        "fingerprint_sha256": ssock.getpeercert(binary_form=True).hex()[:64],
+                    }
+        except Exception as e:
+            log.debug("TLS scan failed for %s:%s – %s", target, port, e)
+            cert_info["error"] = str(e)
+        return {"tls_cert": json.dumps(cert_info)}
+
+# End of file
