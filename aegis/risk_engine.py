@@ -42,9 +42,13 @@ def assess_finding(c, finding_id: int):
     obs_ids = []
     if isinstance(raw_obs_ids, list):
         for candidate in raw_obs_ids:
-            try:
+            if isinstance(candidate, bool):
+                continue
+            if isinstance(candidate, int):
+                observation_id = candidate
+            elif isinstance(candidate, str) and candidate.isdecimal():
                 observation_id = int(candidate)
-            except (TypeError, ValueError):
+            else:
                 continue
             exists = c.execute(
                 "SELECT 1 FROM observation WHERE id=? AND asset_id=?",
