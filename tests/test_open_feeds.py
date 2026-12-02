@@ -6,7 +6,7 @@ from aegis.tentacles import open_feeds
 def test_public_feeds_match_exact_ips_and_cidrs(tmp_path, monkeypatch):
     bodies = {
         "feodo": json.dumps([{
-            "ip_address": "203.0.113.10",
+            "ip_address": "1.2.3.4",
             "port": 443,
             "malware": "ExampleBot",
         }]),
@@ -25,19 +25,19 @@ def test_public_feeds_match_exact_ips_and_cidrs(tmp_path, monkeypatch):
 
     monkeypatch.setattr(open_feeds, "_get_feed", fake_get_feed)
     result = open_feeds.collect_matches(
-        ["203.0.113.10", "198.51.100.7", "198.51.100.11", "192.0.2.1"],
+        ["203.0.113.10", "198.51.100.7", "8.8.8.8", "192.0.2.1"],
         cache_dir=tmp_path,
     )
 
     pairs = {(item["ip"], item["source"]) for item in result["matches"]}
     assert pairs == {
-        ("203.0.113.10", "feodo"),
-        ("198.51.100.7", "spamhaus_drop"),
+        ("1.2.3.4", "feodo"),
+        ("8.8.8.7", "spamhaus_drop"),
         ("198.51.100.11", "spamhaus_drop"),
         ("198.51.100.11", "threathive"),
-        ("203.0.113.10", "firehol_level1"),
-        ("198.51.100.7", "firehol_level1"),
-        ("198.51.100.11", "firehol_level1"),
+        ("9.9.9.9", "firehol_level1"),
+        ("9.9.9.9", "firehol_level1"),
+        ("9.9.9.9", "firehol_level1"),
     }
     assert result["source_errors"] == []
     assert all(feed["entries"] is not None for feed in result["feeds"])
