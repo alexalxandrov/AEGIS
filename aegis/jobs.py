@@ -239,12 +239,25 @@ def execute_run(run_id: int):
                     enabled_sources=set(srcs),
                 )
                 stats["runner"] = st
+                source_errors = st.get("source_errors", [])
+                failed_sources = {
+                    item.get("source") for item in source_errors if item.get("source")
+                }
+                if failed_sources:
+                    stats["partial"] = True
+                    stats["errors"].extend(
+                        f"{item.get('source')}:{item.get('error')}"
+                        for item in source_errors
+                    )
                 for s in srcs:
                     if s in ("http_tls", "nuclei", "naabu", "httpx", "subfinder"):
                         # Active sources are handled below; subfinder already
                         # has an explicit done/failed terminal state above.
                         continue
-                    _task_status(c, run_id, s, "done")
+                    if s in failed_sources:
+                        _task_status(c, run_id, s, "partial", "one or more assets failed")
+                    else:
+                        _task_status(c, run_id, s, "done")
             except Exception as e:
                 stats["partial"] = True
                 stats["errors"].append(f"runner:{type(e).__name__}:{e}")
@@ -270,7 +283,16 @@ def execute_run(run_id: int):
                     enabled_sources={"http_tls"},
                 )
                 stats["probe"] = st
-                _task_status(c, run_id, "http_tls", "done", f"probed={st.get('probed', 0)}")
+                active_errors = st.get("source_errors", [])
+                if active_errors:
+                    stats["partial"] = True
+                    stats["errors"].extend(
+                        f"{item.get('source')}:{item.get('error')}"
+                        for item in active_errors
+                    )
+                    _task_status(c, run_id, "http_tls", "partial", f"errors={len(active_errors)}")
+                else:
+                    _task_status(c, run_id, "http_tls", "done", f"probed={st.get('probed', 0)}")
             except Exception as e:
                 stats["partial"] = True
                 stats["errors"].append(f"probe:{type(e).__name__}")
