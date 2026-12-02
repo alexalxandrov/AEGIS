@@ -272,9 +272,12 @@ class ScanWorkerExecutionTests(unittest.TestCase):
         self.temp.cleanup()
 
     def _execute(self, run_id):
-        with patch("aegis.jobs._conn", side_effect=lambda: db.connect(self.path)), \\
-             patch("aegis.jobs.diff.compute", return_value=[]), \\
-             patch("aegis.jobs.diff.save", return_value=[]):
+        with ExitStack() as stack:
+            stack.enter_context(
+                patch("aegis.jobs._conn", side_effect=lambda: db.connect(self.path))
+            )
+            stack.enter_context(patch("aegis.jobs.diff.compute", return_value=[]))
+            stack.enter_context(patch("aegis.jobs.diff.save", return_value=[]))
             jobs.execute_run(run_id)
 
     def test_passive_worker_claims_its_own_task_and_completes(self):
