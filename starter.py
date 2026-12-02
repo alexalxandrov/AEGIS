@@ -365,6 +365,56 @@ def doctor(*, network: bool = True) -> dict[str, Any]:
     return report
 
 
+
+def sync_local_all(*, full_intel: bool = False) -> dict:
+    """Update all local bulk intelligence snapshots sequentially.
+
+    Each source is isolated: one failed publisher/import does not prevent the
+    remaining independent datasets from refreshing. Existing SQLite snapshots
+    are preserved by each source's staged importer.
+    """
+    from aegis.tentacles import local_geoip, local_ip_asn, local_osv_db, local_vuln_db, rir_stats
+
+    tasks = [
+        ("ip_asn", local_ip_asn.sync),
+        ("rir_stats", rir_stats.sync),
+        ("geoip", local_geoip.sync),
+        ("osv", local_osv_db.sync),
+        (
+            "nvd",
+            local_vuln_db.sync_nvd_full if full_intel else local_vuln_db.sync_nvd_recent,
+        ),
+        ("epss", local_vuln_db.sync_epss),
+    ]
+    results = {}
+    errors = {}
+    for name, function in tasks:
+        try:
+            results[name] = function()
+        except Exception as exc:
+            errors[name] = {
+                "error": type(exc).__name__,
+                "message": str(exc)[:500],
+            }
+
+    snapshots = {
+        "ip_asn": local_ip_asn.status(),
+        "rir_stats": rir_stats.status(),
+        "geoip": local_geoip.status(),
+        "osv": local_osv_db.status(),
+        "vulnerability_intel": local_vuln_db.status(),
+    }
+    return {
+        "status": "partial" if errors else "updated",
+        "full_nvd_history": bool(full_intel),
+        "results": results,
+        "errors": errors,
+        "snapshots": snapshots,
+        "geoip_attribution": local_geoip.ATTRIBUTION,
+        "geoip_attribution_url": local_geoip.ATTRIBUTION_URL,
+    }
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Run passive discovery, optionally including active collectors."
@@ -379,6 +429,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--sync-local-osv", action="store_true", help="Download/import the complete OSV vulnerability database into local SQLite")
     parser.add_argument("--sync-local-rir", action="store_true", help="Download/update consolidated NRO/RIR IPv4, IPv6 and ASN allocation records")
     parser.add_argument("--sync-local-geoip", action="store_true", help="Download/import the monthly DB-IP City Lite IPv4/IPv6 geolocation database")
+    parser.add_argument("--sync-local-all", action="store_true", help="Refresh all local bulk snapshots sequentially (NVD recent/modified + daily EPSS)")
+    parser.add_argument("--sync-local-all-full", action="store_true", help="Refresh all local bulk snapshots and build the full NVD yearly history")
     parser.add_argument("--refresh-ct-log-list", action="store_true", help="Refresh the public Certificate Transparency log list")
     parser.add_argument("--list-ct-logs", action="store_true", help="List available and selected CT logs")
     parser.add_argument("--sync-ct-log", action="append", default=[], metavar="LOG_NAME", help="Incrementally mirror one CT log; may be repeated")
@@ -419,6 +471,10 @@ if __name__ == "__main__":
                 "status": ct_mirror.status(),
             }, ensure_ascii=False, indent=2))
             raise SystemExit(0)
+        if args.sync_local_all or args.sync_local_all_full:
+            result = sync_local_all(full_intel=args.sync_local_all_full)
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            raise SystemExit(1 if result["errors"] else 0)
         if args.sync_local_geoip:
             from aegis.tentacles import local_geoip
             result = local_geoip.sync()
