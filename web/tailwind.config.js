@@ -13,6 +13,7 @@ export default {
         },
         accent: {
           DEFAULT: "#3dbeb0",
+          hover: "#35a89c",
           muted: "#2a9d92",
           dim: "#1f756d",
         },
