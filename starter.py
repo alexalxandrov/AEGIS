@@ -189,7 +189,7 @@ def doctor(*, network: bool = True) -> dict[str, Any]:
     # Python dependencies: import availability only; do not import AI modules.
     modules = (
         "fastapi", "uvicorn", "pydantic", "httpx", "requests", "bs4",
-        "dns", "whois", "yaml", "pytest",
+        "dns", "yaml", "pytest",
     )
     for module in modules:
         try:
