@@ -45,17 +45,21 @@ class Graph:
         )
         # Backfill legacy/current edges once so that the time machine can
         # reconstruct relationships recorded before event history existed.
-        self.conn.execute(
-            """INSERT INTO graph_edge_event(src,dst,rel,observed_at,active,confidence,obs_ids)
-               SELECT edge.src,edge.dst,edge.rel,
-                      COALESCE(edge.last_seen,edge.first_seen,0),1,
-                      COALESCE(edge.confidence,0.5),COALESCE(edge.obs_ids,'[]')
-               FROM edge
-               WHERE NOT EXISTS (
-                   SELECT 1 FROM graph_edge_event event
-                   WHERE event.src=edge.src AND event.dst=edge.dst AND event.rel=edge.rel
-               )"""
-        )
+        edge_table = self.conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='edge'"
+        ).fetchone()
+        if edge_table:
+            self.conn.execute(
+                """INSERT INTO graph_edge_event(src,dst,rel,observed_at,active,confidence,obs_ids)
+                   SELECT edge.src,edge.dst,edge.rel,
+                          COALESCE(edge.last_seen,edge.first_seen,0),1,
+                          COALESCE(edge.confidence,0.5),COALESCE(edge.obs_ids,'[]')
+                   FROM edge
+                   WHERE NOT EXISTS (
+                       SELECT 1 FROM graph_edge_event event
+                       WHERE event.src=edge.src AND event.dst=edge.dst AND event.rel=edge.rel
+                   )"""
+            )
 
     def add_edge(
         self, src: int, dst: int, rel: str, *, confidence: float = 0.5,
