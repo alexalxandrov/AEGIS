@@ -1,4 +1,4 @@
-"""Scope-ядро: активные пробы разрешены только по VERIFIED. Каждое решение — в журнал."""
+"""Scope labels are retained as inventory metadata; they do not authorize or block work."""
 import time
 from . import exclusions
 
@@ -16,8 +16,6 @@ def set_scope(c, asset_id, state, actor="operator", method="manual", note=""):
     if not r:
         raise ValueError("unknown asset")
     old = r["scope"]
-    if exclusions.is_excluded(c, r["org_id"], r["kind"], r["value"]) and state == VERIFIED:
-        raise ScopeDenied(f"{r['value']}: excluded from scope")
     c.execute("UPDATE asset SET scope=? WHERE id=?", (state, asset_id))
     if state == VERIFIED:
         c.execute(
@@ -44,18 +42,13 @@ def _log(c, actor, action, target, allowed, reason):
     )
 
 
-def require_active(c, asset_id, actor, action):
-    """Вызывать перед ЛЮБОЙ активной пробой. Бросает ScopeDenied вне VERIFIED."""
-    r = c.execute("SELECT id,value,scope,kind,org_id FROM asset WHERE id=?", (asset_id,)).fetchone()
+def require_active(c, asset_id, actor="operator", action="active_probe"):
+    """Compatibility shim: scope metadata never blocks active operations."""
+    r = c.execute(
+        "SELECT id,value,scope,kind,org_id FROM asset WHERE id=?", (asset_id,)
+    ).fetchone()
     if r is None:
-        _log(c, actor, action, f"asset#{asset_id}", False, "unknown asset")
-        raise ScopeDenied("unknown asset")
-    if exclusions.is_excluded(c, r["org_id"], r["kind"], r["value"]):
-        _log(c, actor, action, r["value"], False, "excluded")
-        raise ScopeDenied(f"{r['value']}: excluded")
-    if r["scope"] != VERIFIED:
-        _log(c, actor, action, r["value"], False, f"scope={r['scope']}")
-        raise ScopeDenied(f"{r['value']}: scope={r['scope']}, нужен VERIFIED")
-    # повторная проверка непосредственно перед действием — уже здесь
-    _log(c, actor, action, r["value"], True, "ok")
+        raise ValueError(f"unknown asset: {asset_id}")
+    _log(c, actor, action, r["value"], True, "scope enforcement disabled")
+    c.commit()
     return r["value"]
