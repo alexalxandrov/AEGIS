@@ -413,6 +413,77 @@ class PassiveCollectorPipelineTests(unittest.TestCase):
             ).fetchone()
             self.assertEqual(evidence["source"], "amass")
 
+    def test_public_ip_reverse_dns_adds_evidence_linked_hostname(self):
+        runner._insert_asset(
+            self.connection, 1, "ip", "8.8.8.8", scope=scope.THIRD_PARTY
+        )
+
+        def fake_cached_dns(name, record_type, resolvers):
+            if record_type == "PTR" and name == "8.8.8.8.in-addr.arpa":
+                return {"values": ["dns.google."], "errors": {}}
+            return {"values": [], "errors": {}}
+
+        with patch("aegis.runner.cached_dns", side_effect=fake_cached_dns), patch(
+            "aegis.collectors.dns_records", return_value=[]
+        ), patch("aegis.runner.ti.query_domain", return_value=None), patch(
+            "aegis.runner.passive_dns.lookup", return_value=[]
+        ):
+            result = runner.run_org(
+                self.connection,
+                "Pipeline test",
+                real_sources=True,
+                enabled_sources={"dns"},
+            )
+
+        hostname = self.connection.execute(
+            "SELECT id,scope FROM asset WHERE kind='domain' AND value='dns.google'"
+        ).fetchone()
+        self.assertIsNotNone(hostname)
+        self.assertEqual(hostname["scope"], scope.THIRD_PARTY)
+        edge = self.connection.execute(
+            """SELECT obs_ids FROM edge
+               WHERE src=(SELECT id FROM asset WHERE value='8.8.8.8')
+                 AND dst=? AND rel='reverse_resolves_to'""",
+            (hostname["id"],),
+        ).fetchone()
+        self.assertIsNotNone(edge)
+        evidence_id = json.loads(edge["obs_ids"])[0]
+        evidence = self.connection.execute(
+            "SELECT asset_id,source,key,value FROM observation WHERE id=?",
+            (evidence_id,),
+        ).fetchone()
+        source_ip = self.connection.execute(
+            "SELECT id FROM asset WHERE value='8.8.8.8'"
+        ).fetchone()
+        self.assertEqual(evidence["asset_id"], source_ip["id"])
+        self.assertEqual((evidence["source"], evidence["key"]), ("dns", "dns_PTR"))
+        self.assertEqual(json.loads(evidence["value"]), ["dns.google"])
+        self.assertEqual(result["source_errors"], [])
+
+    def test_reverse_dns_skips_private_and_special_purpose_ips(self):
+        for ip in ("192.168.1.10", "192.0.2.10", "127.0.0.1"):
+            runner._insert_asset(
+                self.connection, 1, "ip", ip, scope=scope.THIRD_PARTY
+            )
+        queried = []
+
+        def fake_cached_dns(name, record_type, resolvers):
+            queried.append((name, record_type))
+            return {"values": [], "errors": {}}
+
+        with patch("aegis.runner.cached_dns", side_effect=fake_cached_dns), patch(
+            "aegis.collectors.dns_records", return_value=[]
+        ), patch("aegis.runner.ti.query_domain", return_value=None), patch(
+            "aegis.runner.passive_dns.lookup", return_value=[]
+        ):
+            runner.run_org(
+                self.connection,
+                "Pipeline test",
+                real_sources=True,
+                enabled_sources={"dns"},
+            )
+        self.assertFalse(any(record_type == "PTR" for _, record_type in queried))
+
     def test_aaaa_records_create_ipv6_assets_and_edges(self):
         with patch("aegis.collectors.dns_tentacle.resolve", return_value={
             "values": ["2001:db8::10"]
