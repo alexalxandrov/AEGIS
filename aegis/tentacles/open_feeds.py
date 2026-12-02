@@ -56,6 +56,38 @@ FEEDS = (
         "attribution": "Blocklist.de; list metadata says generated every 30 minutes",
     },
     {
+        "name": "Blocklist.de SSH attackers",
+        "slug": "blocklist_de_ssh",
+        "url": "https://lists.blocklist.de/lists/ssh.txt",
+        "format": "ip", "ttl": 30 * 60,
+        "description": "IPs reported for SSH attacks in Blocklist.de rolling 48-hour export",
+        "attribution": "Blocklist.de; report data and list supplied as-is",
+    },
+    {
+        "name": "Blocklist.de Apache attackers",
+        "slug": "blocklist_de_apache",
+        "url": "https://lists.blocklist.de/lists/apache.txt",
+        "format": "ip", "ttl": 30 * 60,
+        "description": "IPs reported for Apache/web attacks in Blocklist.de rolling 48-hour export",
+        "attribution": "Blocklist.de; report data and list supplied as-is",
+    },
+    {
+        "name": "Blocklist.de Mail attackers",
+        "slug": "blocklist_de_mail",
+        "url": "https://lists.blocklist.de/lists/mail.txt",
+        "format": "ip", "ttl": 30 * 60,
+        "description": "IPs reported for mail/Postfix attacks in Blocklist.de rolling 48-hour export",
+        "attribution": "Blocklist.de; report data and list supplied as-is",
+    },
+    {
+        "name": "SANS DShield Top Attacking Networks",
+        "slug": "dshield_topnets",
+        "url": "https://feeds.dshield.org/feeds/block.txt",
+        "format": "dshield_cidr", "ttl": 60 * 60,
+        "description": "Top 20 attacking /24 networks seen over the previous three days; network-level indicator with broad false-positive potential",
+        "attribution": "SANS Technology Institute / Internet Storm Center; attribution required, do not resell",
+    },
+    {
         "name": "SANS DShield Top IPs",
         "slug": "dshield_topips",
         "url": "https://feeds.dshield.org/feeds/topips.txt",
@@ -186,6 +218,29 @@ def _feed_indicators(spec: dict, body: str) -> tuple[set[str], list[tuple[Any, s
             if spec["format"] == "ip":
                 # Some public IP feeds append reverse-DNS hostnames after tabs.
                 raw = raw.split()[0] if raw.split() else ""
+            if spec["format"] == "dshield_cidr":
+                # DShield block.txt is TSV: start_ip, end_ip, prefix, ...
+                columns = raw.split()
+                if len(columns) < 3:
+                    continue
+                try:
+                    start_ip = ipaddress.ip_address(columns[0])
+                    end_ip = ipaddress.ip_address(columns[1])
+                    prefix = int(columns[2])
+                    network = ipaddress.ip_network(f"{start_ip}/{prefix}", strict=False)
+                    if (
+                        start_ip.version != end_ip.version
+                        or network.network_address != start_ip
+                        or network.broadcast_address != end_ip
+                    ):
+                        continue
+                    networks.append((network, str(network)))
+                except (ValueError, TypeError):
+                    continue
+                count += 1
+                if count >= 300000:
+                    break
+                continue
             try:
                 if "/" in raw:
                     networks.append((ipaddress.ip_network(raw, strict=False), raw))
