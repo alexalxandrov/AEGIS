@@ -60,7 +60,7 @@ SQLite integrity/schema/foreign keys и доступность публичны�
 
 Стандартный passive profile дополнительно включает NVD, CISA/NSA/CIA public advisories, CIRCL/FIRST EPSS, открытые IP feeds и Common Crawl. NVD без ключа работает с более осторожным интервалом; при отсутствии CPE или CVE-индикаторов источник помечается skipped, а не выдаёт пустую находку.
 
-Для каждой seed-доменной записи профиль passive проверяет A/AAAA через DoH Cloudflare и Google, но не повторяет эту пару запросов по каждой найденной субдоменной записи. Common Crawl запускается отдельно от Wayback и обновляется не чаще раза в семь дней на домен.
+Для каждой seed-доменной записи профиль passive проверяет A/AAAA через DoH Cloudflare и Google, но не повторяет эту пару запросов по каждой найденной субдоменной записи. Common Crawl запускается отдельно от Wayback и обновляется не чаще раза в семь дней на домен. `gau` и `waybackurls` доступны как отдельные opt-in локальные адаптеры: они извлекают только исторические URL для seed-доменов, сохраняют URL/evidence, ограничивают размер вывода и не выполняют HTTP-запросы по найденным ссылкам. API-ключи и аккаунты самим бинарникам не требуются; публичные архивы сохраняют собственные ограничения.
 
 Для OSV package matching создавай package assets с PURL, например `pkg:pypi/requests@2.31.0`, `pkg:npm/%40scope%2Fname@1.2.3` или `pkg:golang/github.com/example/module@v1.0.0`. AEGIS не угадывает package/version из баннера порта или названия веб-сервера.
 
