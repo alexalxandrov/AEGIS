@@ -120,15 +120,15 @@ def test_runner_matches_package_seed_and_caches_osv_evidence():
         cve = connection.execute(
             "SELECT id,value FROM asset WHERE kind='cve_hint'"
         ).fetchone()
-        self.assertEqual(package["value"], purl)
-        self.assertEqual(cve["value"], "CVE-2024-12345")
-        self.assertEqual(collect.call_count, 1)
-        self.assertEqual(first["osv_checked"], 1)
-        self.assertEqual(second["osv_cached"], 1)
+        assert package["value"] == purl
+        assert cve["value"] == "CVE-2024-12345"
+        assert collect.call_count == 1
+        assert first["osv_checked"] == 1
+        assert second["osv_cached"] == 1
         edge = connection.execute(
             "SELECT rel FROM edge WHERE src=? AND dst=?",
             (package["id"], cve["id"]),
         ).fetchone()
-        self.assertEqual(edge["rel"], "osv_package_vulnerability")
+        assert edge["rel"] == "osv_package_vulnerability"
     finally:
         connection.close()
