@@ -19,6 +19,7 @@ from .tentacles import open_feeds as open_feeds_tentacle
 from .tentacles import local_ip_asn as local_ip_asn_tentacle
 from .tentacles import sslbl as sslbl_tentacle
 from .tentacles import local_osv_db as local_osv_tentacle
+from .tentacles import rir_stats as rir_stats_tentacle
 
 log = logging.getLogger("aegis.collectors")
 
@@ -139,6 +140,21 @@ def local_ip_asn_mappings(ip_values) -> CollectorItems:
         return CollectorItems(source_errors=[_source_error("local_ip2asn", exc)])
 
 
+
+def local_rir_stats_mappings(ip_values) -> CollectorItems:
+    """Resolve inventory IPs to official NRO/RIR allocation records locally."""
+    try:
+        payload = rir_stats_tentacle.lookup_many(ip_values)
+        items = [
+            {"key": "allocation", "asset_value": row["ip"], "value": row}
+            for row in (payload.get("items") or [])
+            if isinstance(row, dict) and row.get("ip")
+        ]
+        return CollectorItems(items, payload.get("source_errors") or [])
+    except Exception as exc:
+        return CollectorItems(source_errors=[_source_error("local_rir_stats", exc)])
+
+
 def vulnerability_enrichment(cve_ids) -> CollectorItems:
     """Read CVE and EPSS enrichment from the local NVD/EPSS SQLite snapshot."""
     try:
@@ -211,5 +227,5 @@ def sslbl_certificate_matches(fingerprints, *, cache_dir=None, timeout: float = 
 __all__ = [
     "CollectorItems", "certificate_names", "dns_records",
     "cpe_vulnerabilities", "public_government_advisories",
-    "vulnerability_enrichment", "public_feed_matches", "osv_package_vulnerabilities", "sslbl_certificate_matches", "local_ip_asn_mappings",
+    "vulnerability_enrichment", "public_feed_matches", "osv_package_vulnerabilities", "sslbl_certificate_matches", "local_ip_asn_mappings", "local_rir_stats_mappings",
 ]
