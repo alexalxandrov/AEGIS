@@ -315,6 +315,40 @@ class ScanWorkerExecutionTests(unittest.TestCase):
             self.assertEqual((unrelated["status"], unrelated["attempts"]), ("queued", 0))
             self.assertEqual(source_task["status"], "done")
             self.assertIsNotNone(source_task["finished"])
+            progress = check.execute(
+                "SELECT progress_done,progress_total FROM scan_run WHERE id=?", (run_id,)
+            ).fetchone()
+            self.assertEqual((progress["progress_done"], progress["progress_total"]), (1, 1))
+        finally:
+            check.close()
+
+
+    def test_cancelled_worker_finalizes_remaining_source_tasks(self):
+        run_id = jobs.create_run(
+            self.connection, 1, mode="passive", source_names=["rdap", "dns"]
+        )
+        self.connection.close()
+        with patch("aegis.jobs._cancelled", return_value=True):
+            self._execute(run_id)
+
+        check = db.connect(self.path)
+        try:
+            run = check.execute(
+                "SELECT status,progress_done,progress_total FROM scan_run WHERE id=?",
+                (run_id,),
+            ).fetchone()
+            statuses = [
+                row["status"] for row in check.execute(
+                    "SELECT status FROM scan_task WHERE run_id=? ORDER BY source", (run_id,)
+                )
+            ]
+            task = check.execute(
+                "SELECT status FROM task WHERE run_id=? AND kind='scan'", (run_id,)
+            ).fetchone()
+            self.assertEqual(run["status"], "cancelled")
+            self.assertEqual(statuses, ["cancelled", "cancelled"])
+            self.assertEqual((run["progress_done"], run["progress_total"]), (2, 2))
+            self.assertEqual(task["status"], "cancelled")
         finally:
             check.close()
 
