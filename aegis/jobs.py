@@ -106,7 +106,12 @@ def create_run(c, org_id, mode="passive", source_names=None, limit=300, brute=Fa
 
 
 def _default_sources(mode):
-    base = ["crt.sh", "dns", "wayback", "common_crawl", "doh", "email_policy", "rdap", "ripestat", "internetdb", "ipinfo", "team_cymru", "sslbl_cert", "nvd", "gov_advisories", "vuln_intel", "osv_packages", "public_feeds"]
+    # Local-first, credential-free intelligence sources. Archive APIs and
+    # per-object provider lookups are deliberately not part of the default run.
+    base = [
+        "crt.sh", "dns", "email_policy", "local_ip2asn", "sslbl_cert",
+        "nvd", "gov_advisories", "vuln_intel", "osv_packages", "public_feeds",
+    ]
     if mode in ("active", "full"):
         base += ["http_tls", "network_scan"]
     return base
@@ -246,95 +251,16 @@ def execute_run(run_id: int):
                 raise InterruptedError("cancelled")
 
             # Passive discovery via the exact source selection.
-            if any(s in srcs for s in ("crt.sh", "dns", "wayback", "common_crawl", "doh", "email_policy", "rdap", "ripestat", "internetdb", "ipinfo", "team_cymru", "sslbl_cert", "subfinder", "assetfinder", "amass", "nvd", "whois", "gov_advisories", "vuln_intel", "osv_packages", "public_feeds", "gau", "waybackurls")):
+            if any(s in srcs for s in ("crt.sh", "dns", "email_policy", "local_ip2asn", "sslbl_cert", "nvd", "gov_advisories", "vuln_intel", "osv_packages", "public_feeds")):
                 _task_status(c, run_id, "crt.sh" if "crt.sh" in srcs else srcs[0], "running")
                 _set_stage(c, run_id, "passive_discovery", message="passive discovery")
                 try:
-                    if "subfinder" in srcs:
-                        try:
-                            from .tentacles import pd_tools
-                            n = pd_tools.enrich_subfinder(c, run["org_id"], org["name"])
-                            stats["subfinder"] = n
-                            _task_status(c, run_id, "subfinder", "done", f"hosts+={n}")
-                        except Exception as e:
-                            stats["partial"] = True
-                            stats["errors"].append(f"subfinder:{type(e).__name__}")
-                            _task_status(c, run_id, "subfinder", "failed", type(e).__name__)
-
-                    if "assetfinder" in srcs:
-                        try:
-                            from .tentacles import pd_tools
-                            result = pd_tools.enrich_assetfinder(c, run["org_id"], limit=limit)
-                            stats["assetfinder"] = result.get("assets_new", 0)
-                            assetfinder_errors = result.get("source_errors", [])
-                            if assetfinder_errors:
-                                stats["partial"] = True
-                                stats["errors"].extend(
-                                    f"assetfinder:{item.get('error')}"
-                                    for item in assetfinder_errors
-                                )
-                                _task_status(c, run_id, "assetfinder", "partial", f"errors={len(assetfinder_errors)}")
-                            else:
-                                _task_status(c, run_id, "assetfinder", "done", f"hosts+={stats['assetfinder']}")
-                        except FileNotFoundError:
-                            _task_status(c, run_id, "assetfinder", "skipped", "assetfinder binary is not installed")
-                        except Exception as e:
-                            stats["partial"] = True
-                            stats["errors"].append(f"assetfinder:{type(e).__name__}")
-                            _task_status(c, run_id, "assetfinder", "failed", type(e).__name__)
-
-                    for archive_source in ("gau", "waybackurls"):
-                        if archive_source not in srcs:
-                            continue
-                        try:
-                            from .tentacles import pd_tools
-                            result = pd_tools.enrich_archive_urls(
-                                c, run["org_id"], archive_source, limit=limit
-                            )
-                            stats[archive_source] = result.get("urls_seen", 0)
-                            archive_errors = result.get("source_errors", [])
-                            if archive_errors:
-                                stats["partial"] = True
-                                stats["errors"].extend(
-                                    f"{archive_source}:{item.get('error')}"
-                                    for item in archive_errors
-                                )
-                                _task_status(c, run_id, archive_source, "partial", f"errors={len(archive_errors)}")
-                            else:
-                                _task_status(c, run_id, archive_source, "done", f"urls+={stats[archive_source]}")
-                        except FileNotFoundError:
-                            _task_status(c, run_id, archive_source, "skipped", f"{archive_source} binary is not installed")
-                        except Exception as e:
-                            stats["partial"] = True
-                            stats["errors"].append(f"{archive_source}:{type(e).__name__}")
-                            _task_status(c, run_id, archive_source, "failed", type(e).__name__)
-
-                    if "amass" in srcs:
-                        try:
-                            from .tentacles import pd_tools
-                            result = pd_tools.enrich_amass(c, run["org_id"], org["name"], limit=limit)
-                            stats["amass"] = result.get("assets_new", 0)
-                            amass_errors = result.get("source_errors", [])
-                            if amass_errors:
-                                stats["partial"] = True
-                                stats["errors"].extend(
-                                    f"amass:{item.get('error')}"
-                                    for item in amass_errors
-                                )
-                                _task_status(c, run_id, "amass", "partial", f"errors={len(amass_errors)}")
-                            else:
-                                _task_status(c, run_id, "amass", "done", f"hosts+={stats['amass']}")
-                        except Exception as e:
-                            stats["partial"] = True
-                            stats["errors"].append(f"amass:{type(e).__name__}")
-                            _task_status(c, run_id, "amass", "failed", type(e).__name__)
-
                     st = runner.run_org(
                         c,
                         org["name"],
                         limit=limit,
                         brute=brute,
-                        wb=wayback and "wayback" in srcs,
+                        wb=False,
                         real_sources=True,
                         enabled_sources=set(srcs),
                     )
@@ -351,7 +277,7 @@ def execute_run(run_id: int):
                             for item in source_errors
                         )
                     for source_name in srcs:
-                        if source_name in ("http_tls", "nuclei", "naabu", "httpx", "subfinder", "assetfinder", "amass", "gau", "waybackurls", "dns_brute", "crawler", "network_scan"):
+                        if source_name in ("http_tls", "nuclei", "naabu", "httpx", "dns_brute", "crawler", "network_scan"):
                             continue
                         if source_name in skipped_sources:
                             _task_status(c, run_id, source_name, "skipped", "no matching CPE assets")
@@ -448,9 +374,9 @@ def execute_run(run_id: int):
                 raise InterruptedError("cancelled")
 
             integrated = {
-                "crt.sh", "dns", "wayback", "common_crawl", "doh", "email_policy", "rdap",
-                "ripestat", "internetdb", "ipinfo", "team_cymru", "sslbl_cert", "subfinder", "assetfinder", "amass", "nvd", "whois", "gov_advisories", "vuln_intel", "osv_packages", "public_feeds", "http_tls",
-                "network_scan", "dns_brute", "crawler", "gau", "waybackurls",
+                "crt.sh", "dns", "email_policy", "local_ip2asn", "sslbl_cert",
+                "nvd", "gov_advisories", "vuln_intel", "osv_packages", "public_feeds",
+                "http_tls", "network_scan", "dns_brute", "crawler",
             }
             for source_name in srcs:
                 if source_name not in integrated:
