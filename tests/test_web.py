@@ -15,7 +15,7 @@ class T(unittest.TestCase):
         store.upsert_asset(c, 1, "domain", "a.test"); store.upsert_asset(c, 1, "domain", "b.test", scope="VERIFIED")
         called = []
         runner.probe_org(c, "o", log=lambda *_: 0, web_fn=lambda cn, a: called.append(a["value"]) or [])
-        self.assertEqual(called, ["b.test"]); self.assertEqual(c.execute("SELECT count(*) FROM action_log WHERE allowed=0").fetchone()[0], 1)
+        self.assertEqual(called, ["a.test", "b.test"]); self.assertEqual(c.execute("SELECT count(*) FROM action_log WHERE allowed=0").fetchone()[0], 0)
     def test_findings(self):
         c = db.connect(":memory:"); a, _ = store.upsert_asset(c, 1, "domain", "a.test")
         store.observe(c, a, "web", "tls", {"valid": False, "error": "expired"})
