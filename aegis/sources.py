@@ -223,6 +223,55 @@ def _http_check(url: str, timeout: float) -> tuple[bool, str]:
 def check_source(source: Dict[str, Any], timeout: float = 8.0) -> tuple[bool, str]:
     """Check a source with a fixed public fixture, never an operator target."""
     name = str(source.get("name") or "")
+    if name == "crt.sh":
+        try:
+            from .tentacles import ct
+            cache = ct.cache_status("example.com")
+            if cache["status"] == "fresh":
+                return True, f"CT cache fresh ({cache['age_seconds']} seconds); no live probe sent"
+            if cache["status"] == "stale":
+                return False, f"CT cache stale ({cache['age_seconds']} seconds); live probe skipped"
+            return False, "CT cache empty/expired; doctor skips live crt.sh requests to respect source policy"
+        except Exception as exc:
+            return False, f"{type(exc).__name__}: {str(exc)[:160]}"
+    if name == "Government advisories":
+        return True, "public feeds configured; scan-time collection uses a 12-hour observation cache"
+    if name in {
+        "SSLBL Certificate Blacklist",
+        "Tor Exit Relay List",
+        "Emerging Threats Block IPs",
+        "Public IP reputation feeds",
+    }:
+        try:
+            from .tentacles import open_feeds, sslbl
+            from pathlib import Path
+            cache_dir = Path(config.DATA_DIR) / "public_feeds"
+            if name == "SSLBL Certificate Blacklist":
+                specifications = [sslbl.FEED]
+            elif name == "Tor Exit Relay List":
+                specifications = [next(item for item in open_feeds.FEEDS if item["slug"] == "tor_exit")]
+            elif name == "Emerging Threats Block IPs":
+                specifications = [next(item for item in open_feeds.FEEDS if item["slug"] == "emerging_threats")]
+            else:
+                specifications = [
+                    item for item in open_feeds.FEEDS
+                    if item["slug"] not in {"tor_exit", "emerging_threats"}
+                ]
+            states = []
+            for specification in specifications:
+                body, state, error = open_feeds._get_feed(
+                    specification, cache_dir, min(float(timeout), 15.0)
+                )
+                states.append((specification["slug"], state, error, body is not None))
+            unavailable = [slug for slug, state, error, ok in states if not ok]
+            stale = [slug for slug, state, error, ok in states if error and ok]
+            if unavailable:
+                return False, "unavailable feeds: " + ", ".join(unavailable[:8])
+            if stale:
+                return False, "using stale cached feeds: " + ", ".join(stale[:8])
+            return True, f"{len(states)} feeds available from local cache or TTL-approved refresh"
+        except Exception as exc:
+            return False, f"{type(exc).__name__}: {str(exc)[:160]}"
     if name in {"Local NVD 2.0 snapshot", "Local FIRST EPSS snapshot"}:
         try:
             from .tentacles import local_vuln_db
