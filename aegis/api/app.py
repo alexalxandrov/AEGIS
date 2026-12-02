@@ -254,7 +254,7 @@ def create_app() -> FastAPI:
         ).fetchone()
         current_scope = current["scope"] if current else scope.CANDIDATE
         if payload.verified:
-            connection.execute("UPDATE asset SET scope=? WHERE id=?", (scope.VERIFIED, asset_id))
+            scope.set_scope(connection, asset_id, scope.VERIFIED, method="operator_label", note="Informational label only")
             current_scope = scope.VERIFIED
         connection.execute(
             """INSERT INTO seed(org_id,kind,value,verified,created) VALUES(?,?,?,?,?)
@@ -448,10 +448,8 @@ def create_app() -> FastAPI:
                 method=payload.method or "ui", note=payload.note.strip(),
             )
             connection.commit()
-        except scope.ScopeDenied:
-            connection.rollback()
-            connection.execute("UPDATE asset SET scope=? WHERE id=?", (new_scope, asset_id))
-            connection.commit()
+        except scope.ScopeDenied as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
         return _row(connection.execute(
             "SELECT * FROM asset WHERE id=?", (asset["id"],)
         ).fetchone())
