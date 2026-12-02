@@ -3,7 +3,7 @@ from __future__ import annotations
 import unittest
 from unittest.mock import patch
 
-from aegis import db, runner, scope
+from aegis import collectors, db, runner, scope
 
 
 class PassiveCollectorPipelineTests(unittest.TestCase):
@@ -106,6 +106,75 @@ class PassiveCollectorPipelineTests(unittest.TestCase):
                 value,
             )
 
+
+    def test_collectors_report_ct_and_rdap_failures_instead_of_empty_success(self):
+        with patch(
+            "aegis.collectors.ct.fetch_json",
+            side_effect=TimeoutError("CT endpoint timed out"),
+        ):
+            ct_result = collectors.certificate_names("example.com")
+        self.assertEqual(ct_result, [])
+        self.assertEqual(ct_result.source_errors[0]["source"], "crt.sh")
+        self.assertEqual(ct_result.source_errors[0]["error"], "TimeoutError")
+
+        with patch(
+            "aegis.collectors.ct.fetch_json",
+            side_effect=ConnectionError("RDAP unavailable"),
+        ):
+            rdap_result = collectors.domain_registration("example.com")
+        self.assertEqual(rdap_result, [])
+        self.assertEqual(rdap_result.source_errors[0]["source"], "rdap")
+
+    def test_ip_intelligence_keeps_partial_success_and_source_errors(self):
+        def fetch(url):
+            if "stat.ripe.net" in url:
+                raise TimeoutError("RIPEstat timed out")
+            if "internetdb.shodan.io" in url:
+                return {"ports": [443], "cpes": [], "hostnames": [], "tags": [], "vulns": []}
+            raise AssertionError(url)
+
+        with patch("aegis.collectors.ct.fetch_json", side_effect=fetch):
+            result = collectors.ip_intelligence("192.0.2.10")
+        self.assertEqual([item["key"] for item in result], ["internetdb"])
+        self.assertEqual(result[0]["value"]["ports"], [443])
+        self.assertEqual([item["source"] for item in result.source_errors], ["ripestat"])
+
+    def test_dns_records_distinguishes_no_answer_from_transport_failure(self):
+        with patch("aegis.collectors.dns_tentacle.resolve", return_value={
+            "values": [], "errors": {"system": "no_answer"}
+        }):
+            no_answer = collectors.dns_records("example.com")
+        self.assertEqual(no_answer.source_errors, [])
+
+        with patch("aegis.collectors.dns_tentacle.resolve", return_value={
+            "values": [], "errors": {"system": "timeout"}
+        }):
+            timeout = collectors.dns_records("example.com")
+        self.assertTrue(timeout.source_errors)
+        self.assertTrue(all(item["source"] == "dns" for item in timeout.source_errors))
+
+    def test_runner_aggregates_partial_source_errors_without_aborting(self):
+        asset_id, _ = runner._insert_asset(
+            self.connection, 1, "domain", "example.com", scope=scope.CANDIDATE
+        )
+        partial_ct = collectors.CollectorItems(
+            [{"key": "ct_certificates", "value": [{"id": 1}], "asset_value": "www.example.com"}],
+            [{"source": "crt.sh", "error": "TimeoutError", "message": "another CT page timed out"}],
+        )
+        with patch("aegis.collectors.certificate_names", return_value=partial_ct), \\
+             patch("aegis.runner.ti.query_domain", return_value=None), \\
+             patch("aegis.runner.passive_dns.lookup", return_value=[]):
+            result = runner.run_org(
+                self.connection,
+                "Pipeline test",
+                real_sources=True,
+                enabled_sources={"crt.sh"},
+            )
+        self.assertIn("www.example.com", {
+            row["value"] for row in self.connection.execute("SELECT value FROM asset")
+        })
+        self.assertEqual(result["source_errors"][0]["source"], "crt.sh")
+        self.assertEqual(result["source_errors"][0]["error"], "TimeoutError")
 
     def test_aaaa_records_create_ipv6_assets_and_edges(self):
         with patch("aegis.collectors.dns_tentacle.resolve", return_value={
