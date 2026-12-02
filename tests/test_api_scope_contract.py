@@ -7,11 +7,69 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
-from aegis import config
+from aegis import config, db
 from aegis.api.app import create_app
 
 
 class ApiScopeContractTests(unittest.TestCase):
+    def test_risk_reassessment_is_persisted_and_explainable(self):
+        old_db_path, old_data_dir = config.DB_PATH, config.DATA_DIR
+        try:
+            with tempfile.TemporaryDirectory(prefix="aegis-risk-api-") as tmp:
+                config.DATA_DIR = Path(tmp)
+                config.DB_PATH = Path(tmp) / "aegis.db"
+                app = create_app()
+                with TestClient(app) as client:
+                    org = client.post("/api/orgs", json={"name": "Risk API"}).json()
+                    org_id = org["id"]
+                    seed = client.post(
+                        f"/api/orgs/{org_id}/seeds",
+                        json={"kind": "domain", "value": "risk.example", "verified": False},
+                    ).json()
+                    asset_id = seed["asset_id"]
+
+                    connection = db.connect(config.DB_PATH)
+                    try:
+                        observation_id = connection.execute(
+                            """INSERT INTO observation(asset_id,source,key,value,first_seen,last_confirmed)
+                               VALUES(?,?,?,?,1,1)""",
+                            (asset_id, "test", "marker", '"observed"'),
+                        ).lastrowid
+                        finding_id = connection.execute(
+                            """INSERT INTO finding(asset_id,kind,severity,state,text,obs_ids,created)
+                               VALUES(?,?,?,?,?,?,1)""",
+                            (asset_id, "TEST_RISK", "high", "open", "evidence-backed test",
+                             __import__("json").dumps([observation_id])),
+                        ).lastrowid
+                        connection.commit()
+                    finally:
+                        connection.close()
+
+                    first = client.post(f"/api/orgs/{org_id}/risk/reassess")
+                    self.assertEqual(first.status_code, 200)
+                    first_body = first.json()
+                    self.assertEqual(first_body["assessed"], 1)
+                    self.assertEqual(first_body["assessments"][0]["obs_ids"], [observation_id])
+
+                    second = client.post(f"/api/orgs/{org_id}/risk/reassess")
+                    self.assertEqual(second.status_code, 200)
+                    connection = db.connect(config.DB_PATH)
+                    try:
+                        count = connection.execute(
+                            "SELECT COUNT(*) FROM risk_assessment WHERE finding_id=?", (finding_id,)
+                        ).fetchone()[0]
+                    finally:
+                        connection.close()
+                    self.assertEqual(count, 1)
+
+                    summary = client.get(f"/api/orgs/{org_id}/risk")
+                    self.assertEqual(summary.status_code, 200)
+                    self.assertEqual(len(summary.json()["assessments"]), 1)
+                    self.assertEqual(summary.json()["assessments"][0]["finding_id"], finding_id)
+        finally:
+            config.DB_PATH = old_db_path
+            config.DATA_DIR = old_data_dir
+
     def test_health_organization_seed_and_scope_contract(self):
         old_db_path, old_data_dir = config.DB_PATH, config.DATA_DIR
         try:
