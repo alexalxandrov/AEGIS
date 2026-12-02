@@ -22,7 +22,7 @@ from .. import config
 
 log = logging.getLogger("aegis.tentacles.ct")
 
-MAX_JSON_BYTES = 8 * 1024 * 1024
+MAX_JSON_BYTES = 128 * 1024 * 1024
 RETRYABLE_HTTP_STATUSES = {429, 500, 502, 503, 504}
 
 
