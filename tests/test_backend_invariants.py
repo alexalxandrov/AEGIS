@@ -1,0 +1,132 @@
+from __future__ import annotations
+
+import unittest
+from unittest.mock import patch
+
+from aegis import db, diff, jobs, runner, risk_engine, scope
+
+
+class SourceSelectionTests(unittest.TestCase):
+    def setUp(self):
+        self.connection = db.connect(":memory:")
+        self.connection.execute(
+            "INSERT INTO organization(name,created) VALUES('Source selection',1)"
+        )
+        self.connection.execute(
+            "INSERT INTO seed(org_id,kind,value,verified,created) VALUES(1,'domain','example.com',0,1)"
+        )
+        self.connection.commit()
+
+    def tearDown(self):
+        self.connection.close()
+
+    def test_runner_executes_only_the_explicitly_selected_source(self):
+        rdap_result = [{"key": "rdap", "value": {"status": ["active"]}}]
+        with patch("aegis.collectors.domain_registration", return_value=rdap_result) as rdap, \\
+             patch("aegis.collectors.certificate_names", side_effect=AssertionError("CT called")), \\
+             patch("aegis.collectors.dns_records", side_effect=AssertionError("DNS called")), \\
+             patch("aegis.collectors.ip_intelligence", side_effect=AssertionError("IP intel called")), \\
+             patch("aegis.runner.cached_dns", side_effect=AssertionError("DNS A lookup called")), \\
+             patch("aegis.runner.email_tentacle.check", side_effect=AssertionError("Email check called")), \\
+             patch("aegis.runner.wayback.hosts", side_effect=AssertionError("Wayback called")), \\
+             patch("aegis.runner.ti.query_domain", side_effect=AssertionError("TI called")), \\
+             patch("aegis.runner.passive_dns.lookup", side_effect=AssertionError("Passive DNS called")):
+            result = runner.run_org(
+                self.connection,
+                "Source selection",
+                real_sources=True,
+                wb=True,
+                enabled_sources={"rdap"},
+            )
+
+        self.assertEqual(rdap.call_count, 1)
+        self.assertGreaterEqual(result["obs_new"], 1)
+        observations = self.connection.execute(
+            "SELECT source,key FROM observation ORDER BY id"
+        ).fetchall()
+        self.assertEqual([(row["source"], row["key"]) for row in observations], [("rdap", "rdap")])
+
+
+class ScopeIndependentRiskTests(unittest.TestCase):
+    def setUp(self):
+        self.connection = db.connect(":memory:")
+        self.connection.execute(
+            "INSERT INTO organization(name,created) VALUES('Risk organization',1)"
+        )
+        self.connection.commit()
+
+    def tearDown(self):
+        self.connection.close()
+
+    def _finding(self, value: str, label: str, include_evidence: bool = True):
+        asset_id = self.connection.execute(
+            """INSERT INTO asset(org_id,kind,value,scope,existence_conf,attribution_conf,first_seen,last_seen)
+               VALUES(1,'domain',?,?,?,?,1,1)""",
+            (value, label, 0.5, 0.7),
+        ).lastrowid
+        observation_id = self.connection.execute(
+            """INSERT INTO observation(asset_id,source,key,value,first_seen,last_confirmed)
+               VALUES(?,'test','marker','observed',1,1)""",
+            (asset_id,),
+        ).lastrowid
+        evidence = [observation_id] if include_evidence else []
+        finding_id = self.connection.execute(
+            """INSERT INTO finding(asset_id,kind,severity,state,text,obs_ids,created)
+               VALUES(?,'TEST_FINDING','high','open','test',?,1)""",
+            (asset_id, __import__("json").dumps(evidence)),
+        ).lastrowid
+        return asset_id, finding_id, observation_id
+
+    def test_scope_labels_do_not_change_finding_scores_or_org_risk(self):
+        findings = [
+            self._finding("verified.example", scope.VERIFIED),
+            self._finding("candidate.example", scope.CANDIDATE),
+            self._finding("vendor.example", scope.THIRD_PARTY),
+            self._finding("excluded.example", scope.OUT_OF_SCOPE),
+        ]
+        assessments = [risk_engine.assess_finding(self.connection, finding_id) for _, finding_id, _ in findings]
+        self.assertEqual(len({item["score"] for item in assessments}), 1)
+        for item in assessments:
+            factor_names = {factor["name"] for factor in item["factors"]}
+            self.assertFalse({"verified_asset", "third_party", "out_of_scope", "externally_relevant"} & factor_names)
+            self.assertEqual(len(item["obs_ids"]), 1)
+        self.assertEqual(
+            self.connection.execute("SELECT COUNT(*) FROM risk_assessment WHERE finding_id IS NOT NULL").fetchone()[0],
+            4,
+        )
+        total, top = diff.risk(self.connection, 1)
+        self.assertEqual(total, 80)
+        self.assertEqual({name for name, _ in top}, {
+            "verified.example", "candidate.example", "vendor.example", "excluded.example"
+        })
+
+    def test_foreign_observation_cannot_be_used_as_finding_evidence(self):
+        _, first_finding, _ = self._finding("first.example", scope.CANDIDATE)
+        _, _, foreign_observation = self._finding("second.example", scope.THIRD_PARTY)
+        self.connection.execute(
+            "UPDATE finding SET obs_ids=? WHERE id=?",
+            (__import__("json").dumps([foreign_observation]), first_finding),
+        )
+        assessment = risk_engine.assess_finding(self.connection, first_finding)
+        self.assertEqual(assessment["obs_ids"], [])
+        factor_names = {factor["name"] for factor in assessment["factors"]}
+        self.assertIn("no_direct_observations", factor_names)
+
+
+class ScanSourceSelectionTests(unittest.TestCase):
+    def setUp(self):
+        self.connection = db.connect(":memory:")
+        self.connection.execute("INSERT INTO organization(name,created) VALUES('Job test',1)")
+        self.connection.commit()
+
+    def tearDown(self):
+        self.connection.close()
+
+    def test_empty_explicit_source_selection_is_not_replaced_by_defaults(self):
+        with self.assertRaises(ValueError):
+            jobs.create_run(self.connection, 1, mode="passive", source_names=[])
+        self.assertEqual(self.connection.execute("SELECT COUNT(*) FROM scan_run").fetchone()[0], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
