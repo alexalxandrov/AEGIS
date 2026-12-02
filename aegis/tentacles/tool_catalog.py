@@ -48,6 +48,10 @@ TOOLS = (
     {"name": "ASNmap", "binary": "asnmap", "mode": "passive", "purpose": "Map IP addresses and prefixes to ASNs", "auth": "no account for local execution; provider integrations may be optional"},
     {"name": "MapCIDR", "binary": "mapcidr", "mode": "local", "purpose": "CIDR expansion, aggregation and range calculations", "auth": "no API key/account; local installation required"},
     {"name": "CDNCheck", "binary": "cdncheck", "mode": "passive", "purpose": "Identify CDN and cloud hosting indicators", "auth": "no API key/account for bundled datasets; updates depend on upstream data"},
+    {"name": "Syft", "binary": "syft", "mode": "local", "purpose": "Generate CycloneDX/SPDX SBOMs from local filesystems and images", "auth": "no API key/account for local SBOM generation; remote registries may require credentials"},
+    {"name": "Trivy", "binary": "trivy", "mode": "local", "purpose": "Scan local filesystems and SBOMs for vulnerabilities and misconfigurations", "auth": "no API key/account for basic scanning; remote registries and some DB mirrors have separate limits"},
+    {"name": "Grype", "binary": "grype", "mode": "local", "purpose": "Vulnerability matching for local SBOM/package inventories", "auth": "no API key/account for local scans; vulnerability database downloads follow upstream availability"},
+    {"name": "OSV-Scanner", "binary": "osv-scanner", "mode": "local", "purpose": "Check source trees and SBOMs against OSV.dev", "auth": "no API key/account for public OSV queries"},
 )
 
 
