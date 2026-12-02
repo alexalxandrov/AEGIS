@@ -2,9 +2,12 @@ from __future__ import annotations
 
 import json
 import unittest
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from aegis import collectors, db, runner, scope
+from aegis.tentacles import pd_tools
 
 
 class PassiveCollectorPipelineTests(unittest.TestCase):
@@ -281,6 +284,59 @@ class PassiveCollectorPipelineTests(unittest.TestCase):
             ).fetchone()
             self.assertEqual(evidence["asset_id"], ip_asset_id)
             self.assertEqual(evidence["source"], "intel")
+
+    def test_amass_runs_passive_and_imports_only_seed_domain_names(self):
+        commands = []
+
+        def fake_amass(command, **kwargs):
+            commands.append(command)
+            output_path = Path(command[command.index("-json") + 1])
+            records = [
+                {"name": "www.example.com", "sources": ["crtsh"]},
+                {"name": "api.example.com", "sources": ["certspotter"]},
+                {"name": "evil.example.net", "sources": ["other"]},
+                {"name": "http://bad.example.com"},
+                {"name": "127.0.0.1"},
+            ]
+            output_path.write_text(
+                "\n".join(json.dumps(record) for record in records),
+                encoding="utf-8",
+            )
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        with patch("aegis.tentacles.pd_tools.available", return_value=True), patch(
+            "aegis.tentacles.pd_tools.subprocess.run", side_effect=fake_amass
+        ):
+            result = pd_tools.enrich_amass(self.connection, 1, "Pipeline test")
+
+        self.assertEqual(result, {"assets_new": 2, "source_errors": []})
+        self.assertEqual(len(commands), 1)
+        self.assertIn("--passive", commands[0])
+        self.assertIn("-d", commands[0])
+        self.assertIn("example.com", commands[0])
+        self.assertNotIn("-brute", commands[0])
+        self.assertNotIn("-active", commands[0])
+
+        names = {
+            row["value"] for row in self.connection.execute(
+                "SELECT value FROM asset WHERE kind='domain'"
+            )
+        }
+        self.assertTrue({"example.com", "www.example.com", "api.example.com"}.issubset(names))
+        self.assertNotIn("evil.example.net", names)
+        self.assertNotIn("bad.example.com", names)
+        self.assertNotIn("127.0.0.1", names)
+
+        edges = self.connection.execute(
+            "SELECT dst,obs_ids FROM edge WHERE rel='has_subdomain'"
+        ).fetchall()
+        self.assertEqual(len(edges), 2)
+        for edge in edges:
+            evidence_id = json.loads(edge["obs_ids"])[0]
+            evidence = self.connection.execute(
+                "SELECT source FROM observation WHERE id=?", (evidence_id,)
+            ).fetchone()
+            self.assertEqual(evidence["source"], "amass")
 
     def test_aaaa_records_create_ipv6_assets_and_edges(self):
         with patch("aegis.collectors.dns_tentacle.resolve", return_value={
