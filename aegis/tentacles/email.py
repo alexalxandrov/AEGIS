@@ -1,5 +1,6 @@
 """Пассивная проверка почтовой защиты домена: SPF, DMARC, DKIM-селекторы (частые)."""
 from . import dns as dnsmod
+from .. import config
 from ..tentacle import Tentacle
 
 DKIM_SELECTORS = ["google", "selector1", "selector2", "default", "k1", "s1", "dkim"]
@@ -15,7 +16,7 @@ class Email(Tentacle):
     @staticmethod
     def check(name):
         def policy_record(query_name, prefix):
-            result = dnsmod.resolve(query_name, "TXT")
+            result = dnsmod.resolve(query_name, "TXT", config.DNS_RESOLVERS)
             for value in result.get("values", []):
                 normalized = value.strip('"')
                 if normalized.lower().startswith(prefix):
@@ -33,7 +34,7 @@ class Email(Tentacle):
             "dkim": [],
         }
         for sel in DKIM_SELECTORS:
-            if dnsmod.resolve(f"{sel}._domainkey.{name}", "TXT").get("values"):
+            if dnsmod.resolve(f"{sel}._domainkey.{name}", "TXT", config.DNS_RESOLVERS).get("values"):
                 out["dkim"].append(sel)
         return out
 
