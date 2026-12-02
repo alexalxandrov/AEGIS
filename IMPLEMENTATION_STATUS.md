@@ -151,3 +151,7 @@ Do not mark AEGIS complete until all of the following pass on a clean machine an
 - jobs default sources now include vuln_intel and public_feeds; both can be omitted in a caller-supplied exact source selection. Source errors are retained separately and do not discard partial results.
 - These adapters require no API keys, subscriptions or user accounts. This does not mean unlimited requests: public providers retain their own fair-use, rate and terms limits. OpenPhish community feed is intentionally not integrated because its free community-use terms exclude business-operational use. Shodan/Censys full search is not represented as no-key functionality.
 - AI code, prompts, model invocations and AI routes were not modified.
+
+- Added direct JSON SBOM import API (`POST /api/orgs/{org_id}/sbom`) plus a local Syft directory scanner (`python -m aegis sbom scan ORG PATH`). The Syft adapter is explicitly limited to `dir:` local filesystem scans, with 50 MiB output cap, bounded timeout, no shell, no Docker/registry inputs; imported components feed the OSV package-version query.
+- Added `python -m aegis tools [--json]` for local binary inventory, installed-state detection and per-tool authentication caveats.
+- Added Emerging Threats Block IPs and Tor Project current exit addresses to public IP correlation. Tor exits are tagged only as anonymity-network context (not malicious); the Emerging Threats aggregate is cross-correlated with its component upstreams and is not treated as an independent confidence vote.
