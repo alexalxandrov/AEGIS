@@ -174,6 +174,44 @@ class PassiveCollectorPipelineTests(unittest.TestCase):
         self.assertEqual(result["source_errors"][0]["source"], "crt.sh")
         self.assertEqual(result["source_errors"][0]["error"], "TimeoutError")
 
+    def test_runner_keeps_empty_collector_failures_visible(self):
+        empty_failure = collectors.CollectorItems(
+            [],
+            [{"source": "crt.sh", "error": "HTTPError", "message": "503 service unavailable"}],
+        )
+        with patch("aegis.collectors.certificate_names", return_value=empty_failure), patch("aegis.runner.ti.query_domain", return_value=None), patch("aegis.runner.passive_dns.lookup", return_value=[]):
+            result = runner.run_org(
+                self.connection,
+                "Pipeline test",
+                real_sources=True,
+                enabled_sources={"crt.sh"},
+            )
+        self.assertEqual(len(result["source_errors"]), 1)
+        self.assertEqual(result["source_errors"][0]["source"], "crt.sh")
+        self.assertEqual(result["source_errors"][0]["error"], "HTTPError")
+
+    def test_ip_intelligence_partial_errors_reach_run_stats(self):
+        runner._insert_asset(
+            self.connection, 1, "ip", "192.0.2.22", scope=scope.THIRD_PARTY
+        )
+        partial = collectors.CollectorItems(
+            [{"key": "internetdb", "value": {"ports": [443], "vulns": []}}],
+            [{"source": "ripestat", "error": "Timeout", "message": "RIPEstat timed out"}],
+        )
+        with patch("aegis.collectors.ip_intelligence", return_value=partial), patch("aegis.runner.ti.query_domain", return_value=None), patch("aegis.runner.passive_dns.lookup", return_value=[]):
+            result = runner.run_org(
+                self.connection,
+                "Pipeline test",
+                real_sources=True,
+                enabled_sources={"ripestat", "internetdb"},
+            )
+        self.assertEqual(result["source_errors"][0]["source"], "ripestat")
+        observation = self.connection.execute(
+            "SELECT value FROM observation WHERE asset_id=(SELECT id FROM asset WHERE value='192.0.2.22') AND key='internetdb'"
+        ).fetchone()
+        self.assertIsNotNone(observation)
+        self.assertIn("443", observation["value"])
+
     def test_aaaa_records_create_ipv6_assets_and_edges(self):
         with patch("aegis.collectors.dns_tentacle.resolve", return_value={
             "values": ["2001:db8::10"]
