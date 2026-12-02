@@ -1604,41 +1604,63 @@ def run_org(
             if feed_created:
                 total_stats["assets_new"] += 1
             try:
-                matches = collectors.sslbl_certificate_matches(
-                    [item["fingerprint"] for item in latest_by_asset.values()],
-                    cache_dir=config.DATA_DIR / "public_feeds",
-                )
-                for error in getattr(matches, "source_errors", []) or []:
-                    if isinstance(error, dict):
-                        total_stats["source_errors"].append({
-                            "source": str(error.get("source") or "sslbl_cert"),
-                            "error": str(error.get("error") or "SourceError"),
-                            "message": str(error.get("message") or "SSLBL certificate feed failed")[:240],
-                        })
-                report = {}
-                for item in matches:
-                    value = item.get("value")
-                    if isinstance(value, dict):
-                        report = value
-                        break
-                if not report:
-                    report = {"matches": [], "feed": None}
-                feed_status = report.get("feed") or {}
-                stable_report = {
-                    "matches": report.get("matches") or [],
-                    "feed": {
-                        "source": feed_status.get("source") or "sslbl_certificate_sha1",
-                        "name": feed_status.get("name") or "abuse.ch SSLBL certificate blacklist",
-                        "entries": feed_status.get("entries"),
-                        "attribution": feed_status.get("attribution") or "abuse.ch SSLBL",
-                    },
-                }
-                if _observe(
-                    conn, feed_id, "sslbl_cert", "feed_report",
-                    stable_report, allow_empty=True,
+                cached_feed = conn.execute(
+                    """SELECT value,last_confirmed FROM observation
+                       WHERE asset_id=? AND source="sslbl_cert" AND key="feed_report"
+                       ORDER BY id DESC LIMIT 1""",
+                    (feed_id,),
+                ).fetchone()
+                report = None
+                if (
+                    cached_feed is not None
+                    and cached_feed["last_confirmed"] is not None
+                    and time.time() - float(cached_feed["last_confirmed"]) < 10 * 60
                 ):
-                    total_stats["obs_new"] += 1
+                    try:
+                        cached_payload = json.loads(cached_feed["value"] or "{}")
+                        if isinstance(cached_payload, dict) and isinstance(cached_payload.get("matches"), list):
+                            report = cached_payload
+                            total_stats["sslbl_cert_cached"] = total_stats.get("sslbl_cert_cached", 0) + 1
+                    except (TypeError, json.JSONDecodeError):
+                        report = None
 
+                if report is None:
+                    matches = collectors.sslbl_certificate_matches(
+                        [item["fingerprint"] for item in latest_by_asset.values()],
+                        cache_dir=config.DATA_DIR / "public_feeds",
+                    )
+                    for error in getattr(matches, "source_errors", []) or []:
+                        if isinstance(error, dict):
+                            total_stats["source_errors"].append({
+                                "source": str(error.get("source") or "sslbl_cert"),
+                                "error": str(error.get("error") or "SourceError"),
+                                "message": str(error.get("message") or "SSLBL certificate feed failed")[:240],
+                            })
+                    report = {}
+                    for item in matches:
+                        value = item.get("value")
+                        if isinstance(value, dict):
+                            report = value
+                            break
+                    if not report:
+                        report = {"matches": [], "feed": None}
+                    feed_status = report.get("feed") or {}
+                    stable_report = {
+                        "matches": report.get("matches") or [],
+                        "feed": {
+                            "source": feed_status.get("source") or "sslbl_certificate_sha1",
+                            "name": feed_status.get("name") or "abuse.ch SSLBL certificate blacklist",
+                            "entries": feed_status.get("entries"),
+                            "attribution": feed_status.get("attribution") or "abuse.ch SSLBL",
+                        },
+                    }
+                    if _observe(
+                        conn, feed_id, "sslbl_cert", "feed_report",
+                        stable_report, allow_empty=True,
+                    ):
+                        total_stats["obs_new"] += 1
+
+                
                 match_by_fingerprint = {
                     str(match.get("sha1_fingerprint") or "").lower(): match
                     for match in (report.get("matches") or [])
