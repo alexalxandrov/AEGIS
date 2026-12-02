@@ -115,6 +115,24 @@ FEEDS = (
         "attribution": "SANS Technology Institute / Internet Storm Center; do not resell data",
     },
     {
+        "name": "Tor Exit Relays (context only)",
+        "slug": "tor_exit",
+        "url": "https://check.torproject.org/exit-addresses",
+        "format": "tor_exit",
+        "ttl": 60 * 60,
+        "description": "Current Tor exit relay IPs; this is an anonymity-network classification, not a malicious-IP list",
+        "attribution": "The Tor Project; https://check.torproject.org/exit-addresses",
+    },
+    {
+        "name": "Emerging Threats Block IPs",
+        "slug": "emerging_threats",
+        "url": "https://rules.emergingthreats.net/fwrules/emerging-Block-IPs.txt",
+        "format": "cidr",
+        "ttl": 12 * 60 * 60,
+        "description": "Aggregated firewall IP/CIDR list from Emerging Threats; overlaps with DShield, Spamhaus and abuse.ch sources",
+        "attribution": "Emerging Threats / Proofpoint; observe published feed terms",
+    },
+    {
         "name": "ThreatHive",
         "slug": "threathive",
         "url": "https://threathive.net/hiveblocklist.txt",
@@ -236,6 +254,17 @@ def _feed_indicators(spec: dict, body: str) -> tuple[set[str], list[tuple[Any, s
             if spec["format"] == "ip":
                 # Some public IP feeds append reverse-DNS hostnames after tabs.
                 raw = raw.split()[0] if raw.split() else ""
+            if spec["format"] == "tor_exit":
+                columns = raw.split()
+                if len(columns) >= 2 and columns[0] == "ExitAddress":
+                    try:
+                        exact.add(str(ipaddress.ip_address(columns[1])))
+                        count += 1
+                    except ValueError:
+                        pass
+                if count >= 300000:
+                    break
+                continue
             if spec["format"] == "dshield_cidr":
                 # DShield block.txt is TSV: start_ip, end_ip, prefix, ...
                 columns = raw.split()
