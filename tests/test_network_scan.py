@@ -21,8 +21,10 @@ def test_run_network_scan_single_ip_is_mocked():
     completed = subprocess.CompletedProcess(
         args=["nmap"], returncode=0, stdout="<nmaprun></nmaprun>", stderr=""
     )
-    with patch("aegis.tentacles.network_scan._which", return_value="/usr/bin/nmap"), \
-         patch("aegis.tentacles.network_scan.subprocess.run", return_value=completed):
+    with patch(
+        "aegis.tentacles.network_scan._which",
+        side_effect=lambda tool: "/usr/bin/nmap" if tool == "nmap" else None,
+    ), patch("aegis.tentacles.network_scan.subprocess.run", return_value=completed):
         assert network_scan.run_network_scan("192.0.2.10", authorize=ALLOW) == []
 
 
@@ -54,8 +56,10 @@ def test_scan_subnet_timeout_is_mocked():
     def timeout(*args, **kwargs):
         raise subprocess.TimeoutExpired(cmd="nmap", timeout=0)
 
-    with patch("aegis.tentacles.network_scan._which", return_value="/usr/bin/nmap"), \
-         patch("aegis.tentacles.network_scan.subprocess.run", side_effect=timeout):
+    with patch(
+        "aegis.tentacles.network_scan._which",
+        side_effect=lambda tool: "/usr/bin/nmap" if tool == "nmap" else None,
+    ), patch("aegis.tentacles.network_scan.subprocess.run", side_effect=timeout):
         with pytest.raises(RuntimeError):
             network_scan.scan_subnet(
                 "192.0.2.10", max_hosts=1, timeout=0, authorize=ALLOW
