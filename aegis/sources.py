@@ -261,6 +261,9 @@ def _http_check(url: str, timeout: float) -> tuple[bool, str]:
 def check_source(source: Dict[str, Any], timeout: float = 8.0) -> tuple[bool, str]:
     """Check a source with a fixed public fixture, never an operator target."""
     name = str(source.get("name") or "")
+    if name == "OSV.dev":
+        # Doctor does not fabricate a package target just to test this source.
+        return True, "public no-auth API configured; a package/version is required for a meaningful query"
     if name == "Local OSS reconnaissance tools":
         try:
             from .tentacles.tool_catalog import installed
