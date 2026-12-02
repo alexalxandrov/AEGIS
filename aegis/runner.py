@@ -36,6 +36,7 @@ from aegis import config
 from . import scope
 from aegis.tentacles import web as web_tentacle
 from aegis import wordlist
+from aegis import collectors
 # Additional stubs for the expanded feature set
 from aegis.tentacles import ti, passive_dns, whois, webscan, shodan, cve, subdomain, wayback
 import shutil
@@ -301,22 +302,35 @@ def _run_source_checks(
     except Exception:
         logger.exception("Passive DNS resolution failed for %s", value)
 
-    # Optional passive DNS/TI callback (e.g. an external historical dataset).
+    # Optional passive DNS record collection. A/AAAA values become IP assets;
+    # all other record types remain observations on the queried domain.
     if dns_fn:
         try:
             dns_res = dns_fn(conn, asset) or []
             for item in dns_res:
-                if isinstance(item.get("value"), list):
-                    for ip in item["value"]:
-                        _ip_asset_id, is_new = _insert_asset(
-                            conn, org_id, "ip", ip, scope="THIRD_PARTY"
+                key = str(item.get("key") or "dns")
+                value_data = item.get("value")
+                if key.lower() in {"a", "dns_a"}:
+                    values = value_data if isinstance(value_data, list) else [value_data]
+                    for ip in values:
+                        if not ip:
+                            continue
+                        ip_asset_id, is_new = _insert_asset(
+                            conn, org_id, "ip", str(ip), scope="THIRD_PARTY"
                         )
                         if is_new:
                             stats["assets_new"] += 1
-                        if _observe(conn, asset_id, "dns_A", ip, ip):
+                        if _observe(conn, asset_id, "dns_A", str(ip), str(ip)):
                             stats["obs_new"] += 1
+                        cursor.execute(
+                            "INSERT OR IGNORE INTO edge(src,dst,rel,first_seen,last_seen) VALUES(?,?,?,?,?)",
+                            (asset_id, ip_asset_id, "resolves_to", time.time(), time.time()),
+                        )
+                elif value_data not in (None, [], {}, ""):
+                    if _observe(conn, asset_id, "dns", key, value_data):
+                        stats["obs_new"] += 1
         except Exception as e:
-            logger.exception("Passive DNS callback failed for %s: %s", value, e)
+            logger.exception("Passive DNS record collection failed for %s: %s", value, e)
 
     if brute and allow_active and _active_allowed(conn, asset_id, "dns_brute"):
         try:
@@ -408,6 +422,7 @@ def run_org(
     limit: int | None = None,
     log: Callable | None = None,
     allow_active: bool = False,
+    real_sources: bool = False,
 ):
     """Collect data for assets belonging to *org_name*. Active probes are opt-in.
 
@@ -422,6 +437,13 @@ def run_org(
     if not org_row:
         return {"obs_new": 0, "assets_new": 0}
     org_id = org_row["id"]
+    if real_sources:
+        if ct_fn is None:
+            ct_fn = lambda _conn, asset: collectors.certificate_names(asset["value"])
+        if dns_fn is None:
+            dns_fn = lambda _conn, asset: collectors.dns_records(asset["value"])
+        if dom_fn is None:
+            dom_fn = collectors.domain_registration
     # Seeds are the operator's inventory entry point. Materialize them before
     # collection, without promoting unverified seeds into active scope.
     for seed_row in cur.execute(
@@ -430,12 +452,16 @@ def run_org(
         seed_scope = "VERIFIED" if seed_row["verified"] else "CANDIDATE"
         _insert_asset(conn, org_id, seed_row["kind"], seed_row["value"], seed_scope)
     assets = cur.execute(
-        "SELECT id, kind, value, scope FROM asset WHERE org_id=?", (org_id,)
+        "SELECT id, kind, value, scope FROM asset WHERE org_id=? ORDER BY id", (org_id,)
     ).fetchall()
+    if limit is not None:
+        assets = assets[:max(0, int(limit))]
     total_stats: Dict[str, int] = {"obs_new": 0, "assets_new": 0}
     for asset_row in assets:
         asset_id, kind, value, asset_scope = asset_row["id"], asset_row["kind"], asset_row["value"], asset_row["scope"]
         if (asset_scope or "").upper() == "OUT_OF_SCOPE":
+            continue
+        if kind == "ip":
             continue
         if kind != "domain":
             continue
@@ -457,6 +483,19 @@ def run_org(
         )
         total_stats["obs_new"] += stats["obs_new"]
         total_stats["assets_new"] += stats["assets_new"]
+
+    # IP enrichment is passive and uses public datasets only. The IP itself is
+    # never contacted; its RIPEstat/InternetDB metadata is queried instead.
+    if real_sources:
+        ip_rows = cur.execute(
+            "SELECT id,value FROM asset WHERE org_id=? AND kind='ip' AND scope!='OUT_OF_SCOPE' ORDER BY id",
+            (org_id,),
+        ).fetchall()
+        for ip_row in ip_rows[:max(0, int(limit))] if limit is not None else ip_rows:
+            for item in collectors.ip_intelligence(ip_row["value"]):
+                key = str(item.get("key") or "intel")
+                if _observe(conn, ip_row["id"], "intel", key, item.get("value")):
+                    total_stats["obs_new"] += 1
     return total_stats
 
 
@@ -474,8 +513,9 @@ def probe_org(
     wb: bool = False,
     limit: int | None = None,
     log: Callable | None = None,
+    real_sources: bool = False,
 ):
-    """Simplified probe implementation used by the unit tests.
+    """Run the probe path; active operations remain individually scope-gated.
 
     This helper mirrors the behaviour of :func:`run_org` but operates on the
     subset of assets that are marked as active (``scope=1``).  The callback
@@ -496,4 +536,5 @@ def probe_org(
         limit=limit,
         log=log,
         allow_active=True,
+        real_sources=real_sources,
     )
