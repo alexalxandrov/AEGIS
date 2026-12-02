@@ -84,8 +84,10 @@ def resolve(name: str, rtype: str, resolvers=None, query_fn=None):
     """
     resolver_names = list(resolvers or []) or ["system"]
     per_resolver = {}
+    errors = {}
     all_values = []
-    for resolver_name in resolver_names:
+
+    def query(resolver_name):
         try:
             if query_fn is not None:
                 answers = query_fn(name, rtype, resolver_name)
@@ -95,28 +97,31 @@ def resolve(name: str, rtype: str, resolvers=None, query_fn=None):
                 configured = dns.resolver.Resolver(configure=False)
                 configured.nameservers = [resolver_name]
                 answers = configured.resolve(name, rtype, lifetime=5)
-            values = [] if answers is None else [
+            if answers is None:
+                errors[resolver_name] = "no_response"
+                return []
+            values = [
                 str(item.to_text().strip()) if hasattr(item, "to_text") else str(item).strip()
                 for item in answers
             ]
-        except Exception:
-            values = []
-        values = list(dict.fromkeys(value for value in values if value))
+            return list(dict.fromkeys(value for value in values if value))
+        except dns.resolver.NoAnswer:
+            errors[resolver_name] = "no_answer"
+        except dns.resolver.NXDOMAIN:
+            errors[resolver_name] = "nxdomain"
+        except dns.exception.Timeout:
+            errors[resolver_name] = "timeout"
+        except Exception as exc:
+            errors[resolver_name] = type(exc).__name__
+        return []
+
+    for resolver_name in resolver_names:
+        values = query(resolver_name)
         per_resolver[resolver_name] = values
         all_values.extend(values)
 
     if not any(per_resolver.values()) and "system" not in per_resolver:
-        try:
-            if query_fn is not None:
-                answers = query_fn(name, rtype, "system")
-            else:
-                answers = dns.resolver.resolve(name, rtype, lifetime=5)
-            values = [] if answers is None else [
-                str(item.to_text().strip()) if hasattr(item, "to_text") else str(item).strip()
-                for item in answers
-            ]
-        except Exception:
-            values = []
+        values = query("system")
         per_resolver["system"] = values
         all_values.extend(values)
 
@@ -125,6 +130,7 @@ def resolve(name: str, rtype: str, resolvers=None, query_fn=None):
         "values": list(dict.fromkeys(all_values)),
         "agree": len(set(nonempty)) <= 1,
         "per_resolver": per_resolver,
+        "errors": errors,
     }
 
 
