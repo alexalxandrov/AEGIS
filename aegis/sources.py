@@ -77,6 +77,14 @@ REGISTRY: List[Dict[str, Any]] = [
         "meta": {"collector": "gov_advisories", "api_key_required": False},
     },
     {
+        "name": "SSLBL Certificate Blacklist", "category": "tls-threat-intelligence",
+        "mode": "passive", "requires_key": 0,
+        "url": "https://sslbl.abuse.ch/blacklist/sslblacklist.csv",
+        "license_note": "Public abuse.ch SSLBL SHA-1 certificate feed; no API key/account; feed updated every five minutes, do not fetch more often",
+        "capabilities": ["tls-certificate-sha1", "botnet-c2-certificate", "listing-reason"],
+        "meta": {"collector": "sslbl_cert", "api_key_required": False, "cache_ttl_seconds": 600, "publisher_min_refresh_seconds": 300},
+    },
+    {
         "name": "IPinfo Legacy Public API", "category": "ip-intelligence",
         "mode": "passive", "requires_key": 0,
         "url": "https://ipinfo.io/8.8.8.8/json",
