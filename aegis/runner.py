@@ -122,9 +122,19 @@ def cached_dns(name: str, rtype: str, resolvers: Tuple[str, ...]) -> dict:
         ttl = getattr(_dns_resolver, "ttl", 300)
         if now - ts < ttl:
             return result
-    # Cache miss or expired
+    # Cache miss or expired. Negative DNS answers are cacheable, but
+    # transient resolver failures are not: retaining a timeout for the full
+    # TTL would hide a recovered resolver from subsequent scans.
     result = dns.resolve(name, rtype, resolvers)
-    _dns_cache[key] = (result, now)
+    errors = result.get("errors", {}) if isinstance(result, dict) else {}
+    hard_failure = any(
+        str(error).lower() not in {"no_answer", "nxdomain"}
+        for error in (errors or {}).values()
+    )
+    if not hard_failure:
+        _dns_cache[key] = (result, now)
+    else:
+        _dns_cache.pop(key, None)
     return result
 
 
@@ -821,6 +831,75 @@ def run_org(
                         "asset": cpe_row["value"],
                     })
                     logger.exception("NVD CPE enrichment failed for %s", cpe_row["value"])
+
+    # Reverse DNS is passive metadata enrichment. Only globally routable
+    # IPs are sent to public resolvers; private, loopback, link-local,
+    # documentation and other special-purpose ranges are excluded.
+    if real_sources and _source_enabled(enabled_sources, "dns"):
+        ptr_rows = conn.execute(
+            """SELECT id,value FROM asset
+               WHERE org_id=? AND kind='ip' ORDER BY id LIMIT 100""",
+            (org_id,),
+        ).fetchall()
+        for ip_row in ptr_rows:
+            try:
+                address = ipaddress.ip_address(str(ip_row["value"]))
+            except ValueError:
+                continue
+            if not address.is_global:
+                continue
+            try:
+                response = cached_dns(
+                    address.reverse_pointer,
+                    "PTR",
+                    tuple(getattr(config, "DNS_RESOLVERS", ())),
+                )
+                resolver_errors = response.get("errors", {}) if isinstance(response, dict) else {}
+                for resolver_name, error in (resolver_errors or {}).items():
+                    error_name = str(error).lower()
+                    if error_name in {"no_answer", "nxdomain"}:
+                        continue
+                    total_stats["source_errors"].append({
+                        "source": "dns",
+                        "error": error_name,
+                        "message": f"PTR {address} via {resolver_name}: {error_name}",
+                        "asset": str(address),
+                    })
+
+                hostnames = sorted({
+                    hostname
+                    for value in (response.get("values", []) if isinstance(response, dict) else [])
+                    if (hostname := _normalize_intel_hostname(value))
+                })
+                if not hostnames:
+                    continue
+                if _observe(conn, ip_row["id"], "dns", "dns_PTR", hostnames):
+                    total_stats["obs_new"] += 1
+                observation = conn.execute(
+                    """SELECT id FROM observation
+                       WHERE asset_id=? AND source='dns' AND key='dns_PTR'
+                       ORDER BY id DESC LIMIT 1""",
+                    (ip_row["id"],),
+                ).fetchone()
+                evidence_ids = [int(observation["id"])] if observation else []
+                for hostname in hostnames:
+                    hostname_id, created = _insert_asset(
+                        conn, org_id, "domain", hostname, scope="THIRD_PARTY"
+                    )
+                    if created:
+                        total_stats["assets_new"] += 1
+                    store.edge(
+                        conn, ip_row["id"], hostname_id, "reverse_resolves_to",
+                        confidence=0.75, obs_ids=evidence_ids,
+                    )
+            except Exception as exc:
+                total_stats["source_errors"].append({
+                    "source": "dns",
+                    "error": type(exc).__name__,
+                    "message": str(exc)[:240],
+                    "asset": str(address),
+                })
+                logger.exception("Reverse DNS failed for %s", address)
 
     return total_stats
 
