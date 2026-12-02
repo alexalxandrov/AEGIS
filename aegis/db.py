@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sqlite3
 import time
 from pathlib import Path
@@ -275,7 +276,14 @@ def init_schema(conn: sqlite3.Connection) -> None:
 
 
 def connect(db_path: Path | str | None = None) -> sqlite3.Connection:
-    path: Path | str = config.DB_PATH if db_path is None else db_path
+    if db_path is None:
+        data_override = os.environ.get("AEGIS_DATA")
+        path: Path | str = (
+            Path(data_override).expanduser() / "aegis.db"
+            if data_override else config.DB_PATH
+        )
+    else:
+        path = db_path
     path_text = str(path)
     if path_text != ":memory:":
         Path(path_text).expanduser().resolve().parent.mkdir(parents=True, exist_ok=True)
