@@ -209,6 +209,7 @@ def execute_run(run_id: int):
                     limit=limit,
                     brute=brute,
                     wb=wayback and "wayback" in srcs,
+                    real_sources=True,
                 )
                 stats["runner"] = st
                 for s in srcs:
@@ -244,7 +245,7 @@ def execute_run(run_id: int):
                 except scope.ScopeDenied:
                     pass
             try:
-                st = runner.probe_org(c, org["name"])
+                st = runner.probe_org(c, org["name"], real_sources=True)
                 stats["probe"] = st
                 _task_status(c, run_id, "http_tls", "done", f"probed={st.get('probed', 0)}")
             except Exception as e:
