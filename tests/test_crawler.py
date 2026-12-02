@@ -38,7 +38,7 @@ class FakeClient:
     def stream(self, method, url):
         self.requested.append(url)
         if url == "https://example.com/":
-            body = '<html><a href="/private">private</a><a href="/public">public</a></html>'
+            body = '<html><a href="/private">private</a><a href="/public">public</a><a href="https://other.example/out">external</a></html>'
         else:
             body = "<html><title>Public page</title></html>"
         return FakeResponse(url, body)
@@ -52,6 +52,7 @@ def test_crawler_respects_robots_and_stays_same_origin(monkeypatch):
     assert result["crawler_robots_respected"] is True
     assert all("private" not in value for key, value in result.items() if key.endswith("_url"))
     assert "crawler_page_2_url" in result
+    assert not any("other.example" in url for url in client.requested)
 
 
 def test_crawler_rejects_non_http_scheme_without_network():
