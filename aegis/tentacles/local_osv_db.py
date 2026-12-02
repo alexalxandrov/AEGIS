@@ -221,7 +221,7 @@ def _download(url: str, directory: Path, timeout: float = 600.0) -> tuple[Path, 
                 if total > MAX_COMPRESSED_BYTES:
                     raise ValueError("OSV full database archive exceeds 20 GiB safety ceiling")
                 free_space = shutil.disk_usage(directory).free
-                if total > free_space - 256 * 1024 * 1024:
+                if free_space < 512 * 1024 * 1024:
                     raise OSError("insufficient free disk space for OSV snapshot download")
                 digest.update(chunk)
                 stream.write(chunk)
