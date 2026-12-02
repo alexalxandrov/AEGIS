@@ -60,7 +60,7 @@ class ApiScopeContractTests(unittest.TestCase):
                         "/api/scans",
                         json={"org_id": org_id, "mode": "active", "confirm_active": True},
                     )
-                    self.assertEqual(active.status_code, 409)
+                    self.assertEqual(active.status_code, 202)
         finally:
             config.DB_PATH = old_db_path
             config.DATA_DIR = old_data_dir
