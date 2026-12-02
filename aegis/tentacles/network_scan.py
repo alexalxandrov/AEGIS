@@ -18,7 +18,7 @@ import json
 import os
 import subprocess
 import shutil
-from typing import Dict, List
+from typing import Callable, Dict, List
 
 __all__ = [
     "run_network_scan",
@@ -179,13 +179,17 @@ def detect_subnet(cidr: str, max_hosts: int | None = None) -> str:
 
 
 def _is_loopback(network) -> bool:
-    """Return True if the network overlaps the IPv4 loopback block."""
+    """Return True if the network overlaps an IPv4 or IPv6 loopback block."""
     import ipaddress
-    return network.version == 4 and network.overlaps(ipaddress.ip_network("127.0.0.0/8"))
+    loopback = (
+        ipaddress.ip_network("127.0.0.0/8")
+        if network.version == 4 else ipaddress.ip_network("::1/128")
+    )
+    return network.overlaps(loopback)
 
 
 def scan_subnet(
-    subnet: str, max_hosts: int | None = None, timeout: int | None = 30, *,
+    subnet: str, max_hosts: int | None = 256, timeout: int | None = 30, *,
     authorize: Callable[[str, str], bool] | None = None,
 ) -> List[Dict[str, str]]:
     """Scan a network or host and return the aggregated results.
@@ -208,13 +212,22 @@ def scan_subnet(
         raise ValueError(f"Invalid network specifier {subnet!r}") from exc
     if _is_loopback(network):
         return []
-    truncated_cidr = detect_subnet(subnet, max_hosts)
+    effective_limit = 256 if max_hosts is None else int(max_hosts)
+    if not 1 <= effective_limit <= 4096:
+        raise ValueError("max_hosts must be between 1 and 4096")
+    truncated_cidr = detect_subnet(subnet, effective_limit)
     truncated = ipaddress.ip_network(truncated_cidr, strict=False)
     if truncated.num_addresses == 1:
-        return run_network_scan(str(truncated.network_address), timeout=timeout, authorize=authorize)
+        return run_network_scan(
+            str(truncated.network_address), timeout=timeout, authorize=authorize
+        )
+    from itertools import islice
+    hosts = list(islice(truncated.hosts(), effective_limit))
     results: List[Dict[str, str]] = []
-    for host in truncated.hosts():
-        results.extend(run_network_scan(str(host), timeout=timeout, authorize=authorize))
+    for host in hosts:
+        results.extend(
+            run_network_scan(str(host), timeout=timeout, authorize=authorize)
+        )
     return results
 
 
