@@ -8,6 +8,7 @@ from unittest.mock import patch
 import pytest
 
 from aegis.tentacles import network_scan
+from aegis.tentacles.port_scan import PortScanTentacle
 
 
 def test_run_network_scan_single_ip_is_mocked():
@@ -37,6 +38,29 @@ def test_scan_subnet_does_not_silently_skip_explicit_loopback_targets():
     assert ipv4 == [{"host": "127.0.0.0"}, {"host": "127.0.0.1"}]
     assert ipv6 == [{"host": "::1"}]
     assert scan.call_count == 3
+
+
+def test_port_scan_tentacle_uses_shared_bounded_adapter():
+    with patch(
+        "aegis.tentacles.port_scan.run_network_scan",
+        return_value=[
+            {"host": "192.0.2.10", "port": "443", "protocol": "tcp"},
+            {"host": "192.0.2.10", "port": "80", "protocol": "tcp"},
+        ],
+    ) as scan:
+        result = PortScanTentacle(None).run("192.0.2.10")
+    scan.assert_called_once_with("192.0.2.10", timeout=30)
+    assert result["scan_status"] == "completed"
+    assert result["open_ports"] == [80, 443]
+
+
+def test_port_scan_unavailable_is_not_reported_as_closed():
+    with patch(
+        "aegis.tentacles.port_scan.run_network_scan",
+        side_effect=FileNotFoundError("nmap"),
+    ):
+        result = PortScanTentacle(None).run("192.0.2.10")
+    assert result == {"scan_status": "unavailable", "error": "nmap"}
 
 
 def test_scan_subnet_applies_hard_host_cap():
