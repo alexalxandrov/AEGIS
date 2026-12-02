@@ -155,8 +155,6 @@ def scan_subnet(
 def nmap_scan(
     target: str,
     timeout: int | None = 30,
-    *,
-    authorize: Authorizer | None = None,
 ) -> List[Dict[str, str]]:
     """Run a service/version scan with nmap."""
     output = _run_tool(
@@ -168,8 +166,6 @@ def nmap_scan(
 def sslscan_scan(
     target: str,
     timeout: int | None = 30,
-    *,
-    authorize: Authorizer | None = None,
 ) -> List[Dict[str, str]]:
     """Run sslscan for one host."""
     output = _run_tool("sslscan", ["--no-colour", "--no-failed", target], timeout)
