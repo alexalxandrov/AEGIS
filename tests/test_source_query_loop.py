@@ -16,6 +16,7 @@ class TestSourceQueryLoop(unittest.TestCase):
         self.c.close()
 
     def test_basic_source_invocation(self):
+        runner._dns_cache.clear()
         counters = {"dns": 0, "email": 0, "archive": 0, "probe": 0, "http": 0, "binary": 0}
 
         def dns_resolve(domain, record_type, *args, **kwargs):
