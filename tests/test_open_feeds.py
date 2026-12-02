@@ -7,11 +7,7 @@ def test_public_feeds_match_exact_ips_and_cidrs(tmp_path, monkeypatch):
     bodies = {
         "ipsum": "# IPsum Threat Intelligence Feed\n1.1.1.1\t4\n9.9.9.9\t2\n",
         "cins_army": "4.4.4.4\n",
-        "feodo": json.dumps([{
-            "ip_address": "1.2.3.4",
-            "port": 443,
-            "malware": "ExampleBot",
-        }]),
+        "feodo": json.dumps([{"ip_address": "1.2.3.4", "port": 443, "malware": "ExampleBot"}]),
         "spamhaus_drop": "8.8.8.0/24 ; example range\n# comment\n",
         "threathive": "# generated feed\n8.8.8.8\nnot-an-ip\n",
         "firehol_level1": "# generated feed\n9.9.9.0/24\n",
@@ -21,6 +17,8 @@ def test_public_feeds_match_exact_ips_and_cidrs(tmp_path, monkeypatch):
         "blocklist_de_mail": "9.9.9.2\n",
         "dshield_topips": "1.0.0.1\thost.example.net.\n",
         "dshield_topnets": "198.235.24.0\t198.235.24.255\t24\t350\tEXAMPLE-AS\tUS\tnoc@example.net\n",
+        "tor_exit": "ExitNode AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\nPublished 2026-12-02 10:00:00\nLastStatus 2026-12-02 14:00:00\nExitAddress 171.25.193.25 2026-12-02 14:15:49\n",
+        "emerging_threats": "# header\n185.220.101.0/24\n",
     }
 
     def fake_get_feed(spec, cache_dir, timeout):
@@ -36,7 +34,8 @@ def test_public_feeds_match_exact_ips_and_cidrs(tmp_path, monkeypatch):
         [
             "1.1.1.1", "9.9.9.9", "4.4.4.4", "1.2.3.4",
             "8.8.8.7", "8.8.8.8", "8.8.8.9", "9.9.9.2",
-            "4.2.2.2", "4.2.2.3", "1.0.0.1", "198.235.24.9",\n            "171.25.193.25", "185.220.101.10",
+            "4.2.2.2", "4.2.2.3", "1.0.0.1", "198.235.24.9",
+            "171.25.193.25", "185.220.101.10",
         ],
         cache_dir=tmp_path,
     )
@@ -58,7 +57,9 @@ def test_public_feeds_match_exact_ips_and_cidrs(tmp_path, monkeypatch):
         ("8.8.8.9", "blocklist_de_apache"),
         ("9.9.9.2", "blocklist_de_mail"),
         ("1.0.0.1", "dshield_topips"),
-        ("198.235.24.9", "dshield_topnets"),\n        ("171.25.193.25", "tor_exit"),\n        ("185.220.101.10", "emerging_threats"),
+        ("198.235.24.9", "dshield_topnets"),
+        ("171.25.193.25", "tor_exit"),
+        ("185.220.101.10", "emerging_threats"),
     }
     assert result["source_errors"] == []
     ipsum_match = next(row for row in result["matches"] if row["source"] == "ipsum" and row["ip"] == "1.1.1.1")
@@ -71,11 +72,11 @@ def test_tor_exit_parser_reads_only_exitaddress_lines():
     spec = next(item for item in open_feeds.FEEDS if item["slug"] == "tor_exit")
     exact, networks = open_feeds._feed_indicators(
         spec,
-        "ExitNode AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\\n"
-        "Published 2026-12-02 10:00:00\\n"
-        "LastStatus 2026-12-02 14:00:00\\n"
-        "ExitAddress 171.25.193.25 2026-12-02 14:15:49\\n"
-        "ExitAddress not-an-ip 2026-12-02 14:15:49\\n",
+        "ExitNode AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n"
+        "Published 2026-12-02 10:00:00\n"
+        "LastStatus 2026-12-02 14:00:00\n"
+        "ExitAddress 171.25.193.25 2026-12-02 14:15:49\n"
+        "ExitAddress not-an-ip 2026-12-02 14:15:49\n",
     )
     assert exact == {"171.25.193.25"}
     assert networks == []
