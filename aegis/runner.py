@@ -206,12 +206,14 @@ def _run_source_checks(
     # -- Certificate Transparency (passive) ---------------------------------
     if ct_fn:
         try:
-            ct_res = ct_fn(conn, asset)
+            ct_res = ct_fn(conn, asset) or []
+            ct_payloads: Dict[str, Any] = {}
             for item in ct_res:
-                if _observe(conn, asset_id, "ct", item.get("key"), item.get("value")):
-                    stats["obs_new"] += 1
+                key = str(item.get("key") or "ct")
                 discovered = item.get("asset_value")
                 if discovered:
+                    host_payload = ct_payloads.setdefault(key, {})
+                    host_payload[str(discovered).lower().rstrip(".")] = item.get("value")
                     discovered_id, is_new = _insert_asset(
                         conn, org_id, "domain", discovered, scope="CANDIDATE"
                     )
@@ -225,6 +227,28 @@ def _run_source_checks(
                     conn.commit()
                     if edge_created:
                         stats["obs_new"] += 1
+                else:
+                    if key not in ct_payloads:
+                        ct_payloads[key] = item.get("value")
+                    elif isinstance(ct_payloads[key], list):
+                        ct_payloads[key].append(item.get("value"))
+                    else:
+                        ct_payloads[key] = [ct_payloads[key], item.get("value")]
+
+            # One deterministic snapshot per source/key. Multiple certificate
+            # rows must not alternate under the same observation key.
+            for key, payload in ct_payloads.items():
+                if isinstance(payload, dict):
+                    payload = {host: payload[host] for host in sorted(payload)}
+                elif isinstance(payload, list):
+                    payload = sorted(
+                        payload,
+                        key=lambda value: json.dumps(
+                            value, sort_keys=True, ensure_ascii=False, default=str
+                        ),
+                    )
+                if _observe(conn, asset_id, "ct", key, payload):
+                    stats["obs_new"] += 1
         except Exception as e:
             logger.exception("CT collection failed for %s: %s", value, e)
 
