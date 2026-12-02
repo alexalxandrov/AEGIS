@@ -3,6 +3,7 @@ from __future__ import annotations
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
@@ -50,11 +51,19 @@ class ApiScopeContractTests(unittest.TestCase):
                     self.assertEqual(verified.status_code, 200)
                     self.assertEqual(verified.json()["scope"], "VERIFIED")
 
-                    active = client.post(
+                    invalid_mode = client.post(
                         "/api/scans",
-                        json={"org_id": org_id, "mode": "active", "confirm_active": True},
+                        json={"org_id": org_id, "mode": "automatic"},
                     )
-                    self.assertEqual(active.status_code, 202)
+                    self.assertEqual(invalid_mode.status_code, 422)
+
+                    with patch("aegis.api.app.jobs.start_run_async") as start_run:
+                        active = client.post(
+                            "/api/scans",
+                            json={"org_id": org_id, "mode": "active", "confirm_active": True},
+                        )
+                        self.assertEqual(active.status_code, 202)
+                        start_run.assert_called_once()
         finally:
             config.DB_PATH = old_db_path
             config.DATA_DIR = old_data_dir
