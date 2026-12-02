@@ -35,6 +35,31 @@ class SourceRegistryHealthTests(unittest.TestCase):
             >= len(sources.REGISTRY)
         )
 
+    def test_latest_failed_check_preserves_last_success_timestamp(self):
+        entry = {
+            "name": "Fixture RDAP",
+            "category": "registration",
+            "mode": "passive",
+            "requires_key": 0,
+            "url": "https://rdap.org/domain/example.com",
+            "capabilities": ["registration"],
+        }
+        with patch("aegis.sources.check_source", return_value=(True, "HTTP 200")), patch(
+            "aegis.sources.time.time", return_value=100.0
+        ):
+            sources.refresh(self.connection, registry=[entry], network=True)
+
+        with patch("aegis.sources.check_source", return_value=(False, "TimeoutError")), patch(
+            "aegis.sources.time.time", return_value=200.0
+        ):
+            rows = sources.refresh(self.connection, registry=[entry], network=True)
+
+        fixture = next(row for row in rows if row["name"] == "Fixture RDAP")
+        self.assertEqual(fixture["health_ok"], 0)
+        self.assertEqual(fixture["last_checked"], 200.0)
+        self.assertEqual(fixture["last_ok"], 100.0)
+        self.assertEqual(fixture["health_note"], "TimeoutError")
+
     def test_active_source_checks_only_local_dependencies(self):
         active_rows = [row for row in sources.REGISTRY if row["mode"] == "active"]
         with patch(
