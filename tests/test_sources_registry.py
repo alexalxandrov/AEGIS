@@ -67,10 +67,27 @@ class SourceRegistryHealthTests(unittest.TestCase):
         engine = AEGISEngine(":memory:")
         try:
             self.assertTrue(
-                {"bgp", "rdap", "wayback", "team_cymru"}.isdisjoint(engine.registered.keys())
+                {"bgp", "rdap", "wayback", "team_cymru", "whois"}.isdisjoint(engine.registered.keys())
             )
         finally:
             engine.db.close()
+
+    def test_removed_quota_bound_sources_are_absent_from_registry(self):
+        names = {item["name"] for item in sources.REGISTRY}
+        removed = {
+            "Team Cymru IP-to-ASN mapping",
+            "WHOIS",
+            "IPinfo",
+            "Shodan InternetDB",
+            "RDAP",
+            "RIPEstat",
+            "Common Crawl",
+            "Wayback",
+            "DNS-over-HTTPS",
+            "CIRCL Vulnerability-Lookup",
+            "GitHub Security Advisory Database",
+        }
+        self.assertTrue(removed.isdisjoint(names))
 
     def test_active_source_checks_only_local_dependencies(self):
         active_rows = [row for row in sources.REGISTRY if row["mode"] == "active"]
