@@ -8,9 +8,11 @@ unique subdomains.  The results are stored under the key
 
 import json
 import logging
+import sqlite3
 import time
+from pathlib import Path
 from typing import Dict
-from urllib.parse import urlparse
+from urllib.parse import urlencode, urlparse
 
 import requests
 
@@ -136,21 +138,92 @@ def names_from_rows(rows, domain: str):
     return found
 
 
+CT_CACHE_TTL_SECONDS = 24 * 60 * 60
+CT_CACHE_STALE_FALLBACK_SECONDS = 30 * 24 * 60 * 60
+
+
+def cached_rows(domain: str, *, ttl_seconds: int = CT_CACHE_TTL_SECONDS):
+    """Return crt.sh rows from persistent SQLite cache, refreshing at most daily.
+
+    A stale result is returned when crt.sh is temporarily unavailable, avoiding
+    repeated retries and preserving useful historical CT evidence.
+    """
+    root = str(domain or "").strip().lower().rstrip(".")
+    if not root or len(root) > 253 or any(ch in root for ch in ("/", "\\", ":", "@")):
+        raise ValueError("a bare domain name is required")
+    now = time.time()
+    cache_path = Path(config.DATA_DIR).expanduser() / "source_cache.sqlite3"
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    connection = sqlite3.connect(str(cache_path), timeout=20)
+    connection.row_factory = sqlite3.Row
+    connection.execute("PRAGMA busy_timeout=20000")
+    connection.execute(
+        """CREATE TABLE IF NOT EXISTS ct_domain_cache (
+            domain TEXT PRIMARY KEY,
+            payload TEXT NOT NULL,
+            fetched_at REAL NOT NULL
+        )"""
+    )
+    connection.commit()
+    cached = connection.execute(
+        "SELECT payload,fetched_at FROM ct_domain_cache WHERE domain=?", (root,)
+    ).fetchone()
+    stale_rows = None
+    fetched_at = None
+    if cached:
+        try:
+            stale_rows = json.loads(cached["payload"])
+            fetched_at = float(cached["fetched_at"])
+        except (TypeError, ValueError, json.JSONDecodeError):
+            stale_rows = None
+            fetched_at = None
+        if (
+            isinstance(stale_rows, list)
+            and fetched_at is not None
+            and now - fetched_at < max(60, int(ttl_seconds))
+        ):
+            connection.close()
+            return stale_rows
+
+    url = "https://crt.sh/?" + urlencode({"q": "%." + root, "output": "json"})
+    try:
+        rows = fetch_json(url, timeout=15, retries=2)
+        if not isinstance(rows, list):
+            raise ValueError("crt.sh response must be a JSON array")
+        payload = json.dumps(rows, ensure_ascii=False, separators=(",", ":"))
+        connection.execute(
+            """INSERT INTO ct_domain_cache(domain,payload,fetched_at) VALUES(?,?,?)
+               ON CONFLICT(domain) DO UPDATE SET
+                 payload=excluded.payload,fetched_at=excluded.fetched_at""",
+            (root, payload, now),
+        )
+        connection.commit()
+        connection.close()
+        return rows
+    except Exception:
+        connection.close()
+        if (
+            isinstance(stale_rows, list)
+            and fetched_at is not None
+            and now - fetched_at <= CT_CACHE_STALE_FALLBACK_SECONDS
+        ):
+            log.warning("crt.sh unavailable for %s; using stale CT cache", root)
+            return stale_rows
+        raise
+
+
 class CTLogsTentacle(BaseTentacle):
     name = "ct_logs"
     mode = "passive"
 
     def run(self, target: str) -> Dict[str, str]:
-        url = "https://crt.sh/?q=%25." + target + "&output=json"
         try:
-            resp = requests.get(url, timeout=10)
-            resp.raise_for_status()
-            data = resp.json()
-            subdomains = {item.get("name_value") for item in data}
-            subdomains.discard(None)
-            return {"ct_subdomains": ", ".join(sorted(subdomains))}
-        except Exception as e:
-            log.debug("CT scan failed for %s – %s", target, e)
-            return {"ct_error": str(e)}
+            rows = cached_rows(target)
+            names = names_from_rows(rows, target)
+            return {"ct_subdomains": ", ".join(sorted(names))}
+        except Exception as exc:
+            log.debug("CT scan failed for %s – %s", target, type(exc).__name__)
+            return {"ct_error": str(exc)[:200]}
+
 
 # End of file
