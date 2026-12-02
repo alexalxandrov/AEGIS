@@ -345,6 +345,17 @@ def team_cymru_ip_mappings(ip_values) -> CollectorItems:
             for row in (payload.get("items") or [])
             if isinstance(row, dict) and row.get("ip")
         ]
+        for ip_value in (payload.get("unmapped") or []):
+            items.append({
+                "key": "team_cymru",
+                "asset_value": str(ip_value),
+                "value": {
+                    "ip": str(ip_value),
+                    "unmapped": True,
+                    "source": "team_cymru_ip_asn",
+                    "service": "Team Cymru IP-to-ASN Mapping",
+                },
+            })
         return CollectorItems(items, payload.get("source_errors") or [])
     except Exception as exc:
         log.warning("Team Cymru bulk IP-to-ASN lookup failed: %s", type(exc).__name__)
