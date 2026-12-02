@@ -108,6 +108,50 @@ class ApiScopeContractTests(unittest.TestCase):
             config.DB_PATH = old_db_path
             config.DATA_DIR = old_data_dir
 
+    def test_sbom_json_api_import_creates_package_inventory(self):
+        old_db_path, old_data_dir = config.DB_PATH, config.DATA_DIR
+        try:
+            with tempfile.TemporaryDirectory(prefix="aegis-sbom-api-") as tmp, patch.dict(os.environ, {"AEGIS_DATA": tmp}):
+                config.DATA_DIR = Path(tmp)
+                config.DB_PATH = Path(tmp) / "aegis.db"
+                app = create_app()
+                with TestClient(app) as client:
+                    org = client.post("/api/orgs", json={"name": "SBOM API"}).json()
+                    org_id = org["id"]
+                    payload = {
+                        "bomFormat": "CycloneDX",
+                        "specVersion": "1.5",
+                        "components": [{
+                            "type": "library",
+                            "name": "requests",
+                            "version": "2.31.0",
+                            "purl": "pkg:pypi/requests@2.31.0",
+                        }],
+                    }
+                    response = client.post(
+                        f"/api/orgs/{org_id}/sbom", json=payload
+                    )
+                    self.assertEqual(response.status_code, 201)
+                    self.assertEqual(response.json()["packages_imported"], 1)
+
+                    invalid = client.post(
+                        f"/api/orgs/{org_id}/sbom", json={"name": "not an SBOM"}
+                    )
+                    self.assertEqual(invalid.status_code, 422)
+
+                    connection = db.connect()
+                    try:
+                        row = connection.execute(
+                            "SELECT kind,value FROM asset WHERE org_id=?", (org_id,)
+                        ).fetchone()
+                    finally:
+                        connection.close()
+                    self.assertEqual(row["kind"], "package")
+                    self.assertEqual(row["value"], "pkg:pypi/requests@2.31.0")
+        finally:
+            config.DB_PATH = old_db_path
+            config.DATA_DIR = old_data_dir
+
     def test_health_organization_seed_and_scope_contract(self):
         old_db_path, old_data_dir = config.DB_PATH, config.DATA_DIR
         try:
