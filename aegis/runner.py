@@ -39,10 +39,9 @@ from aegis.tentacles import web as web_tentacle
 from aegis import wordlist
 from aegis import collectors
 # Additional stubs for the expanded feature set
-from aegis.tentacles import ti, passive_dns, whois, webscan, shodan, cve, subdomain, wayback
+from aegis.tentacles import ti, passive_dns, whois, webscan, shodan, cve, subdomain
 import shutil
 import urllib.request
-import urllib.parse
 
 # Simple logger configuration for debugging – not used by the tests directly.
 LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s %(message)s"
@@ -530,39 +529,6 @@ def _run_source_checks(
                     continue
         except Exception as e:
             source_failed("dns_brute", e, f"Brute DNS failed for {value}")
-
-    if wb and _source_enabled(enabled_sources, "wayback"):
-        try:
-            hosts = wayback.hosts(value)
-            for host in hosts:
-                aid, is_new = _insert_asset(conn, org_id, "domain", host, scope="CANDIDATE")
-                if is_new:
-                    stats["assets_new"] += 1
-                if _observe(conn, aid, "wayback", "hosts", host):
-                    stats["obs_new"] += 1
-            # Historical URL paths are useful discovery evidence, but are
-            # never fetched or actively tested by this passive collector.
-            records = wayback.Wayback.urls(value, limit=500) if real_sources else []
-            for record in records:
-                if not isinstance(record, dict):
-                    continue
-                original = str(record.get("url") or "").strip()
-                parsed = urllib.parse.urlparse(original)
-                host = (parsed.hostname or "").lower().rstrip(".")
-                if parsed.scheme not in {"http", "https"} or not host:
-                    continue
-                if host != value and not host.endswith("." + value):
-                    continue
-                url_id, is_new = _insert_asset(
-                    conn, org_id, "url", original, scope="THIRD_PARTY"
-                )
-                if is_new:
-                    stats["assets_new"] += 1
-                if _observe(conn, url_id, "wayback", "cdx", record, allow_empty=True):
-                    stats["obs_new"] += 1
-                store.edge(conn, asset_id, url_id, "historical_url")
-        except Exception as e:  # pragma: no cover - defensive
-            source_failed("wayback", e, f"Wayback failed for {value}")
 
         # ------------------------------------------------------------------
         # Generic probe – simply record that a probe was attempted.  The
