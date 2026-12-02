@@ -44,7 +44,7 @@ SQLite integrity/schema/foreign keys и доступность публичны�
 - OSV.dev — пакетная проверка зависимостей по PURL `pkg:ecosystem/name@version`; до 100 пакетов в одном querybatch, без ключей и аккаунта. Этот адаптер включится, когда в inventory появятся `package` assets; доменные/IP seed автоматически не превращаются в пакеты.
 - WHOIS — регистрационные метаданные без сохранения registrant/contact PII.
 - Amass и Subfinder — optional локальные бинарники в passive режиме; для отдельных провайдеров могут быть необязательные ключи.
-- Локальный каталог обнаруживает 39 инструментов: Nmap, Naabu, Masscan, RustScan, Nuclei, httpx, dnsx, Subfinder, Amass, Katana, gau, waybackurls, tlsx, testssl.sh, WhatWeb, Nikto, ffuf, Feroxbuster, Gobuster, Dirsearch, Gowitness, Wafw00f, Sherlock, theHarvester, SpiderFoot, Assetfinder, Waymore, DNSRecon, DNSenum, Fierce, MassDNS, GoSpider, Hakrawler, ExifTool, Metagoofil, Unfurl, ASNmap, MapCIDR и CDNCheck.
+- Локальный каталог обнаруживает 43 инструмента: Nmap, Naabu, Masscan, RustScan, Nuclei, httpx, dnsx, Subfinder, Amass, Katana, gau, waybackurls, tlsx, testssl.sh, WhatWeb, Nikto, ffuf, Feroxbuster, Gobuster, Dirsearch, Gowitness, Wafw00f, Sherlock, theHarvester, SpiderFoot, Assetfinder, Waymore, DNSRecon, DNSenum, Fierce, MassDNS, GoSpider, Hakrawler, ExifTool, Metagoofil, Unfurl, ASNmap, MapCIDR CDNCheck, Syft, Trivy, Grype и OSV-Scanner.
 
 Краулер соблюдает robots.txt, читает sitemap.xml, ограничивает обход исходным host,
 не следует cross-origin redirects и поддерживает настраиваемые пределы одного запуска.
@@ -61,3 +61,17 @@ SQLite integrity/schema/foreign keys и доступность публичны�
 Для каждой seed-доменной записи профиль passive проверяет A/AAAA через DoH Cloudflare и Google, но не повторяет эту пару запросов по каждой найденной субдоменной записи. Common Crawl запускается отдельно от Wayback и обновляется не чаще раза в семь дней на домен.
 
 Для OSV package matching создавай package assets с PURL, например `pkg:pypi/requests@2.31.0`, `pkg:npm/%40scope%2Fname@1.2.3` или `pkg:golang/github.com/example/module@v1.0.0`. AEGIS не угадывает package/version из баннера порта или названия веб-сервера.
+
+Импорт SBOM (CycloneDX JSON, SPDX JSON или Syft JSON) создаёт package assets и append-only evidence:
+```bash
+python -m aegis sbom import "My Organization" ./bom.json
+python -m aegis scan "My Organization"
+```
+
+Отдельный PURL можно добавить без SBOM:
+```bash
+python -m aegis seed "My Organization" package 'pkg:pypi/requests@2.31.0'
+```
+
+То же доступно через `POST /api/orgs/{org_id}/seeds` с `{"kind":"package","value":"pkg:pypi/requests@2.31.0"}`. Для SBOM импортёр использует только явные PURL; версии не выводятся из названий/баннеров. Размер входного SBOM ограничен 50 MiB, количество компонентов — 50 000.
+
