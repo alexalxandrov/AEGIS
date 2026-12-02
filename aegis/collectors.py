@@ -15,6 +15,7 @@ from .tentacles import ct, dns as dns_tentacle
 from . import config
 from .tentacles.intel import registrable
 from .tentacles import cve as cve_tentacle
+from .tentacles import whois as whois_tentacle
 
 log = logging.getLogger("aegis.collectors")
 
@@ -192,6 +193,62 @@ def ip_intelligence(
     return CollectorItems(out, errors)
 
 
+_WHOIS_FIELDS = (
+    "domain_name", "registrar", "whois_server", "referral_url",
+    "creation_date", "expiration_date", "updated_date",
+    "name_servers", "status", "dnssec",
+)
+
+
+def _whois_value(value: object):
+    if value is None:
+        return None
+    if hasattr(value, "isoformat"):
+        try:
+            return value.isoformat()
+        except Exception:
+            pass
+    if isinstance(value, (list, tuple, set)):
+        normalized = []
+        for item in value:
+            converted = _whois_value(item)
+            if converted is not None and converted not in normalized:
+                normalized.append(converted)
+        return sorted(normalized, key=lambda item: str(item).lower())
+    if isinstance(value, (str, int, float, bool)):
+        return str(value).strip()[:2000] if isinstance(value, str) else value
+    return str(value).strip()[:2000]
+
+
+def domain_whois(domain: str) -> CollectorItems:
+    """Fetch only registration metadata; omit registrant and contact PII."""
+    try:
+        entry = whois_tentacle.whois.whois(domain, timeout=10)
+        normalized = {}
+        for field in _WHOIS_FIELDS:
+            value = (
+                entry.get(field)
+                if isinstance(entry, dict)
+                else getattr(entry, field, None)
+            )
+            converted = _whois_value(value)
+            if converted not in (None, "", [], {}):
+                normalized[field] = converted
+        if not normalized:
+            raise ValueError("WHOIS response contained no supported registration fields")
+        nameservers = normalized.get("name_servers")
+        if nameservers:
+            normalized["name_servers"] = sorted({
+                str(item).lower().rstrip(".")
+                for item in (nameservers if isinstance(nameservers, list) else [nameservers])
+                if item
+            })
+        return CollectorItems([{"key": "registration", "value": normalized}])
+    except Exception as exc:
+        log.warning("WHOIS lookup failed for %s: %s", domain, type(exc).__name__)
+        return CollectorItems(source_errors=[_source_error("whois", exc)])
+
+
 def cpe_vulnerabilities(cpe: str) -> CollectorItems:
     """Enrich one observed CPE using NVD CVE API 2.0.
 
@@ -210,5 +267,6 @@ def cpe_vulnerabilities(cpe: str) -> CollectorItems:
 
 __all__ = [
     "CollectorItems", "certificate_names", "dns_records",
-    "domain_registration", "ip_intelligence", "cpe_vulnerabilities",
+    "domain_registration", "domain_whois", "ip_intelligence",
+    "cpe_vulnerabilities",
 ]
