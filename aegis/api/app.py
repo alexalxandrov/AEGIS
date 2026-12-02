@@ -50,7 +50,6 @@ class ScanCreate(BaseModel):
     brute: bool = False
     wayback: bool = True
     hours: float = Field(default=48, ge=1, le=8760)
-    confirm_active: bool = False
 
 
 class ExclusionCreate(BaseModel):
