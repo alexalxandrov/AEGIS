@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import unittest
 from unittest.mock import patch
 
@@ -211,6 +212,75 @@ class PassiveCollectorPipelineTests(unittest.TestCase):
         ).fetchone()
         self.assertIsNotNone(observation)
         self.assertIn("443", observation["value"])
+
+    def test_ip_intelligence_expands_graph_with_observation_provenance(self):
+        ip_asset_id, _ = runner._insert_asset(
+            self.connection, 1, "ip", "198.51.100.10", scope=scope.THIRD_PARTY
+        )
+        payloads = [
+            {
+                "key": "bgp",
+                "value": {
+                    "prefix": "198.51.100.0/24",
+                    "asns": [{"asn": 64501, "holder": "Example Network"}],
+                },
+            },
+            {
+                "key": "internetdb",
+                "value": {
+                    "ports": [443],
+                    "hostnames": [
+                        "portal.example.net", "https://bad.example.net",
+                        "localhost", "127.0.0.1",
+                    ],
+                    "vulns": ["CVE-2024-12345", "not-a-cve"],
+                    "cpes": [
+                        "cpe:2.3:a:vendor:product:1.0:*:*:*:*:*:*:*",
+                        "https://invalid.example/cpe",
+                    ],
+                },
+            },
+        ]
+        with patch("aegis.collectors.ip_intelligence", return_value=payloads), patch("aegis.runner.ti.query_domain", return_value=None), patch("aegis.runner.passive_dns.lookup", return_value=[]):
+            result = runner.run_org(
+                self.connection,
+                "Pipeline test",
+                real_sources=True,
+                enabled_sources={"ripestat", "internetdb"},
+            )
+
+        self.assertEqual(result["source_errors"], [])
+        assets = {
+            (row["kind"], row["value"])
+            for row in self.connection.execute("SELECT kind,value FROM asset")
+        }
+        self.assertIn(("cidr", "198.51.100.0/24"), assets)
+        self.assertIn(("asn", "as64501"), assets)
+        self.assertIn(("domain", "portal.example.net"), assets)
+        self.assertIn(("cve_hint", "cve-2024-12345"), assets)
+        self.assertTrue(any(kind == "cpe_hint" for kind, _ in assets))
+        self.assertNotIn(("domain", "bad.example.net"), assets)
+        self.assertNotIn(("domain", "localhost"), assets)
+        self.assertNotIn(("domain", "127.0.0.1"), assets)
+
+        expected_relations = {
+            "announced_prefix", "origin_asn", "observed_hostname",
+            "internetdb_vulnerability_hint", "internetdb_cpe_hint",
+        }
+        edges = self.connection.execute(
+            "SELECT rel,obs_ids FROM edge WHERE src=?", (ip_asset_id,)
+        ).fetchall()
+        self.assertTrue(expected_relations.issubset({row["rel"] for row in edges}))
+        for edge in edges:
+            if edge["rel"] not in expected_relations:
+                continue
+            evidence_ids = json.loads(edge["obs_ids"] or "[]")
+            self.assertTrue(evidence_ids)
+            evidence = self.connection.execute(
+                "SELECT asset_id,source FROM observation WHERE id=?", (evidence_ids[0],)
+            ).fetchone()
+            self.assertEqual(evidence["asset_id"], ip_asset_id)
+            self.assertEqual(evidence["source"], "intel")
 
     def test_aaaa_records_create_ipv6_assets_and_edges(self):
         with patch("aegis.collectors.dns_tentacle.resolve", return_value={
