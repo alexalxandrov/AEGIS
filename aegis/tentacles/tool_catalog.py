@@ -35,7 +35,6 @@ TOOLS = (
     {"name": "Hakrawler", "binary": "hakrawler", "mode": "active", "purpose": "Fast web endpoint crawler", "auth": "no API key/account; local installation required"},
     {"name": "ExifTool", "binary": "exiftool", "mode": "local", "purpose": "Extract metadata from downloaded documents and media", "auth": "no API key/account; requires local files and installation"},
     {"name": "Unfurl", "binary": "unfurl", "mode": "local", "purpose": "Parse and normalize URLs into components", "auth": "no API key/account; local installation required"},
-    {"name": "ASNmap", "binary": "asnmap", "mode": "passive", "purpose": "Map IP addresses and prefixes to ASNs", "auth": "no account for local execution; provider integrations may be optional"},
     {"name": "MapCIDR", "binary": "mapcidr", "mode": "local", "purpose": "CIDR expansion, aggregation and range calculations", "auth": "no API key/account; local installation required"},
     {"name": "CDNCheck", "binary": "cdncheck", "mode": "passive", "purpose": "Identify CDN and cloud hosting indicators", "auth": "no API key/account for bundled datasets; updates depend on upstream data"},
     {"name": "Syft", "binary": "syft", "mode": "local", "purpose": "Generate CycloneDX/SPDX SBOMs from local filesystems and images", "auth": "no API key/account for local SBOM generation; remote registries may require credentials"},
