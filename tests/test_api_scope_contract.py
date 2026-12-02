@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -15,7 +16,7 @@ class ApiScopeContractTests(unittest.TestCase):
     def test_risk_reassessment_is_persisted_and_explainable(self):
         old_db_path, old_data_dir = config.DB_PATH, config.DATA_DIR
         try:
-            with tempfile.TemporaryDirectory(prefix="aegis-risk-api-") as tmp:
+            with tempfile.TemporaryDirectory(prefix="aegis-risk-api-") as tmp, patch.dict(os.environ, {"AEGIS_DATA": tmp}):
                 config.DATA_DIR = Path(tmp)
                 config.DB_PATH = Path(tmp) / "aegis.db"
                 app = create_app()
@@ -73,7 +74,7 @@ class ApiScopeContractTests(unittest.TestCase):
     def test_health_organization_seed_and_scope_contract(self):
         old_db_path, old_data_dir = config.DB_PATH, config.DATA_DIR
         try:
-            with tempfile.TemporaryDirectory(prefix="aegis-api-test-") as tmp:
+            with tempfile.TemporaryDirectory(prefix="aegis-api-test-") as tmp, patch.dict(os.environ, {"AEGIS_DATA": tmp}):
                 config.DATA_DIR = Path(tmp)
                 config.DB_PATH = Path(tmp) / "aegis.db"
                 app = create_app()
