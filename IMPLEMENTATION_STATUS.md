@@ -1,8 +1,21 @@
-## Backend-first work status (2026-12-02)
+## Backend and agent work status (2026-12-02)
 
-The current implementation milestone intentionally excludes website/UI work. Existing frontend files are left untouched; this pass focuses on the CLI, collector pipeline, local API backend, SQLite job lifecycle, graph/evidence handling, risk calculations and reports.
+## Unified Ollama agent and active scope status (2026-12-02)
 
-Ownership, permission, exclusion and scope enforcement are deferred by operator request. Scope labels remain inventory metadata only: they do not authorize, block, filter collector execution, or change risk scoring. Active collectors still require the operator to choose an active/full run mode; this is an execution-mode choice, not an ownership check.
+This section supersedes earlier statements in this document that described scope enforcement as deferred or informational-only.
+
+- `AI.py` is now a compatibility launcher for the unified AEGIS Ollama agent; it no longer loads a separate GGUF model through llama.cpp.
+- Startup waits up to 900 seconds for the configured Ollama model, warms it up, and runs passive collection/analysis cycles. Default monitoring interval is 900 seconds.
+- Agent prompts and model-facing tool descriptions are in Russian. Model output is instructed to be Russian.
+- Active collector execution is guarded in both `aegis.engine` and `aegis.runner`: it requires explicit active mode, a VERIFIED asset, and a non-excluded target.
+- VERIFIED is currently a manual operator attestation, not an automated ownership proof. Passive collectors still enrich candidate and third-party assets. Some legacy passive enrichment paths may still process OUT_OF_SCOPE inventory; that is a known gap, not a completed guarantee.
+- CI verified Python compilation, Python tests, and frontend build on the feature branch before the final merge commit. The current PR's final merge commit is being revalidated.
+- No configured Ollama URL, host, port, resolver address, or network endpoint was changed by the unified-agent work.
+
+
+The current implementation milestone includes the unified Ollama agent and its CLI entry point. Existing frontend pages remain as supplied by the recovery branch; this pass focuses on the backend, safe active-scope enforcement, local monitoring, evidence provenance and repeatable validation.
+
+Active collectors require both an explicit active mode and a VERIFIED asset. Enforcement runs at the engine and runner boundaries immediately before active work; exclusions are checked as well. Scope labels do not alter evidence-derived risk scoring. CANDIDATE and THIRD_PARTY assets remain available for passive enrichment. Full exclusion of OUT_OF_SCOPE assets from every passive legacy enrichment path remains a validation gap and must not be represented as complete.
 
 The scan orchestrator passes the selected source set down to the runner. Selecting one source must not silently execute unrelated collectors. Sources without an integrated orchestration adapter terminate as `skipped`. Worker execution now claims only its own scan task atomically, closes job-owned connections on all exit paths, finalizes cancellation states and calculates progress from per-source task completion. Findings created by the diff engine require observation IDs belonging to the same asset; DNS timeouts are distinguished from explicit no-answer results.
 
@@ -23,12 +36,12 @@ The recovery branch repairs the most dangerous regressions introduced in the Dec
 - Added migrations for reduced/legacy database structures. Existing observation and finding rows are preserved when old constraints/tables are rebuilt.
 - Added a versioned SQLite backup (`*.pre-v1.bak`) before migrating an existing unversioned database.
 - Observation storage is time-series capable: unchanged values refresh `last_confirmed`; changed values append evidence-backed rows. CT certificate observations are aggregated into deterministic snapshots to avoid false changes caused by row ordering.
-- Scope labels remain available as inventory metadata. Ownership verification and scope-based execution enforcement are intentionally deferred at the operator request.
-- Starter accepts multiple targets, runs passive collectors by default and has explicit `--active` opt-in. All supplied targets are treated uniformly; scope labels do not gate execution. Regression tests use fake collectors and do not send scans to public IPs.
+- Active execution is gated by VERIFIED scope at the engine and runner boundaries. VERIFIED is an explicit operator attestation; automatic proof-of-ownership validation (DNS TXT or .well-known challenge) is not implemented.
+- Starter accepts multiple targets and runs passive collectors by default. Active collectors require `--active` plus VERIFIED scope. Regression tests use fake collectors and do not send scans to public IPs.
 - Runner separates passive DNS/CT/mail-policy collection, local IP-to-ASN matching and local CVE/EPSS enrichment from explicitly selected active HTTP/TLS, bounded network scanning, DNS wordlist enumeration and robots-aware same-origin crawling. A/AAAA records create linked IPv4/IPv6 assets.
-- CLI seed, scan, run, probe and digest commands use informational scope labels; DNS brute enumeration is an explicit active source and discovered names are linked into the graph.
-- Active probes are enabled by explicit operator-selected active/full mode; ownership, permission, scope and exclusion callbacks do not gate execution. Subnet expansion is bounded and IPv4/IPv6 aware.
-- Replaced the FastAPI stub with local API routes for organizations, seeds, assets, scope metadata, graph, findings, changes, scans, sources, exclusions metadata, settings, AI and JSON/CSV/Markdown reports. API active/full modes use explicit operator selection and are not scope-gated.
+- CLI seed, scan, run, probe and digest commands retain scope metadata; active runner operations are gated by VERIFIED and exclusions. DNS brute enumeration remains an explicitly selected active source and discovered names are linked into the graph.
+- Active probes require an explicit operator-selected active/full mode and VERIFIED scope; exclusion checks run before an active operation. Subnet expansion is bounded and IPv4/IPv6 aware.
+- Replaced the FastAPI stub with local API routes for organizations, seeds, assets, scope metadata, graph, findings, changes, scans, sources, exclusions metadata, settings, AI and JSON/CSV/Markdown reports. Active/full API jobs flow through the runner's VERIFIED/exclusion checks.
 - Existing frontend code is retained but is outside the current implementation scope; no UI/site work is being done until the backend is complete.
 - Scan startup recovery preserves queued runs for restart and marks only in-flight runs interrupted; the API resumes durable queued work on startup. Worker task claims are run-specific, scan completion/cancellation/failure states are persisted, and progress is derived from terminal source-task states. DNS brute selection is propagated into the active runner.
 - IP-to-ASN enrichment uses a local IPtoASN SQLite range snapshot; RDAP, RIPEstat/BGP and archive lookup tentacles were removed from the active package. The crawler remains an active, page-limited, same-origin collector that respects robots.txt, bounds HTML evidence and applies a per-host delay.
@@ -38,9 +51,9 @@ The recovery branch repairs the most dangerous regressions introduced in the Dec
 ## Verified behavior and safety invariants
 
 - An arbitrary new domain/IP is not marked VERIFIED by discovery.
-- Engine runs an explicitly selected active collector regardless of CANDIDATE, VERIFIED, THIRD_PARTY or OUT_OF_SCOPE labels.
+- Engine rejects active collectors for CANDIDATE, THIRD_PARTY and OUT_OF_SCOPE assets; active collectors run only after VERIFIED scope and exclusion checks pass.
 - Explicit operator attestation can mark an asset VERIFIED and is recorded in scope history.
-- Starter accepts `127.0.0.1`, `1.1.1.1`, and `8.8.8.8` uniformly; active execution is controlled by the operator-selected mode, not scope labels.
+- Starter can inventory operator-supplied targets passively. Active execution additionally requires a prior explicit VERIFIED scope decision for each target.
 - Network scanner unit tests use mocked subprocesses and TEST-NET addresses; no public network scan is part of CI.
 - API contract tests cover health, organization creation, seed creation and operator-selected active scan creation. Backend tests now cover run-confined task claiming, source progress, cancellation cleanup, DNS brute propagation, observation provenance and inventory baselines.
 - Migration tests cover legacy observation/finding preservation, timeline history and backup file creation. A further fixture covers an organization table without its `created` column.
@@ -67,16 +80,16 @@ The recovery branch repairs the most dangerous regressions introduced in the Dec
 
 Implemented in the current recovery increment:
 - The primary `POST /api/ai/ask` route now uses `aegis.ai_advanced.ask_with_tools`.
-- The model can request only four fixed read-only queries: get one asset, list findings, list recent changes, and retrieve one asset's observation history. Tool arguments are validated, queries are parameterized and constrained to the current organisation, and each request is capped at four tool calls. Arbitrary SQL, caller-supplied tool implementations and write operations are not supported.
+- The AI Analyst can request only fixed read-only database queries. The unified AI.py runtime exposes fixed inventory, findings, observations, changes, collectors and passive-collection tools; it does not expose arbitrary SQL, shell, Python execution or file writes. Tool arguments are validated and organisation-scoped.
 - Citation IDs are validated against the SQLite records and organisation ownership before they are returned or saved. Supported identifiers include observations, findings, assets, changes, events, risk assessments and scan runs.
 - Collected evidence and tool results are serialized as data and marked untrusted in the prompt. Finding explanations reference the finding ID; raw finding text is not spliced into the operator question.
-- The read-only tool path checks local Ollama availability and the configured model before inference; it does not silently select another model.
+- AI.py uses the same configured Ollama backend as the AI Analyst, waits up to 15 minutes for the configured model, warms it up and keeps it loaded while the agent runs. No silent model downgrade occurs.
 - Regression tests cover tool allowlisting, organisation isolation, strict arguments, prompt-data separation and evidence-aware cache invalidation.
 
 Remaining AI work:
 - Citation validation currently proves that referenced IDs exist in the right organisation; it does not independently prove that every sentence, number, date or causal interpretation in the model's answer is entailed by those records.
-- Fact-versus-hypothesis labeling still needs deterministic enforcement and additional adversarial prompt-injection tests across collector evidence types.
-- Validate the full Ollama lifecycle on the operator's Linux inference host. No Ollama URL, host, port, transport setting or network collector was changed in this increment.
+- Fact-versus-hypothesis labeling and claim-level citation grounding still need deterministic enforcement and additional adversarial prompt-injection tests across collector evidence types.
+- Validate the full Ollama lifecycle on the operator's Linux inference host. No Ollama URL, host, port, resolver value or network collector address was changed in this increment.
 
 ### P4 — product finish (deferred)
 - Website/UI implementation and browser validation are explicitly deferred by the operator; do not spend the current development pass on frontend work.
@@ -96,7 +109,7 @@ Remaining AI work:
 ## Known limitations in the current recovery branch
 
 - Source registry refresh defaults to metadata-only; optional live health probes remain available. Public feed publisher terms/refresh intervals still apply; centralized retry/backoff and durable health history remain incomplete.
-- The API supports passive, active and full scan modes. Active/full execution is explicit operator selection and is not gated by ownership or scope labels; tests mock network activity.
+- The API supports passive, active and full scan modes. Active/full execution is explicit operator selection and additionally gated by VERIFIED scope; tests mock network activity.
 - Worker execution is atomic per run and persists source progress and cancellation, but retries, lease expiry and a full scheduler remain incomplete.
 - Monitoring is backed by stored change events/diff logic; full continuous monitoring/scheduler semantics still need validation.
 - Reports currently support JSON, CSV and Markdown; no PDF or scheduled delivery.
@@ -110,8 +123,8 @@ Do not mark AEGIS complete until all of the following pass on a clean machine an
 
 1. Fresh install starts without Docker, initializes SQLite, binds to 127.0.0.1 by default and serves the UI/API from one local process.
 2. Upgrade of representative existing databases preserves every row and has a tested restore path.
-3. Scope labels are informational only; operator-selected active collection is not blocked by ownership or scope metadata.
-4. Reintroduce ownership, scope and exclusion authorization only as a separately designed operator-controlled subsystem when requested.
+3. Active execution is allowed only after explicit VERIFIED scope and exclusion checks; passive enrichment of CANDIDATE/THIRD_PARTY inventory is separately permitted.
+4. Complete passive filtering for OUT_OF_SCOPE assets across every legacy enrichment path, then add automatic ownership-proof options only after a separate operator-approved design.
 5. Repeated unchanged collection refreshes confirmation timestamps without duplicating observations; changed values append history and create traceable change events.
 6. Graph edges, findings and risk factors are traceable to stored evidence and source metadata.
 7. Source outage is isolated and visible; worker resumes safely after interruption and honors cancellation/backoff.
