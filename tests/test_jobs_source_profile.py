@@ -9,6 +9,7 @@ def test_default_job_source_profile_uses_local_first_adapters():
         "email_policy",
         "local_ip2asn",
         "local_rir_stats",
+        "local_geoip",
         "sslbl_cert",
         "nvd",
         "gov_advisories",
