@@ -21,3 +21,11 @@ GRAPH_DEPTH_DEFAULT = int(os.environ.get("AEGIS_GRAPH_DEPTH", "3"))
 # LRUCache instance.  They can be overridden via environment variables.
 CACHE_MAXSIZE = int(os.environ.get("AEGIS_CACHE_MAXSIZE", "128"))
 CACHE_TTL = int(os.environ.get("AEGIS_CACHE_TTL", "300"))
+
+# Optional comma-separated recursive DNS resolver IPs (e.g. 1.1.1.1,8.8.8.8).
+# Empty keeps the operating system's configured resolver.
+DNS_RESOLVERS = tuple(
+    value.strip()
+    for value in os.environ.get("AEGIS_DNS_RESOLVERS", "").split(",")
+    if value.strip()
+)
