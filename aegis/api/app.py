@@ -1,24 +1,830 @@
-"""Minimal FastAPI application for the starter.
+"""Local FastAPI application for the AEGIS operator UI.
 
-The original project contains a fairly involved web API module that pulls in
-multiple routers and depends on the optional :mod:`fastapi` dependency.
-For the purposes of the unit tests and the starter script we only need a
-simple application instance that can be created without side effects.
+All routes use the local SQLite store. Active scan requests are deliberately
+rejected until the active collector pipeline is completely implemented and
+scope-gated end-to-end.
 """
-
 from __future__ import annotations
 
-from fastapi import FastAPI
+import csv
+import io
+import json
+import time
+from collections import Counter
+from contextlib import asynccontextmanager
+from typing import Any
 
-__all__ = ["create_app"]
+from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
+from pydantic import BaseModel, Field
+
+from .. import ai_analyst, config, db, diff, exclusions, jobs, scope, sources
+
+
+class OrganizationCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+
+
+class SeedCreate(BaseModel):
+    kind: str = Field(min_length=1, max_length=24)
+    value: str = Field(min_length=1, max_length=255)
+    verified: bool = False
+    authorization_note: str = Field(default="", max_length=500)
+
+
+class ScopeUpdate(BaseModel):
+    scope: str
+    note: str = Field(default="", max_length=500)
+    method: str = Field(default="ui", max_length=80)
+
+
+class FindingStateUpdate(BaseModel):
+    state: str
+    note: str = Field(default="", max_length=500)
+
+
+class ScanCreate(BaseModel):
+    org_id: int
+    mode: str = "passive"
+    sources: list[str] | None = None
+    limit: int = Field(default=300, ge=1, le=5000)
+    brute: bool = False
+    wayback: bool = True
+    hours: float = Field(default=48, ge=1, le=8760)
+    confirm_active: bool = False
+
+
+class ExclusionCreate(BaseModel):
+    kind: str = Field(default="domain", min_length=1, max_length=16)
+    pattern: str = Field(min_length=1, max_length=255)
+    note: str = Field(default="", max_length=500)
+
+
+class SettingUpdate(BaseModel):
+    value: Any
+
+
+class AIQuestion(BaseModel):
+    org_id: int
+    question: str = Field(min_length=1, max_length=4000)
+
+
+def get_db():
+    connection = db.connect()
+    try:
+        yield connection
+    finally:
+        connection.close()
+
+
+def _org_or_404(connection, org_id: int):
+    row = connection.execute(
+        "SELECT * FROM organization WHERE id=?", (org_id,)
+    ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Organization not found")
+    return row
+
+
+def _asset_or_404(connection, asset_id: int):
+    row = connection.execute("SELECT * FROM asset WHERE id=?", (asset_id,)).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Asset not found")
+    return row
+
+
+def _finding_or_404(connection, finding_id: int):
+    row = connection.execute(
+        """SELECT f.*,a.org_id,a.kind asset_kind,a.value asset_value,a.scope asset_scope
+           FROM finding f JOIN asset a ON a.id=f.asset_id WHERE f.id=?""",
+        (finding_id,),
+    ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Finding not found")
+    return row
+
+
+def _row(row):
+    return dict(row) if row is not None else None
+
+
+def _finding_dict(connection, row, include_observations=False):
+    result = dict(row)
+    if include_observations:
+        try:
+            ids = json.loads(result.get("obs_ids") or "[]")
+        except (TypeError, json.JSONDecodeError):
+            ids = []
+        observations = []
+        for observation_id in ids[:100]:
+            observation = connection.execute(
+                """SELECT id,asset_id,source,key,value,evidence_hash,first_seen,last_confirmed
+                   FROM observation WHERE id=? AND asset_id=?""",
+                (observation_id, result["asset_id"]),
+            ).fetchone()
+            if observation:
+                item = dict(observation)
+                item["payload_json"] = item.pop("value")
+                item["created"] = item.get("first_seen") or item.get("last_confirmed")
+                observations.append(item)
+        result["observations"] = observations
+    return result
+
+
+def _run_level(score: float) -> str:
+    if score >= 80:
+        return "critical"
+    if score >= 55:
+        return "high"
+    if score >= 30:
+        return "medium"
+    if score >= 10:
+        return "low"
+    return "info"
 
 
 def create_app() -> FastAPI:
-    """Return a bare :class:`fastapi.FastAPI` instance.
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        connection = db.connect()
+        try:
+            jobs.mark_stale_on_boot(connection)
+            sources.ensure_registry(connection)
+            connection.commit()
+        finally:
+            connection.close()
+        yield
 
-    The function intentionally does *not* include any routers.  The starter
-    script does not exercise the API routes; it simply starts the server for
-    debugging.  This lightweight implementation satisfies the import contract
-    without pulling in optional dependencies.
-    """
-    return FastAPI()
+    app = FastAPI(
+        title="AEGIS",
+        version="0.2.0",
+        description="Local-first, evidence-first external attack surface management",
+        docs_url="/api/docs",
+        redoc_url="/api/redoc",
+        openapi_url="/api/openapi.json",
+        lifespan=lifespan,
+    )
+
+    @app.get("/api/health")
+    def health(connection=Depends(get_db)):
+        connection.execute("SELECT 1")
+        return {"ok": True, "version": "0.2.0"}
+
+    @app.get("/api/system")
+    def system(connection=Depends(get_db)):
+        return {
+            "version": "0.2.0",
+            "data_dir": str(config.DATA_DIR),
+            "db_path": str(config.DB_PATH),
+            "model": config.MODEL,
+            "ollama": ai_analyst.ollama_status(),
+            "settings": {
+                "host": config.BIND_HOST,
+                "port": config.BIND_PORT,
+                "workers": config.MAX_WORKERS,
+            },
+        }
+
+    # Organizations and seed inventory -------------------------------------
+    @app.get("/api/orgs")
+    def list_orgs(connection=Depends(get_db)):
+        result = []
+        rows = connection.execute("SELECT * FROM organization ORDER BY name").fetchall()
+        for row in rows:
+            item = dict(row)
+            item["assets"] = connection.execute(
+                "SELECT COUNT(*) FROM asset WHERE org_id=?", (row["id"],)
+            ).fetchone()[0]
+            item["findings_open"] = connection.execute(
+                """SELECT COUNT(*) FROM finding f JOIN asset a ON a.id=f.asset_id
+                   WHERE a.org_id=? AND f.state='open'""",
+                (row["id"],),
+            ).fetchone()[0]
+            result.append(item)
+        return result
+
+    @app.post("/api/orgs", status_code=201)
+    def create_org(payload: OrganizationCreate, connection=Depends(get_db)):
+        name = payload.name.strip()
+        if not name:
+            raise HTTPException(status_code=422, detail="Organization name cannot be blank")
+        try:
+            cursor = connection.execute(
+                "INSERT INTO organization(name,created) VALUES(?,?)",
+                (name, time.time()),
+            )
+            connection.commit()
+        except Exception as exc:
+            if "UNIQUE" in str(exc).upper():
+                raise HTTPException(status_code=409, detail="Organization already exists")
+            raise
+        return dict(connection.execute(
+            "SELECT * FROM organization WHERE id=?", (cursor.lastrowid,)
+        ).fetchone())
+
+    @app.get("/api/orgs/{org_id}")
+    def get_org(org_id: int, connection=Depends(get_db)):
+        _org_or_404(connection, org_id)
+        return _row(connection.execute(
+            "SELECT * FROM organization WHERE id=?", (org_id,)
+        ).fetchone())
+
+    @app.get("/api/orgs/{org_id}/seeds")
+    def list_seeds(org_id: int, connection=Depends(get_db)):
+        _org_or_404(connection, org_id)
+        return [
+            dict(row) for row in connection.execute(
+                "SELECT * FROM seed WHERE org_id=? ORDER BY id", (org_id,)
+            )
+        ]
+
+    @app.post("/api/orgs/{org_id}/seeds", status_code=201)
+    def add_seed(org_id: int, payload: SeedCreate, connection=Depends(get_db)):
+        _org_or_404(connection, org_id)
+        kind = payload.kind.strip().lower()
+        value = payload.value.strip().lower().rstrip(".")
+        if kind not in {"domain", "ip", "cidr", "asn"}:
+            raise HTTPException(status_code=422, detail="Unsupported seed kind")
+        if not value:
+            raise HTTPException(status_code=422, detail="Seed value cannot be blank")
+        if payload.verified and not payload.authorization_note.strip():
+            raise HTTPException(
+                status_code=422,
+                detail="A verification note is required to attest authorization for this seed",
+            )
+        asset_id, _ = db.insert_asset(
+            connection, org_id, kind, value, scope.CANDIDATE
+        )
+        current_scope = scope.CANDIDATE
+        if payload.verified:
+            scope.set_scope(
+                connection, asset_id, scope.VERIFIED, actor="operator",
+                method="owner_seed_attestation", note=payload.authorization_note.strip(),
+            )
+            current_scope = scope.VERIFIED
+        connection.execute(
+            """INSERT INTO seed(org_id,kind,value,verified,created) VALUES(?,?,?,?,?)
+               ON CONFLICT(org_id,kind,value) DO UPDATE SET
+               verified=excluded.verified""",
+            (org_id, kind, value, int(payload.verified), time.time()),
+        )
+        connection.commit()
+        return {"seed_ok": True, "asset_id": asset_id, "scope": current_scope}
+
+    # Assets, temporal observations and relationship graph ----------------
+    @app.get("/api/orgs/{org_id}/assets")
+    def list_assets(
+        org_id: int,
+        q: str = "",
+        kind: str = "",
+        scope_filter: str | None = Query(default=None, alias="scope"),
+        page: int = Query(default=1, ge=1),
+        page_size: int = Query(default=50, ge=1, le=250),
+        sort: str = "last_seen",
+        order: str = "desc",
+        connection=Depends(get_db),
+    ):
+        _org_or_404(connection, org_id)
+        allowed_sort = {"id", "kind", "value", "first_seen", "last_seen", "scope"}
+        if sort not in allowed_sort:
+            raise HTTPException(status_code=422, detail="Unsupported sort field")
+        order_sql = "ASC" if order.lower() == "asc" else "DESC"
+        clauses = ["org_id=?"]
+        args: list[Any] = [org_id]
+        if q.strip():
+            clauses.append("value LIKE ?")
+            args.append("%" + q.strip()[:200] + "%")
+        if kind:
+            clauses.append("kind=?")
+            args.append(kind.lower())
+        if scope_filter:
+            clauses.append("scope=?")
+            args.append(scope_filter.upper())
+        where = " AND ".join(clauses)
+        total = connection.execute(
+            f"SELECT COUNT(*) FROM asset WHERE {where}", args
+        ).fetchone()[0]
+        rows = connection.execute(
+            f"""SELECT * FROM asset WHERE {where}
+                ORDER BY {sort} {order_sql}, id DESC LIMIT ? OFFSET ?""",
+            [*args, page_size, (page - 1) * page_size],
+        ).fetchall()
+        return {
+            "total": total, "page": page, "page_size": page_size,
+            "items": [dict(row) for row in rows],
+        }
+
+    @app.get("/api/assets/{asset_id}")
+    def get_asset(asset_id: int, connection=Depends(get_db)):
+        asset = dict(_asset_or_404(connection, asset_id))
+        observations = []
+        for row in connection.execute(
+            """SELECT * FROM observation WHERE asset_id=?
+               ORDER BY COALESCE(first_seen,last_confirmed),id DESC LIMIT 500""",
+            (asset_id,),
+        ):
+            item = dict(row)
+            item["payload_json"] = item.pop("value")
+            item["created"] = item.get("first_seen") or item.get("last_confirmed")
+            observations.append(item)
+        findings = [
+            _finding_dict(connection, row)
+            for row in connection.execute(
+                "SELECT * FROM finding WHERE asset_id=? ORDER BY id DESC LIMIT 100",
+                (asset_id,),
+            )
+        ]
+        edges = []
+        for row in connection.execute(
+            """SELECT e.id,e.src,e.dst,e.rel kind,e.first_seen,e.last_seen,e.confidence,
+                      s.value src_value,s.kind src_kind,d.value dst_value,d.kind dst_kind
+               FROM edge e JOIN asset s ON s.id=e.src JOIN asset d ON d.id=e.dst
+               WHERE e.src=? OR e.dst=? ORDER BY e.id DESC LIMIT 500""",
+            (asset_id, asset_id),
+        ):
+            edges.append(dict(row))
+        history = [
+            dict(row) for row in connection.execute(
+                "SELECT * FROM scope_decision WHERE asset_id=? ORDER BY id DESC",
+                (asset_id,),
+            )
+        ]
+        asset.update({
+            "observations": observations, "findings": findings,
+            "edges": edges, "scope_history": history,
+        })
+        return asset
+
+    @app.post("/api/assets/{asset_id}/scope")
+    def update_asset_scope(
+        asset_id: int, payload: ScopeUpdate, connection=Depends(get_db)
+    ):
+        asset = _asset_or_404(connection, asset_id)
+        new_scope = payload.scope.upper()
+        if new_scope not in scope.STATES:
+            raise HTTPException(status_code=422, detail="Invalid scope state")
+        if new_scope == scope.VERIFIED and not payload.note.strip():
+            raise HTTPException(
+                status_code=422,
+                detail="A note explaining ownership/authorization is required for VERIFIED",
+            )
+        try:
+            scope.set_scope(
+                connection, asset_id, new_scope, actor="operator",
+                method=payload.method or "ui", note=payload.note.strip(),
+            )
+            connection.commit()
+        except scope.ScopeDenied as exc:
+            connection.rollback()
+            raise HTTPException(status_code=409, detail=str(exc))
+        return _row(connection.execute(
+            "SELECT * FROM asset WHERE id=?", (asset["id"],)
+        ).fetchone())
+
+    @app.get("/api/orgs/{org_id}/graph")
+    def get_graph(
+        org_id: int,
+        limit: int = Query(default=200, ge=10, le=800),
+        kinds: str | None = None,
+        connection=Depends(get_db),
+    ):
+        _org_or_404(connection, org_id)
+        clauses = ["org_id=?"]
+        args: list[Any] = [org_id]
+        if kinds:
+            values = [value.strip() for value in kinds.split(",") if value.strip()]
+            if values:
+                clauses.append("kind IN (" + ",".join("?" for _ in values) + ")")
+                args.extend(values)
+        rows = connection.execute(
+            "SELECT * FROM asset WHERE " + " AND ".join(clauses) +
+            " ORDER BY CASE scope WHEN 'VERIFIED' THEN 0 ELSE 1 END,last_seen DESC,id LIMIT ?",
+            [*args, limit + 1],
+        ).fetchall()
+        truncated = len(rows) > limit
+        nodes = rows[:limit]
+        ids = [row["id"] for row in nodes]
+        edges = []
+        if ids:
+            placeholders = ",".join("?" for _ in ids)
+            edges = [
+                dict(row) for row in connection.execute(
+                    f"""SELECT id,src,dst,rel kind,first_seen,last_seen,confidence
+                        FROM edge WHERE src IN ({placeholders}) AND dst IN ({placeholders})
+                        ORDER BY id DESC LIMIT 5000""",
+                    [*ids, *ids],
+                )
+            ]
+        return {"nodes": [dict(row) for row in nodes], "edges": edges,
+                "truncated": truncated, "depth": config.GRAPH_DEPTH_DEFAULT}
+
+    # Findings, risk and change history ------------------------------------
+    @app.get("/api/orgs/{org_id}/findings")
+    def list_findings(
+        org_id: int,
+        state_filter: str = Query(default="open", alias="state"),
+        severity: str = "",
+        q: str = "",
+        page: int = Query(default=1, ge=1),
+        page_size: int = Query(default=50, ge=1, le=250),
+        connection=Depends(get_db),
+    ):
+        _org_or_404(connection, org_id)
+        clauses = ["a.org_id=?"]
+        args: list[Any] = [org_id]
+        if state_filter and state_filter != "all":
+            clauses.append("f.state=?")
+            args.append(state_filter)
+        if severity:
+            clauses.append("f.severity=?")
+            args.append(severity.lower())
+        if q.strip():
+            clauses.append("(f.text LIKE ? OR a.value LIKE ?)")
+            term = "%" + q.strip()[:200] + "%"
+            args.extend([term, term])
+        where = " AND ".join(clauses)
+        total = connection.execute(
+            f"SELECT COUNT(*) FROM finding f JOIN asset a ON a.id=f.asset_id WHERE {where}",
+            args,
+        ).fetchone()[0]
+        rows = connection.execute(
+            f"""SELECT f.*,a.value asset_value,a.kind asset_kind,a.scope asset_scope,a.org_id
+                FROM finding f JOIN asset a ON a.id=f.asset_id WHERE {where}
+                ORDER BY CASE f.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1
+                    WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END, f.id DESC
+                LIMIT ? OFFSET ?""",
+            [*args, page_size, (page - 1) * page_size],
+        ).fetchall()
+        return {
+            "total": total, "page": page, "page_size": page_size,
+            "items": [_finding_dict(connection, row) for row in rows],
+        }
+
+    @app.get("/api/findings/{finding_id}")
+    def get_finding(finding_id: int, connection=Depends(get_db)):
+        row = _finding_or_404(connection, finding_id)
+        return _finding_dict(connection, row, include_observations=True)
+
+    @app.post("/api/findings/{finding_id}/state")
+    def set_finding_state(
+        finding_id: int, payload: FindingStateUpdate, connection=Depends(get_db)
+    ):
+        _finding_or_404(connection, finding_id)
+        allowed = {"open", "accepted", "resolved", "false_positive", "baseline"}
+        if payload.state not in allowed:
+            raise HTTPException(status_code=422, detail="Invalid finding state")
+        if payload.state == "accepted" and not payload.note.strip():
+            raise HTTPException(status_code=422, detail="A note is required when accepting a finding")
+        connection.execute(
+            "UPDATE finding SET state=?,note=? WHERE id=?",
+            (payload.state, payload.note.strip(), finding_id),
+        )
+        connection.commit()
+        return {"ok": True}
+
+    @app.get("/api/orgs/{org_id}/risk")
+    def org_risk(org_id: int, connection=Depends(get_db)):
+        _org_or_404(connection, org_id)
+        score, top = diff.risk(connection, org_id)
+        by_severity = {
+            row["severity"]: row["n"] for row in connection.execute(
+                """SELECT f.severity,COUNT(*) n FROM finding f JOIN asset a ON a.id=f.asset_id
+                   WHERE a.org_id=? AND f.state='open' GROUP BY f.severity""",
+                (org_id,),
+            )
+        }
+        open_count = sum(by_severity.values())
+        return {
+            "score": score, "level": _run_level(score), "open_findings": open_count,
+            "by_severity": by_severity,
+            "factors": [{"asset": value, "score": value_score} for value, value_score in top[:10]],
+        }
+
+    @app.get("/api/orgs/{org_id}/changes")
+    def list_changes(
+        org_id: int,
+        hours: float = Query(default=168, ge=1, le=8760),
+        page: int = Query(default=1, ge=1),
+        page_size: int = Query(default=50, ge=1, le=250),
+        connection=Depends(get_db),
+    ):
+        _org_or_404(connection, org_id)
+        since = time.time() - hours * 3600
+        total = connection.execute(
+            "SELECT COUNT(*) FROM change_event WHERE org_id=? AND created>=?",
+            (org_id, since),
+        ).fetchone()[0]
+        rows = connection.execute(
+            """SELECT e.*,a.value asset_value FROM change_event e LEFT JOIN asset a ON a.id=e.asset_id
+               WHERE e.org_id=? AND e.created>=? ORDER BY e.created DESC LIMIT ? OFFSET ?""",
+            (org_id, since, page_size, (page - 1) * page_size),
+        ).fetchall()
+        return {"total": total, "page": page, "page_size": page_size,
+                "items": [dict(row) for row in rows]}
+
+    @app.get("/api/orgs/{org_id}/diff")
+    def get_diff(
+        org_id: int,
+        hours: float = Query(default=168, ge=1, le=8760),
+        connection=Depends(get_db),
+    ):
+        _org_or_404(connection, org_id)
+        events = diff.compute(connection, org_id, time.time() - hours * 3600)
+        return {"events": events, "count": len(events)}
+
+    @app.post("/api/orgs/{org_id}/baseline")
+    def set_baseline(org_id: int, connection=Depends(get_db)):
+        _org_or_404(connection, org_id)
+        events = diff.compute(connection, org_id, 0)
+        new = diff.save(connection, events)
+        count = connection.execute(
+            """UPDATE finding SET state='baseline' WHERE state='open'
+               AND asset_id IN (SELECT id FROM asset WHERE org_id=?)""",
+            (org_id,),
+        ).rowcount
+        connection.commit()
+        return {"baselined": count, "new_events": len(new)}
+
+    @app.get("/api/orgs/{org_id}/scans/compare")
+    def compare_scans(org_id: int, a: int, b: int, connection=Depends(get_db)):
+        _org_or_404(connection, org_id)
+        run_a = jobs.get_run(connection, a)
+        run_b = jobs.get_run(connection, b)
+        if not run_a or not run_b or run_a["org_id"] != org_id or run_b["org_id"] != org_id:
+            raise HTTPException(status_code=404, detail="Scan run not found")
+        ids_a = {row["value"] for row in connection.execute(
+            "SELECT value FROM asset WHERE org_id=? AND first_seen<=?", (org_id, run_a.get("finished") or time.time())
+        )}
+        ids_b = {row["value"] for row in connection.execute(
+            "SELECT value FROM asset WHERE org_id=? AND first_seen<=?", (org_id, run_b.get("finished") or time.time())
+        )}
+        return {"only_a": sorted(ids_a - ids_b), "only_b": sorted(ids_b - ids_a),
+                "both": sorted(ids_a & ids_b), "run_a": run_a, "run_b": run_b}
+
+    # Scan lifecycle. Only passive mode is enabled until the full active job
+    # implementation is proven to use the same scope gate for every callback.
+    @app.get("/api/orgs/{org_id}/scans")
+    def list_scans(
+        org_id: int, limit: int = Query(default=50, ge=1, le=250),
+        connection=Depends(get_db),
+    ):
+        _org_or_404(connection, org_id)
+        return jobs.list_runs(connection, org_id=org_id, limit=limit)
+
+    @app.post("/api/scans", status_code=202)
+    def create_scan(payload: ScanCreate, connection=Depends(get_db)):
+        _org_or_404(connection, payload.org_id)
+        if payload.mode != "passive" or payload.confirm_active:
+            raise HTTPException(
+                status_code=409,
+                detail="Active/full scans are disabled until the end-to-end active collector path is validated. Use a passive run.",
+            )
+        if payload.brute:
+            raise HTTPException(status_code=409, detail="DNS brute force is an active operation and is disabled here")
+        run_id = jobs.create_run(
+            connection, payload.org_id, mode="passive",
+            source_names=payload.sources, limit=payload.limit,
+            brute=False, wayback=payload.wayback, hours=payload.hours,
+        )
+        connection.commit()
+        jobs.start_run_async(run_id)
+        return jobs.get_run(connection, run_id)
+
+    @app.get("/api/scans/{run_id}")
+    def get_scan(run_id: int, connection=Depends(get_db)):
+        result = jobs.get_run(connection, run_id)
+        if not result:
+            raise HTTPException(status_code=404, detail="Scan run not found")
+        return result
+
+    @app.post("/api/scans/{run_id}/cancel")
+    def cancel_scan(run_id: int, connection=Depends(get_db)):
+        if not jobs.request_cancel(connection, run_id):
+            raise HTTPException(status_code=409, detail="Scan cannot be cancelled")
+        connection.commit()
+        return jobs.get_run(connection, run_id)
+
+    # Sources and exclusions -----------------------------------------------
+    @app.get("/api/sources")
+    def list_sources_route(connection=Depends(get_db)):
+        sources.ensure_registry(connection)
+        connection.commit()
+        result = []
+        for row in sources.list_sources(connection):
+            result.append({
+                "name": row.get("name"),
+                "available": int(row.get("available") or 0),
+                "last_check": row.get("last_ok"),
+                "last_error": row.get("last_error"),
+                "description": row.get("category") or "",
+            })
+        return result
+
+    @app.post("/api/sources/refresh")
+    def refresh_sources(network: bool = False, connection=Depends(get_db)):
+        # Registry refresh is metadata-only for now; source health is never
+        # inferred from a configured URL or from a successful HTTP response
+        # to a generic homepage.
+        sources.ensure_registry(connection)
+        connection.commit()
+        return {"results": {"network_checks_performed": False},
+                "sources": list_sources_route(connection)}
+
+    @app.get("/api/orgs/{org_id}/exclusions")
+    def list_org_exclusions(org_id: int, connection=Depends(get_db)):
+        _org_or_404(connection, org_id)
+        return exclusions.list_exclusions(connection, org_id)
+
+    @app.post("/api/orgs/{org_id}/exclusions", status_code=201)
+    def add_org_exclusion(
+        org_id: int, payload: ExclusionCreate, connection=Depends(get_db)
+    ):
+        _org_or_404(connection, org_id)
+        try:
+            exclusions.add(
+                connection, org_id, payload.kind, payload.pattern, payload.note
+            )
+            connection.commit()
+        except (ValueError, Exception) as exc:
+            connection.rollback()
+            raise HTTPException(status_code=422, detail=f"Invalid exclusion: {exc}")
+        return exclusions.list_exclusions(connection, org_id)
+
+    @app.delete("/api/exclusions/{exclusion_id}")
+    def delete_exclusion(exclusion_id: int, connection=Depends(get_db)):
+        changed = exclusions.remove(connection, exclusion_id)
+        connection.commit()
+        if not changed:
+            raise HTTPException(status_code=404, detail="Exclusion not found")
+        return {"ok": True}
+
+    # Settings, local AI and operator audit --------------------------------
+    @app.get("/api/settings")
+    def get_settings(connection=Depends(get_db)):
+        defaults = {"theme": "dark", "scan_limit": 300, "default_hours": 168, "graph_limit": 200}
+        for key in list(defaults):
+            defaults[key] = db.setting_get(connection, key, default=defaults[key])
+        return defaults
+
+    @app.put("/api/settings/{key}")
+    def put_setting(key: str, payload: SettingUpdate, connection=Depends(get_db)):
+        allowed = {"theme", "scan_limit", "default_hours", "graph_limit"}
+        if key not in allowed:
+            raise HTTPException(status_code=404, detail="Unknown setting")
+        if key == "theme" and payload.value not in {"dark", "light"}:
+            raise HTTPException(status_code=422, detail="Theme must be light or dark")
+        if key != "theme":
+            try:
+                number = int(payload.value)
+            except (TypeError, ValueError):
+                raise HTTPException(status_code=422, detail="Setting must be an integer")
+            bounds = {"scan_limit": (1, 5000), "default_hours": (1, 8760), "graph_limit": (10, 800)}
+            low, high = bounds[key]
+            if number < low or number > high:
+                raise HTTPException(status_code=422, detail=f"{key} must be between {low} and {high}")
+            payload.value = number
+        db.setting_set(connection, key, payload.value)
+        return {"key": key, "value": payload.value}
+
+    @app.get("/api/ai/status")
+    def ai_status():
+        return ai_analyst.ollama_status()
+
+    @app.post("/api/ai/ask")
+    def ai_ask(payload: AIQuestion, connection=Depends(get_db)):
+        _org_or_404(connection, payload.org_id)
+        return ai_analyst.ask(connection, payload.org_id, payload.question)
+
+    @app.post("/api/ai/explain/{finding_id}")
+    def ai_explain(finding_id: int, connection=Depends(get_db)):
+        _finding_or_404(connection, finding_id)
+        return ai_analyst.explain_finding(connection, finding_id)
+
+    @app.get("/api/ai/history")
+    def ai_history(
+        org_id: int, limit: int = Query(default=50, ge=1, le=250),
+        connection=Depends(get_db),
+    ):
+        _org_or_404(connection, org_id)
+        return [
+            dict(row) for row in connection.execute(
+                "SELECT * FROM ai_analysis WHERE org_id=? ORDER BY id DESC LIMIT ?",
+                (org_id, limit),
+            )
+        ]
+
+    @app.get("/api/search")
+    def search(q: str, org_id: int | None = None, connection=Depends(get_db)):
+        term = "%" + q.strip()[:200] + "%"
+        if not q.strip():
+            return {"assets": [], "findings": []}
+        if org_id is not None:
+            _org_or_404(connection, org_id)
+            assets = connection.execute(
+                "SELECT id,org_id,kind,value,scope FROM asset WHERE org_id=? AND value LIKE ? ORDER BY id DESC LIMIT 25",
+                (org_id, term),
+            ).fetchall()
+            findings = connection.execute(
+                """SELECT f.id,f.kind,f.severity,f.text,a.org_id,a.value
+                   FROM finding f JOIN asset a ON a.id=f.asset_id
+                   WHERE a.org_id=? AND (f.text LIKE ? OR a.value LIKE ?)
+                   ORDER BY f.id DESC LIMIT 25""",
+                (org_id, term, term),
+            ).fetchall()
+        else:
+            assets = connection.execute(
+                "SELECT id,org_id,kind,value,scope FROM asset WHERE value LIKE ? ORDER BY id DESC LIMIT 25",
+                (term,),
+            ).fetchall()
+            findings = connection.execute(
+                """SELECT f.id,f.kind,f.severity,f.text,a.org_id,a.value
+                   FROM finding f JOIN asset a ON a.id=f.asset_id
+                   WHERE f.text LIKE ? OR a.value LIKE ? ORDER BY f.id DESC LIMIT 25""",
+                (term, term),
+            ).fetchall()
+        return {"assets": [dict(row) for row in assets],
+                "findings": [dict(row) for row in findings]}
+
+    @app.get("/api/action-log")
+    def action_log(
+        limit: int = Query(default=100, ge=1, le=1000),
+        connection=Depends(get_db),
+    ):
+        return [
+            dict(row) for row in connection.execute(
+                "SELECT * FROM action_log ORDER BY id DESC LIMIT ?", (limit,)
+            )
+        ]
+
+    # Data export -----------------------------------------------------------
+    @app.get("/api/orgs/{org_id}/report")
+    def report(
+        org_id: int,
+        fmt: str = "json",
+        hours: float = Query(default=168, ge=1, le=8760),
+        connection=Depends(get_db),
+    ):
+        organization = _org_or_404(connection, org_id)
+        assets = [
+            dict(row) for row in connection.execute(
+                "SELECT * FROM asset WHERE org_id=? ORDER BY kind,value", (org_id,)
+            )
+        ]
+        findings = [
+            dict(row) for row in connection.execute(
+                """SELECT f.* FROM finding f JOIN asset a ON a.id=f.asset_id
+                   WHERE a.org_id=? ORDER BY f.id DESC""", (org_id,)
+            )
+        ]
+        events = diff.compute(connection, org_id, time.time() - hours * 3600)
+        if fmt == "json":
+            return {"organization": dict(organization), "generated": time.time(),
+                    "assets": assets, "findings": findings, "events": events}
+        if fmt == "md":
+            lines = [
+                "# AEGIS report", "", f"Organization: {organization['name']}",
+                f"Generated: {time.strftime('%Y-%m-%d %H:%M:%S UTC', time.gmtime())}",
+                "", "## Assets",
+            ]
+            lines.extend(f"- {item['kind']} {item['value']} — {item['scope']}" for item in assets)
+            lines += ["", "## Findings"]
+            lines.extend(f"- [{item['severity']}] {item['kind']}: {item['text']}" for item in findings)
+            lines += ["", "## Recent changes"]
+            lines.extend(f"- [{item['severity']}] {item['kind']}: {item['text']}" for item in events)
+            return PlainTextResponse("\n".join(lines), media_type="text/markdown")
+        if fmt == "csv":
+            output = io.StringIO()
+            writer = csv.DictWriter(output, fieldnames=[
+                "id", "kind", "value", "scope", "existence_conf",
+                "attribution_conf", "first_seen", "last_seen",
+            ])
+            writer.writeheader()
+            writer.writerows(assets)
+            return PlainTextResponse(output.getvalue(), media_type="text/csv")
+        raise HTTPException(status_code=422, detail="Report format must be json, csv or md")
+
+    @app.get("/api/orgs/{org_id}/export/assets.csv")
+    def export_assets(org_id: int, connection=Depends(get_db)):
+        _org_or_404(connection, org_id)
+        rows = connection.execute(
+            """SELECT id,kind,value,scope,existence_conf,attribution_conf,first_seen,last_seen
+               FROM asset WHERE org_id=? ORDER BY kind,value""", (org_id,)
+        ).fetchall()
+        output = io.StringIO()
+        writer = csv.DictWriter(output, fieldnames=[
+            "id", "kind", "value", "scope", "existence_conf",
+            "attribution_conf", "first_seen", "last_seen",
+        ])
+        writer.writeheader()
+        writer.writerows([dict(row) for row in rows])
+        return StreamingResponse(
+            iter([output.getvalue()]), media_type="text/csv",
+            headers={"Content-Disposition": "attachment; filename=aegis-assets.csv"},
+        )
+
+    return app
+
+
+app = create_app()
+
+__all__ = ["app", "create_app"]
