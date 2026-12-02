@@ -92,3 +92,6 @@ python -m aegis sbom scan "My Organization" ./project-directory
 python -m aegis scan "My Organization" --no-llm
 ```
 `sbom scan` вызывает только локальный `syft dir:<path> -o cyclonedx-json`; Docker socket, контейнеры, registry images и remote image references не используются. Для ручного SBOM доступны CycloneDX JSON, SPDX JSON и Syft JSON через `python -m aegis sbom import ...` либо `POST /api/orgs/{org_id}/sbom` с JSON-документом в теле запроса. После импорта package PURL попадают в OSV.dev.
+
+
+SSLBL корреляция включена в passive profile и не запускает активный probe. В `active/full` с `http_tls` AEGIS после получения TLS metadata повторно выполняет только локальную корреляцию по сохранённым SHA‑1 fingerprints. Совпадение добавляет узел `certificate_sha1` и evidence/edges, но не создаёт finding автоматически: сначала требуется разбор причины и привязка сертификата к конкретной службе.
