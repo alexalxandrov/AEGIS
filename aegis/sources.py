@@ -104,7 +104,7 @@ REGISTRY: List[Dict[str, Any]] = [
         "name": "Public IP reputation feeds", "category": "threat-intelligence",
         "mode": "passive", "requires_key": 0,
         "url": "https://feodotracker.abuse.ch/downloads/ipblocklist_recommended.json",
-        "license_note": "Feodo Tracker, Spamhaus DROP and ThreatHive public feeds; attribution/source terms apply",
+        "license_note": "Feodo Tracker, Spamhaus DROP, FireHOL Level 1 and ThreatHive public feeds; upstream list licences/terms and attribution apply",
         "capabilities": ["botnet-c2-ip", "malicious-ip", "CIDR-reputation"],
         "meta": {"collector": "public_feeds", "api_key_required": False},
     },
