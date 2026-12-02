@@ -1,47 +1,45 @@
-"""BGP enrichment of IP assets.
+"""Passive IP-to-prefix and ASN enrichment through RIPEstat."""
+from __future__ import annotations
 
-This tentacle uses the RIPEstat ``as-overview`` endpoint to fetch the list of
-announced prefixes for a given ASN.  The result is returned as a list of
-``{"key": "bgp_prefixes", "value": [<prefix>, ...]}``.
+import ipaddress
+from typing import Any
 
-Only minimal error handling is performed; any network error will return an
-empty list to keep the rest of the pipeline working.
-"""
-
-from typing import Dict
 from .base import BaseTentacle
 from .ct import fetch_json
-import socket
-import requests
 
 
 class BGP(BaseTentacle):
-    """Stub BGP tentacle – returns empty result."""
+    """Resolve an IP asset to its announced prefix and origin ASN metadata."""
 
     name = "bgp"
-    active = False
+    mode = "passive"
 
-    def run(self, target: str) -> Dict[str, str]:
-        # Resolve target to IP
+    def run(self, target: str) -> dict[str, Any]:
         try:
-            ip = socket.gethostbyname(target)
-        except Exception:
-            ip = None
-        if not ip:
-            return {}
-        url = f"https://stat.ripe.net/data/as-overview/data.json?resource={ip}"
-        try:
-            data = requests.get(url, timeout=10).json()
-            prefixes = []
-            if isinstance(data, dict):
-                prefixes_list = data.get("data", {}).get("prefixes", [])
-                if isinstance(prefixes_list, list):
-                    for p in prefixes_list:
-                        if isinstance(p, dict):
-                            prefixes.append(p.get("prefix"))
-                        else:
-                            prefixes.append(str(p))
-            return {"bgp_prefixes": ", ".join(prefixes)} if prefixes else {}
-        except Exception:
-            return {}
+            address = str(ipaddress.ip_address(str(target).strip()))
+        except ValueError:
+            return {"bgp_error": "target must be an IPv4 or IPv6 address"}
 
+        url = (
+            "https://stat.ripe.net/data/prefix-overview/data.json"
+            f"?resource={address}"
+        )
+        try:
+            payload = fetch_json(url)
+            data = payload.get("data", {}) if isinstance(payload, dict) else {}
+            block = data.get("block") or {}
+            asns = [
+                {
+                    "asn": int(item["asn"]),
+                    "holder": str(item.get("holder") or ""),
+                }
+                for item in data.get("asns", [])
+                if isinstance(item, dict) and item.get("asn") is not None
+            ]
+            return {
+                "bgp_prefix": block.get("resource") or data.get("resource"),
+                "bgp_asns": sorted(asns, key=lambda item: item["asn"]),
+            }
+        except Exception as exc:
+            self.log.warning("RIPEstat prefix lookup failed for %s: %s", address, type(exc).__name__)
+            return {"bgp_error": type(exc).__name__}
