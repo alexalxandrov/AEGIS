@@ -34,9 +34,9 @@ def test_scan_subnet_does_not_silently_skip_explicit_loopback_targets():
     with patch("aegis.tentacles.network_scan.run_network_scan", side_effect=lambda host, timeout: [{"host": host}]) as scan:
         ipv4 = network_scan.scan_subnet("127.0.0.0/30", max_hosts=2)
         ipv6 = network_scan.scan_subnet("::1/128", max_hosts=2)
-    assert ipv4 == [{"host": "127.0.0.0"}]
+    assert ipv4 == [{"host": "127.0.0.0"}, {"host": "127.0.0.1"}]
     assert ipv6 == [{"host": "::1"}]
-    assert scan.call_count == 2
+    assert scan.call_count == 3
 
 
 def test_scan_subnet_applies_hard_host_cap():
