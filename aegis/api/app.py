@@ -14,7 +14,7 @@ from collections import Counter
 from contextlib import asynccontextmanager
 from typing import Any
 
-from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -274,6 +274,31 @@ def create_app() -> FastAPI:
         )
         connection.commit()
         return {"seed_ok": True, "asset_id": asset_id, "scope": current_scope}
+
+    @app.post("/api/orgs/{org_id}/sbom", status_code=201)
+    async def import_org_sbom(
+        org_id: int,
+        request: Request,
+        connection=Depends(get_db),
+    ):
+        """Import CycloneDX/SPDX/Syft JSON without multipart or external upload services."""
+        _org_or_404(connection, org_id)
+        from .. import sbom
+        body = await request.body()
+        if not body or len(body) > sbom.MAX_SBOM_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail=f"SBOM body must be between 1 byte and {sbom.MAX_SBOM_BYTES} bytes",
+            )
+        try:
+            payload = json.loads(body.decode("utf-8-sig"))
+            result = sbom.import_payload(
+                connection, org_id, payload, source="api_sbom_import"
+            )
+        except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+            connection.rollback()
+            raise HTTPException(status_code=422, detail=f"Invalid SBOM: {exc}")
+        return result
 
     @app.get("/api/orgs/{org_id}/overview")
     def overview(
