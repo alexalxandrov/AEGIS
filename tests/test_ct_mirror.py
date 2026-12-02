@@ -206,4 +206,4 @@ def test_empty_ct_log_is_marked_selected_and_caught_up(tmp_path, monkeypatch):
     result = ct_mirror.sync_log("empty_log", path=database)
     assert result["entries_processed"] == 0
     assert result["caught_up"] is True
-    assert ct_mirror.status(database)["complete_to_last_tree_head"] is True
+    assert ct_mirror.status(database)["complete_to_reported_tree_size"] is True
