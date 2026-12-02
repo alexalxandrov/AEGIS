@@ -706,6 +706,38 @@ def _enrich_asn(conn: sqlite3.Connection, org_id: int, ip_values: Iterable[str])
     return edges
 
 
+def _enrich_geoip(conn: sqlite3.Connection, org_id: int, ip_values: Iterable[str]) -> int:
+    """Attach offline GeoIP snapshot metadata to all mapped public IP assets."""
+    unique_ips = sorted(set(ip_values))
+    if not unique_ips:
+        return 0
+    try:
+        from . import local_geoip
+        result = local_geoip.lookup_many(unique_ips)
+    except Exception:
+        return 0
+    enriched = 0
+    for item in result.get("items") or []:
+        ip_value = str(item.get("ip") or "")
+        if not ip_value:
+            continue
+        ip_id = _asset(conn, org_id, "ip", ip_value)
+        db.insert_observation(
+            conn, ip_id, "certificate_intel", "local_geoip",
+            item, source_class="local", confidence=0.8,
+            evidence_ref=item.get("attribution_url") or "https://db-ip.com/",
+        )
+        country = str(item.get("country_code") or "").strip().upper()
+        if country:
+            country_id = _asset(conn, org_id, "geo_country", country)
+            store.edge(
+                conn, ip_id, country_id, "geolocated_in_country",
+                confidence=0.8,
+            )
+        enriched += 1
+    return enriched
+
+
 def _match_sslbl(conn: sqlite3.Connection, org_id: int) -> dict[str, Any]:
     """Correlate certificate SHA-1 fingerprints to cached public SSLBL listings."""
     fingerprint_to_assets: dict[str, set[int]] = {}
