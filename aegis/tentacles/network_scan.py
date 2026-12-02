@@ -58,15 +58,6 @@ def detect_subnet(cidr: str, max_hosts: int | None = None) -> str:
     return str(next(network.subnets(new_prefix=new_prefix)))
 
 
-def _is_loopback(network: ipaddress.IPv4Network | ipaddress.IPv6Network) -> bool:
-    """Skip a subnet wholly contained in a loopback range."""
-    loopback = (
-        ipaddress.ip_network("127.0.0.0/8")
-        if network.version == 4 else ipaddress.ip_network("::1/128")
-    )
-    return network.subnet_of(loopback)
-
-
 def _parse_nmap_xml(payload: str) -> List[Dict[str, str]]:
     results: List[Dict[str, str]] = []
     try:
@@ -140,8 +131,6 @@ def scan_subnet(
     if not 1 <= limit <= 4096:
         raise ValueError("max_hosts must be between 1 and 4096")
     requested = ipaddress.ip_network(subnet, strict=False)
-    if _is_loopback(requested):
-        return []
     bounded = ipaddress.ip_network(detect_subnet(str(requested), limit), strict=False)
     hosts = [str(host) for host in islice(bounded.hosts(), limit)]
     if bounded.num_addresses == 1:
