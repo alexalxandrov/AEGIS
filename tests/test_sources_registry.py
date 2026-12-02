@@ -60,6 +60,18 @@ class SourceRegistryHealthTests(unittest.TestCase):
         self.assertEqual(fixture["last_ok"], 100.0)
         self.assertEqual(fixture["health_note"], "TimeoutError")
 
+
+    def test_quota_limited_tentacles_are_not_auto_registered(self):
+        from aegis.engine import AEGISEngine
+
+        engine = AEGISEngine(":memory:")
+        try:
+            self.assertTrue(
+                {"bgp", "rdap", "wayback"}.isdisjoint(engine.registered.keys())
+            )
+        finally:
+            engine.db.close()
+
     def test_active_source_checks_only_local_dependencies(self):
         active_rows = [row for row in sources.REGISTRY if row["mode"] == "active"]
         with patch(
