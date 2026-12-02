@@ -83,6 +83,23 @@ def static_checks(c, org_id):
             add("NO_HTTPS_REDIRECT", "medium", "HTTP :80 не перенаправляет на HTTPS")
     return out
 
+
+def mark_baseline(c, org_id):
+    """Snapshot the inventory time and baseline all currently open findings."""
+    baseline_at = time.time()
+    count = c.execute(
+        """UPDATE finding SET state='baseline' WHERE state='open'
+           AND asset_id IN (SELECT id FROM asset WHERE org_id=?)""",
+        (org_id,),
+    ).rowcount
+    key = f"baseline_at:org:{int(org_id)}"
+    c.execute(
+        """INSERT INTO state(key,value) VALUES(?,?)
+           ON CONFLICT(key) DO UPDATE SET value=excluded.value""",
+        (key, str(baseline_at)),
+    )
+    return count
+
 def compute(c, org_id, since):
     ev = []
     rows = c.execute("SELECT o.*,a.value aval,a.kind akind,a.scope FROM observation o JOIN asset a ON a.id=o.asset_id "
@@ -92,7 +109,25 @@ def compute(c, org_id, since):
                          (o["asset_id"], o["source"], o["key"], o["id"])).fetchone()
         r = classify({"value": o["aval"]}, o["key"], _j(prev["value"]) if prev else None, _j(o["value"]))
         if r: ev.append({"asset_id": o["asset_id"], "kind": r[0], "severity": r[1], "text": r[2], "obs": [o["id"]]})
-    for a in c.execute("SELECT * FROM asset WHERE org_id=? AND first_seen>=? AND kind IN ('domain','ip')", (org_id, since)):
+    baseline = c.execute(
+        "SELECT value FROM state WHERE key=?", (f"baseline_at:org:{int(org_id)}",)
+    ).fetchone()
+    try:
+        baseline_at = float(baseline["value"]) if baseline else None
+    except (TypeError, ValueError):
+        baseline_at = None
+    if baseline_at is None:
+        assets = c.execute(
+            "SELECT * FROM asset WHERE org_id=? AND first_seen>=? AND kind IN ('domain','ip')",
+            (org_id, since),
+        ).fetchall()
+    else:
+        assets = c.execute(
+            """SELECT * FROM asset WHERE org_id=? AND first_seen>=? AND first_seen>?
+               AND kind IN ('domain','ip')""",
+            (org_id, since, baseline_at),
+        ).fetchall()
+    for a in assets:
         ev.append({"asset_id": a["id"], "kind": "NEW_ASSET", "severity": "info", "text": f"новый актив {a['kind']} {a['value']}", "obs": []})
     return ev + static_checks(c, org_id)
 
