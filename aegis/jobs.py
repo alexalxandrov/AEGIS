@@ -1,7 +1,7 @@
 """Фоновые сканы: статусы, стадии, отмена, устойчивость к перезапуску."""
 from __future__ import annotations
 import json, threading, time, traceback
-from . import db, runner, diff, sources, scope
+from . import db, runner, diff, sources
 
 _lock = threading.Lock()
 _threads: dict[int, threading.Thread] = {}
@@ -230,20 +230,10 @@ def execute_run(run_id: int):
         if _cancelled(run_id):
             raise InterruptedError("cancelled")
 
-        # active probes — only VERIFIED, re-check scope
+        # Active probes — scope labels are informational and do not gate execution.
         if mode in ("active", "full") and "http_tls" in srcs:
             _task_status(c, run_id, "http_tls", "running")
-            _set_stage(c, run_id, "active_probes", done, total, "active HTTP/TLS (VERIFIED only)")
-            # re-verify scope immediately before probes
-            verified = c.execute(
-                "SELECT id FROM asset WHERE org_id=? AND scope=?",
-                (run["org_id"], scope.VERIFIED),
-            ).fetchall()
-            for a in verified:
-                try:
-                    scope.require_active(c, a["id"], "scan", "http_tls_probe")
-                except scope.ScopeDenied:
-                    pass
+            _set_stage(c, run_id, "active_probes", done, total, "active HTTP/TLS")
             try:
                 st = runner.probe_org(c, org["name"], real_sources=True)
                 stats["probe"] = st
