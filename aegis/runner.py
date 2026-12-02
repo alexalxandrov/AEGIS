@@ -521,11 +521,11 @@ def run_org(
     ).fetchall():
         seed_scope = "VERIFIED" if seed_row["verified"] else "CANDIDATE"
         _insert_asset(conn, org_id, seed_row["kind"], seed_row["value"], seed_scope)
+    # Passive enrichment iterates over the complete persisted inventory.
+    # The legacy limit parameter is reserved for operator-selected active work.
     assets = cur.execute(
         "SELECT id, kind, value, scope FROM asset WHERE org_id=? ORDER BY id", (org_id,)
     ).fetchall()
-    if limit is not None:
-        assets = assets[:max(0, int(limit))]
     total_stats: Dict[str, Any] = {"obs_new": 0, "assets_new": 0, "source_errors": []}
     for asset_row in assets:
         asset_id, kind, value, asset_scope = asset_row["id"], asset_row["kind"], asset_row["value"], asset_row["scope"]
@@ -555,27 +555,30 @@ def run_org(
         total_stats["assets_new"] += stats["assets_new"]
         total_stats["source_errors"].extend(stats.get("source_errors", []))
 
-        # IP enrichment is passive; optional active network scanning runs only
-    # when the operator selected active mode and the network_scan source.
-    if real_sources or (allow_active and _source_enabled(enabled_sources, "network_scan")):
+        # Active network scans retain an explicit per-run work budget. Passive
+    # local IP/ASN/RIR enrichment below always consumes the full IP inventory.
+    if allow_active and _source_enabled(enabled_sources, "network_scan"):
         ip_rows = cur.execute(
             "SELECT id,value FROM asset WHERE org_id=? AND kind='ip' ORDER BY id",
             (org_id,),
         ).fetchall()
-        for ip_row in ip_rows[:max(0, int(limit))] if limit is not None else ip_rows:
-            if allow_active and _source_enabled(enabled_sources, "network_scan"):
-                try:
-                    from .tentacles import network_scan
-                    port_results = network_scan.run_network_scan(ip_row["value"])
-                    if _observe(conn, ip_row["id"], "network_scan", "ports", port_results, allow_empty=True):
-                        total_stats["obs_new"] += 1
-                except Exception as e:
-                    total_stats["source_errors"].append({
-                        "source": "network_scan",
-                        "error": type(e).__name__,
-                        "message": str(e)[:240],
-                    })
-                    logger.exception("Network scan failed for IP %s", ip_row["value"])
+        active_ip_rows = (
+            ip_rows[:max(0, int(limit))] if limit is not None else ip_rows
+        )
+        for ip_row in active_ip_rows:
+            try:
+                from .tentacles import network_scan
+                port_results = network_scan.run_network_scan(ip_row["value"])
+                if _observe(conn, ip_row["id"], "network_scan", "ports", port_results, allow_empty=True):
+                    total_stats["obs_new"] += 1
+            except Exception as exc:
+                total_stats["source_errors"].append({
+                    "source": "network_scan",
+                    "error": type(exc).__name__,
+                    "message": str(exc)[:240],
+                })
+                logger.exception("Network scan failed for IP %s", ip_row["value"])
+        total_stats["network_scan_checked"] = len(active_ip_rows)
 
     # Local IP-to-ASN matching is an indexed SQLite lookup. No IP is
     # transmitted to a public service and no per-scan provider quota applies.
