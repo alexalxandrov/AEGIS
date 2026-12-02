@@ -443,4 +443,5 @@ def probe_org(
         wb=wb,
         limit=limit,
         log=log,
+        allow_active=True,
     )
