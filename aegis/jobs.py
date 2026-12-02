@@ -21,12 +21,12 @@ def mark_stale_on_boot(c=None):
         c.execute(
             """UPDATE scan_run SET status='interrupted', stage='interrupted',
                finished=COALESCE(finished,?), error=COALESCE(error,'process restarted')
-               WHERE status IN ('queued','running')""",
+               WHERE status='running'""",
             (time.time(),),
         )
         c.execute(
             """UPDATE task SET status='failed', error='interrupted on restart', finished=?
-               WHERE status IN ('queued','running')""",
+               WHERE status='running'""",
             (time.time(),),
         )
         c.execute(
