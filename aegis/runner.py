@@ -39,7 +39,7 @@ from aegis.tentacles import web as web_tentacle
 from aegis import wordlist
 from aegis import collectors
 # Additional stubs for the expanded feature set
-from aegis.tentacles import ti, passive_dns, webscan, cve, subdomain
+from aegis.tentacles import ti, passive_dns, webscan, cve
 import shutil
 import urllib.request
 import urllib.parse
