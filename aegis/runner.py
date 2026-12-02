@@ -213,12 +213,11 @@ def _run_source_checks(
                     )
                     if is_new:
                         stats["assets_new"] += 1
-                    cursor.execute(
-                        "INSERT OR IGNORE INTO edge(src,dst,rel) VALUES(?,?,?)",
+                    edge_created = conn.execute(
+                        "SELECT 1 FROM edge WHERE src=? AND dst=? AND rel=?",
                         (asset_id, discovered_id, "certificate_name"),
-                    )
-                    edge_created = cursor.rowcount == 1
-                    conn.commit()
+                    ).fetchone() is None
+                    store.edge(conn, asset_id, discovered_id, "certificate_name")
                     if edge_created:
                         stats["obs_new"] += 1
                 else:
@@ -292,10 +291,7 @@ def _run_source_checks(
                     stats["assets_new"] += 1
                 if _observe(conn, asset_id, "dns_A", ip, ip):
                     stats["obs_new"] += 1
-                cursor.execute(
-                    "INSERT OR IGNORE INTO edge(src,dst,rel,first_seen,last_seen) VALUES(?,?,?,?,?)",
-                    (asset_id, ip_asset_id, "resolves_to", time.time(), time.time()),
-                )
+                store.edge(conn, asset_id, ip_asset_id, "resolves_to")
         except Exception:
             logger.exception("Passive DNS resolution failed for %s", value)
 
@@ -319,10 +315,7 @@ def _run_source_checks(
                             stats["assets_new"] += 1
                         if _observe(conn, asset_id, "dns_A", str(ip), str(ip)):
                             stats["obs_new"] += 1
-                        cursor.execute(
-                            "INSERT OR IGNORE INTO edge(src,dst,rel,first_seen,last_seen) VALUES(?,?,?,?,?)",
-                            (asset_id, ip_asset_id, "resolves_to", time.time(), time.time()),
-                        )
+                        store.edge(conn, asset_id, ip_asset_id, "resolves_to")
                 elif value_data not in (None, [], {}, ""):
                     if _observe(conn, asset_id, "dns", key, value_data):
                         stats["obs_new"] += 1
