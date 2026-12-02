@@ -550,7 +550,7 @@ def _run_source_checks(
                     stats["obs_new"] += 1
             # Historical URL paths are useful discovery evidence, but are
             # never fetched or actively tested by this passive collector.
-            records = wayback.Wayback.urls(value, limit=500)
+            records = wayback.Wayback.urls(value, limit=500) if real_sources else []
             for record in records:
                 if not isinstance(record, dict):
                     continue
