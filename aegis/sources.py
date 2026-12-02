@@ -80,6 +80,13 @@ REGISTRY: List[Dict[str, Any]] = [
         "meta": {"dependency": "subfinder"},
     },
     {
+        "name": "Amass", "category": "subdomain-discovery", "mode": "passive",
+        "requires_key": 0, "url": "",
+        "license_note": "Optional Amass passive enumeration; -passive mode only",
+        "capabilities": ["passive-subdomain-discovery", "source-attribution"],
+        "meta": {"dependency": "amass", "collector": "amass"},
+    },
+    {
         "name": "HTTP/TLS probes", "category": "probe", "mode": "active", "requires_key": 0,
         "url": "", "license_note": "Operator-selected active metadata probes; no scope gate",
         "capabilities": ["http", "tls"], "meta": {"check": "operator-selected"},
@@ -216,6 +223,8 @@ def check_source(source: Dict[str, Any], timeout: float = 8.0) -> tuple[bool, st
         return True, "python-whois dependency available; no WHOIS query sent"
     if name == "subfinder":
         return (True, "subfinder binary available") if shutil.which("subfinder") else (False, "subfinder binary is not installed")
+    if name == "Amass":
+        return (True, "Amass binary available") if shutil.which("amass") else (False, "Amass binary is not installed")
     if name == "Email policy":
         try:
             import dns.resolver
