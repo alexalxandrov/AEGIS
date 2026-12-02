@@ -774,7 +774,7 @@ def run_org(
             ct_fn = lambda _conn, asset: collectors.certificate_names(asset["value"])
         if _source_enabled(enabled_sources, "dns") and dns_fn is None:
             dns_fn = lambda _conn, asset: collectors.dns_records(asset["value"])
-        if _source_enabled(enabled_sources, "rdap") and dom_fn is None:
+        if enabled_sources is not None and "rdap" in enabled_sources and dom_fn is None:
             dom_fn = collectors.domain_registration
     # Seeds are the operator's inventory entry point. Materialize them before
     # collection, without promoting unverified seeds into active scope.
