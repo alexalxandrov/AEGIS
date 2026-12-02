@@ -160,6 +160,7 @@ def _run_source_checks(
     brute: bool,
     wb: bool,
     log: Callable | None,
+    allow_active: bool = False,
 ):
     """Internal helper that performs source checks for a single asset.
 
@@ -258,8 +259,8 @@ def _run_source_checks(
                         stats["assets_new"] += 1
                     if _observe(conn, asset_id, "dns_A", ip, ip):
                         stats["obs_new"] += 1
-        else:
-            # Perform a minimal active DNS lookup
+        elif allow_active and _active_allowed(conn, asset_id, "dns_resolve"):
+            # Resolver traffic is an active query and is not part of a passive run.
             ips = active_dns.query_domain(value)
             for ip in ips:
                 aid, is_new = _insert_asset(conn, org_id, "ip", ip, scope="THIRD_PARTY")
@@ -335,14 +336,14 @@ def _run_source_checks(
     except Exception:
         logger.exception("Passive DNS lookup failed for %s", value)
 
-    try:
-        # Web technology scan – placeholder
-        tech = webscan.scan(value)
-        if tech:
-            _observe(conn, asset_id, "web_tech", "data", tech)
-            stats["obs_new"] += 1
-    except Exception:
-        logger.exception("Web scan failed for %s", value)
+    if allow_active and _active_allowed(conn, asset_id, "web_technology_probe"):
+        try:
+            tech = webscan.scan(value)
+            if tech:
+                _observe(conn, asset_id, "web_tech", "data", tech)
+                stats["obs_new"] += 1
+        except Exception:
+            logger.exception("Web scan failed for %s", value)
 
     return stats
 
@@ -361,8 +362,9 @@ def run_org(
     wb: bool = False,
     limit: int | None = None,
     log: Callable | None = None,
+    allow_active: bool = False,
 ):
-    """Probe all assets belonging to *org_name*.
+    """Collect data for assets belonging to *org_name*. Active probes are opt-in.
 
     The function supports optional callbacks for CT, DNS, IP, DOM, email and web
     probes.  It iterates over the organization's assets, performs source
@@ -399,6 +401,7 @@ def run_org(
             brute,
             wb,
             log,
+            allow_active=allow_active,
         )
         total_stats["obs_new"] += stats["obs_new"]
         total_stats["assets_new"] += stats["assets_new"]
