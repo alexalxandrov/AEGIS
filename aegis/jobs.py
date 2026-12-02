@@ -106,7 +106,7 @@ def create_run(c, org_id, mode="passive", source_names=None, limit=300, brute=Fa
 
 
 def _default_sources(mode):
-    base = ["crt.sh", "dns", "wayback", "common_crawl", "doh", "email_policy", "rdap", "ripestat", "internetdb", "ipinfo", "nvd", "gov_advisories", "vuln_intel", "osv_packages", "public_feeds"]
+    base = ["crt.sh", "dns", "wayback", "common_crawl", "doh", "email_policy", "rdap", "ripestat", "internetdb", "ipinfo", "sslbl_cert", "nvd", "gov_advisories", "vuln_intel", "osv_packages", "public_feeds"]
     if mode in ("active", "full"):
         base += ["http_tls", "network_scan"]
     return base
@@ -246,7 +246,7 @@ def execute_run(run_id: int):
                 raise InterruptedError("cancelled")
 
             # Passive discovery via the exact source selection.
-            if any(s in srcs for s in ("crt.sh", "dns", "wayback", "common_crawl", "doh", "email_policy", "rdap", "ripestat", "internetdb", "ipinfo", "subfinder", "assetfinder", "amass", "nvd", "whois", "gov_advisories", "vuln_intel", "osv_packages", "public_feeds", "gau", "waybackurls")):
+            if any(s in srcs for s in ("crt.sh", "dns", "wayback", "common_crawl", "doh", "email_policy", "rdap", "ripestat", "internetdb", "ipinfo", "sslbl_cert", "subfinder", "assetfinder", "amass", "nvd", "whois", "gov_advisories", "vuln_intel", "osv_packages", "public_feeds", "gau", "waybackurls")):
                 _task_status(c, run_id, "crt.sh" if "crt.sh" in srcs else srcs[0], "running")
                 _set_stage(c, run_id, "passive_discovery", message="passive discovery")
                 try:
@@ -412,12 +412,42 @@ def execute_run(run_id: int):
                 for source_name in active_sources:
                     _task_status(c, run_id, source_name, "skipped", "active mode not selected")
 
+            if mode in ("active", "full") and "http_tls" in srcs and "sslbl_cert" in srcs:
+                try:
+                    _task_status(c, run_id, "sslbl_cert", "running", "matching stored TLS certificate fingerprints")
+                    sslbl_stats = runner.run_org(
+                        c,
+                        org["name"],
+                        limit=limit,
+                        real_sources=True,
+                        enabled_sources={"sslbl_cert"},
+                    )
+                    stats["sslbl_cert"] = sslbl_stats
+                    sslbl_errors = [
+                        item for item in sslbl_stats.get("source_errors", [])
+                        if item.get("source") == "sslbl_cert"
+                    ]
+                    if sslbl_errors:
+                        stats["partial"] = True
+                        stats["errors"].extend(
+                            f"sslbl_cert:{item.get('error')}" for item in sslbl_errors
+                        )
+                        _task_status(c, run_id, "sslbl_cert", "partial", f"errors={len(sslbl_errors)}")
+                    elif sslbl_stats.get("sslbl_cert_skipped"):
+                        _task_status(c, run_id, "sslbl_cert", "skipped", "no stored TLS certificate fingerprints")
+                    else:
+                        _task_status(c, run_id, "sslbl_cert", "done", f"matches={sslbl_stats.get('sslbl_cert_matches', 0)}")
+                except Exception as exc:
+                    stats["partial"] = True
+                    stats["errors"].append(f"sslbl_cert:{type(exc).__name__}")
+                    _task_status(c, run_id, "sslbl_cert", "failed", type(exc).__name__)
+
             if _cancelled(run_id):
                 raise InterruptedError("cancelled")
 
             integrated = {
                 "crt.sh", "dns", "wayback", "common_crawl", "doh", "email_policy", "rdap",
-                "ripestat", "internetdb", "ipinfo", "subfinder", "assetfinder", "amass", "nvd", "whois", "gov_advisories", "vuln_intel", "osv_packages", "public_feeds", "http_tls",
+                "ripestat", "internetdb", "ipinfo", "sslbl_cert", "subfinder", "assetfinder", "amass", "nvd", "whois", "gov_advisories", "vuln_intel", "osv_packages", "public_feeds", "http_tls",
                 "network_scan", "dns_brute", "crawler", "gau", "waybackurls",
             }
             for source_name in srcs:
