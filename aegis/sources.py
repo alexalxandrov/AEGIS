@@ -285,10 +285,6 @@ def check_source(source: Dict[str, Any], timeout: float = 8.0) -> tuple[bool, st
             return bool(list(answer)), "system DNS resolver responded"
         except Exception as exc:
             return False, f"{type(exc).__name__}: {str(exc)[:180]}"
-    if name == "WHOIS":
-        if importlib.util.find_spec("whois") is None:
-            return False, "python-whois dependency is not installed"
-        return True, "python-whois dependency available; no WHOIS query sent"
     if name == "Email policy":
         try:
             import dns.resolver
