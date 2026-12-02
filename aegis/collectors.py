@@ -13,7 +13,6 @@ from .tentacles import ct, dns as dns_tentacle
 from . import config
 from .tentacles.intel import registrable
 from .tentacles import cve as cve_tentacle
-from .tentacles import whois as whois_tentacle
 from .tentacles import gov_advisories as gov_advisories_tentacle
 from .tentacles import vulnerability_intel as vulnerability_intel_tentacle
 from .tentacles import open_feeds as open_feeds_tentacle
@@ -100,163 +99,6 @@ def dns_records(domain: str) -> CollectorItems:
     return CollectorItems(result, errors)
 
 
-_WHOIS_FIELDS = (
-    "domain_name", "registrar", "whois_server", "referral_url",
-    "creation_date", "expiration_date", "updated_date",
-    "name_servers", "status", "dnssec",
-)
-
-
-def _whois_value(value: object):
-    if value is None:
-        return None
-    if hasattr(value, "isoformat"):
-        try:
-            return value.isoformat()
-        except Exception:
-            pass
-    if isinstance(value, (list, tuple, set)):
-        normalized = []
-        for item in value:
-            converted = _whois_value(item)
-            if converted is not None and converted not in normalized:
-                normalized.append(converted)
-        return sorted(normalized, key=lambda item: str(item).lower())
-    if isinstance(value, (str, int, float, bool)):
-        return str(value).strip()[:2000] if isinstance(value, str) else value
-    return str(value).strip()[:2000]
-
-
-def public_government_advisories(limit: int = 300) -> CollectorItems:
-    """Collect unauthenticated CISA KEV, CISA alerts and NSA public advisories."""
-    try:
-        payload = gov_advisories_tentacle.collect_public_advisories(limit=limit)
-        result = CollectorItems([{"key": "public_advisories", "value": payload}])
-        result.source_errors = list(payload.get("source_errors") or [])
-        return result
-    except Exception as exc:
-        log.warning("Government advisory collection failed: %s", type(exc).__name__)
-        return CollectorItems(source_errors=[_source_error("gov_advisories", exc)])
-
-
-
-
-def sslbl_certificate_matches(fingerprints, cache_dir=None) -> CollectorItems:
-    """Match stored TLS SHA-1 certificate fingerprints against public SSLBL."""
-    try:
-        payload = sslbl_tentacle.match_certificates(
-            fingerprints, cache_dir=cache_dir
-        )
-        return CollectorItems(
-            [{"key": "certificate_matches", "value": payload}],
-            payload.get("source_errors") or [],
-        )
-    except Exception as exc:
-        log.warning("SSLBL certificate lookup failed: %s", type(exc).__name__)
-        return CollectorItems(source_errors=[_source_error("sslbl_cert", exc)])
-
-
-def osv_package_vulnerabilities(packages) -> CollectorItems:
-    """Match installed package name/version inventory against OSV.dev."""
-    try:
-        payload = osv_tentacle.query_many(packages, limit=100)
-        items = [
-            {"key": "package_vulnerabilities", "asset_value": row["package"].get("purl") or (
-                row["package"]["ecosystem"] + ":" + row["package"]["name"] + "@" + row["package"]["version"]
-            ), "value": row}
-            for row in (payload.get("items") or [])
-            if isinstance(row, dict) and isinstance(row.get("package"), dict)
-        ]
-        return CollectorItems(items, payload.get("source_errors") or [])
-    except Exception as exc:
-        log.warning("OSV package lookup failed: %s", type(exc).__name__)
-        return CollectorItems(source_errors=[_source_error("osv", exc)])
-
-
-def vulnerability_enrichment(cve_ids) -> CollectorItems:
-    """Enrich known CVE hints from the local NVD/EPSS snapshot database."""
-    try:
-        payload = vulnerability_intel_tentacle.lookup_many(cve_ids)
-        items = [
-            {"key": "enrichment", "asset_value": row["cve"], "value": row}
-            for row in (payload.get("items") or [])
-            if isinstance(row, dict) and row.get("cve")
-        ]
-        return CollectorItems(items, payload.get("source_errors") or [])
-    except Exception as exc:
-        log.warning("Public vulnerability enrichment failed: %s", type(exc).__name__)
-        return CollectorItems(source_errors=[_source_error("vuln_intel", exc)])
-
-
-def public_feed_matches(ip_values, cache_dir=None) -> CollectorItems:
-    """Correlate inventory IPs with public no-key feeds; never contact listed IPs."""
-    try:
-        payload = open_feeds_tentacle.collect_matches(
-            ip_values, cache_dir=cache_dir
-        )
-        return CollectorItems(
-            [{"key": "feed_report", "value": payload}],
-            payload.get("source_errors") or [],
-        )
-    except Exception as exc:
-        log.warning("Public IOC feed collection failed: %s", type(exc).__name__)
-        return CollectorItems(source_errors=[_source_error("public_feeds", exc)])
-
-def local_ip_asn_mappings(ip_values) -> CollectorItems:
-    """Resolve a complete IP inventory against the local IPtoASN snapshot."""
-    try:
-        payload = local_ip_asn_tentacle.lookup_many(ip_values)
-        items = [
-            {"key": "local_ip2asn", "asset_value": row["ip"], "value": row}
-            for row in (payload.get("items") or [])
-            if isinstance(row, dict) and row.get("ip")
-        ]
-        for ip_value in (payload.get("unmapped") or []):
-            items.append({
-                "key": "local_ip2asn",
-                "asset_value": str(ip_value),
-                "value": {
-                    "ip": str(ip_value),
-                    "unmapped": True,
-                    "source": "local_ip2asn",
-                    "service": "Local IPtoASN snapshot",
-                },
-            })
-        return CollectorItems(items, payload.get("source_errors") or [])
-    except Exception as exc:
-        log.warning("Local IP-to-ASN lookup failed: %s", type(exc).__name__)
-        return CollectorItems(source_errors=[_source_error("local_ip2asn", exc)])
-
-
-def domain_whois(domain: str) -> CollectorItems:
-    """Fetch only registration metadata; omit registrant and contact PII."""
-    try:
-        entry = whois_tentacle.whois.whois(domain, timeout=10)
-        normalized = {}
-        for field in _WHOIS_FIELDS:
-            value = (
-                entry.get(field)
-                if isinstance(entry, dict)
-                else getattr(entry, field, None)
-            )
-            converted = _whois_value(value)
-            if converted not in (None, "", [], {}):
-                normalized[field] = converted
-        if not normalized:
-            raise ValueError("WHOIS response contained no supported registration fields")
-        nameservers = normalized.get("name_servers")
-        if nameservers:
-            normalized["name_servers"] = sorted({
-                str(item).lower().rstrip(".")
-                for item in (nameservers if isinstance(nameservers, list) else [nameservers])
-                if item
-            })
-        return CollectorItems([{"key": "registration", "value": normalized}])
-    except Exception as exc:
-        log.warning("WHOIS lookup failed for %s: %s", domain, type(exc).__name__)
-        return CollectorItems(source_errors=[_source_error("whois", exc)])
-
-
 def cpe_vulnerabilities(cpe: str) -> CollectorItems:
     """Enrich one observed CPE using the local NVD 2.0 snapshot.
 
@@ -275,7 +117,6 @@ def cpe_vulnerabilities(cpe: str) -> CollectorItems:
 
 __all__ = [
     "CollectorItems", "certificate_names", "dns_records",
-    "domain_whois",
     "cpe_vulnerabilities", "public_government_advisories",
     "vulnerability_enrichment", "public_feed_matches", "osv_package_vulnerabilities", "sslbl_certificate_matches", "local_ip_asn_mappings",
 ]
