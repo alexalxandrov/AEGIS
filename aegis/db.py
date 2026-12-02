@@ -449,23 +449,30 @@ def enqueue(
     return int(cur.lastrowid)
 
 
-def claim(conn: sqlite3.Connection, run_id: int | None = None) -> dict | None:
-    """Atomically lease the oldest eligible task without crossing run boundaries."""
+def claim(
+    conn: sqlite3.Connection,
+    run_id: int | None = None,
+    kind: str | None = None,
+) -> dict | None:
+    """Atomically lease one eligible task, confined to the requested queue."""
     savepoint = "aegis_claim_task"
     conn.execute(f"SAVEPOINT {savepoint}")
     try:
         now = time.time()
+        clauses = ["status='queued'", "run_after<=?"]
+        params: list[Any] = [now]
         if run_id is None:
-            row = conn.execute(
-                """SELECT * FROM task WHERE status='queued' AND run_after<=?
-                   AND run_id IS NULL ORDER BY id LIMIT 1""", (now,)
-            ).fetchone()
+            clauses.append("run_id IS NULL")
         else:
-            row = conn.execute(
-                """SELECT * FROM task WHERE status='queued' AND run_after<=?
-                   AND (run_id=? OR run_id IS NULL) ORDER BY id LIMIT 1""",
-                (now, run_id),
-            ).fetchone()
+            clauses.append("run_id=?")
+            params.append(run_id)
+        if kind is not None:
+            clauses.append("kind=?")
+            params.append(kind)
+        row = conn.execute(
+            f"SELECT * FROM task WHERE {' AND '.join(clauses)} ORDER BY id LIMIT 1",
+            params,
+        ).fetchone()
         if row is None:
             conn.execute(f"RELEASE SAVEPOINT {savepoint}")
             return None
@@ -476,8 +483,6 @@ def claim(conn: sqlite3.Connection, run_id: int | None = None) -> dict | None:
         if not changed:
             conn.execute(f"RELEASE SAVEPOINT {savepoint}")
             return None
-        # Return the leased task snapshot as it looked when it was claimed.
-        # The persisted row is now running; callers may inspect either value.
         claimed = dict(row)
         conn.execute(f"RELEASE SAVEPOINT {savepoint}")
         return claimed
