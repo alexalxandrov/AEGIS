@@ -21,9 +21,9 @@ class SourceRegistryHealthTests(unittest.TestCase):
         self.connection.commit()
         with patch("aegis.sources.check_source", side_effect=AssertionError("network check called")):
             rows = sources.refresh(self.connection, network=False)
-        rdap = next(row for row in rows if row["name"] == "Local NVD 2.0 snapshot")
-        self.assertEqual(rdap["available"], 1)
-        self.assertEqual(rdap["last_ok"], 123.0)
+        local_nvd = next(row for row in rows if row["name"] == "Local NVD 2.0 snapshot")
+        self.assertEqual(local_nvd["available"], 1)
+        self.assertEqual(local_nvd["last_ok"], 123.0)
 
     def test_network_refresh_checks_only_registry_sources(self):
         with patch("aegis.sources.check_source", return_value=(True, "mock ok")) as check:
