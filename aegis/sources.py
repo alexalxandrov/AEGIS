@@ -158,6 +158,13 @@ REGISTRY: List[Dict[str, Any]] = [
         "meta": {"dependency": "subfinder"},
     },
     {
+        "name": "Assetfinder", "category": "subdomain-discovery", "mode": "passive",
+        "requires_key": 0, "url": "",
+        "license_note": "Local passive subdomain enumerator; no API key/account required; public source policies still apply",
+        "capabilities": ["passive-subdomain-discovery", "subdomain-correlation"],
+        "meta": {"dependency": "assetfinder", "collector": "assetfinder", "api_key_required": False},
+    },
+    {
         "name": "Amass", "category": "subdomain-discovery", "mode": "passive",
         "requires_key": 0, "url": "",
         "license_note": "Optional Amass passive enumeration; -passive mode only",
@@ -311,6 +318,8 @@ def check_source(source: Dict[str, Any], timeout: float = 8.0) -> tuple[bool, st
         return True, "python-whois dependency available; no WHOIS query sent"
     if name == "subfinder":
         return (True, "subfinder binary available") if shutil.which("subfinder") else (False, "subfinder binary is not installed")
+    if name == "Assetfinder":
+        return (True, "Assetfinder binary available; passive enumeration only") if shutil.which("assetfinder") else (False, "Assetfinder binary is not installed")
     if name == "Amass":
         return (True, "Amass binary available") if shutil.which("amass") else (False, "Amass binary is not installed")
     if name == "Email policy":
