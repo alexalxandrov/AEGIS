@@ -246,7 +246,7 @@ def execute_run(run_id: int):
                 raise InterruptedError("cancelled")
 
             # Passive discovery via the exact source selection.
-            if any(s in srcs for s in ("crt.sh", "dns", "wayback", "email_policy", "rdap", "ripestat", "internetdb", "subfinder", "amass")):
+            if any(s in srcs for s in ("crt.sh", "dns", "wayback", "email_policy", "rdap", "ripestat", "internetdb", "subfinder", "amass", "nvd")):
                 _task_status(c, run_id, "crt.sh" if "crt.sh" in srcs else srcs[0], "running")
                 _set_stage(c, run_id, "passive_discovery", message="passive discovery")
                 try:
@@ -295,6 +295,7 @@ def execute_run(run_id: int):
                     failed_sources = {
                         item.get("source") for item in source_errors if item.get("source")
                     }
+                    skipped_sources = set(st.get("source_skipped", []))
                     if failed_sources:
                         stats["partial"] = True
                         stats["errors"].extend(
@@ -304,7 +305,9 @@ def execute_run(run_id: int):
                     for source_name in srcs:
                         if source_name in ("http_tls", "nuclei", "naabu", "httpx", "subfinder", "amass", "dns_brute", "crawler", "network_scan"):
                             continue
-                        if source_name in failed_sources:
+                        if source_name in skipped_sources:
+                            _task_status(c, run_id, source_name, "skipped", "no matching CPE assets")
+                        elif source_name in failed_sources:
                             _task_status(c, run_id, source_name, "partial", "one or more assets failed")
                         else:
                             _task_status(c, run_id, source_name, "done")
@@ -366,7 +369,7 @@ def execute_run(run_id: int):
 
             integrated = {
                 "crt.sh", "dns", "wayback", "email_policy", "rdap",
-                "ripestat", "internetdb", "subfinder", "amass", "http_tls",
+                "ripestat", "internetdb", "subfinder", "amass", "nvd", "http_tls",
                 "network_scan", "dns_brute", "crawler",
             }
             for source_name in srcs:
