@@ -82,7 +82,11 @@ def lookup_cpe(cpe: str, results_per_page: int = 100) -> dict:
     """Find NVD CVEs whose applicability statements match a concrete CPE."""
     _validate_cpe(cpe)
     limit = max(1, min(int(results_per_page), 200))
-    query = urlencode({"cpeName": cpe, "resultsPerPage": limit})
+    query = urlencode({
+        "cpeName": cpe,
+        "isVulnerable": "true",
+        "resultsPerPage": limit,
+    })
     api_key = os.environ.get("NVD_API_KEY", "").strip()
     headers = {"apiKey": api_key} if api_key else None
     payload = fetch_json(
