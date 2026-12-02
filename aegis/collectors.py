@@ -6,6 +6,7 @@ persist useful observations without marking failed sources healthy.
 """
 from __future__ import annotations
 
+import json
 import logging
 from typing import Any
 
