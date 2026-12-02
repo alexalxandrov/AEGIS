@@ -199,7 +199,10 @@ def refresh(
     ensure_registry(conn, entries)
     if network:
         for source in entries:
-            ok, note = check_source(source, timeout=timeout)
+            if str(source.get("mode") or "passive") == "active":
+                ok, note = False, "scope-gated; not health-probed"
+            else:
+                ok, note = check_source(source, timeout=timeout)
             _save_health(conn, source["name"], ok, note, time.time())
         conn.commit()
     return list_sources(conn)
