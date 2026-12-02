@@ -24,18 +24,22 @@ class AEGISEngine:
     blocked unless the asset is VERIFIED; collectors cannot override this gate.
     """
 
-    def __init__(self, db_path: Path | str | None = None) -> None:
+    def __init__(
+        self, db_path: Path | str | None = None, org_name: str = "Local"
+    ) -> None:
         self.db = connect(db_path)
         init_schema(self.db)
         self.config: dict[str, Any] = {}
         self.registered: dict[str, type[BaseTentacle]] = {}
         now = time.time()
+        if not org_name or not org_name.strip():
+            raise ValueError("Organization name cannot be empty")
         self.db.execute(
             "INSERT OR IGNORE INTO organization(name,created) VALUES(?,?)",
-            ("Local", now),
+            (org_name.strip(), now),
         )
         row = self.db.execute(
-            "SELECT id FROM organization WHERE name=?", ("Local",)
+            "SELECT id FROM organization WHERE name=?", (org_name.strip(),)
         ).fetchone()
         self.org_id = int(row["id"])
         package = importlib.import_module("aegis.tentacles")
