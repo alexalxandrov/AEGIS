@@ -129,7 +129,7 @@ REGISTRY: List[Dict[str, Any]] = [
         "url": "https://feodotracker.abuse.ch/downloads/ipblocklist_recommended.json",
         "license_note": "Feodo Tracker, Spamhaus DROP, FireHOL Level 1, ThreatHive, Blocklist.de and DShield feeds; attribution, upstream terms and documented download intervals apply",
         "capabilities": ["botnet-c2-ip", "malicious-ip", "CIDR-reputation"],
-        "meta": {"collector": "public_feeds", "api_key_required": False, "feeds": ["Feodo Tracker", "Spamhaus DROP", "FireHOL Level 1", "ThreatHive", "Blocklist.de", "SANS DShield"], "min_refresh_seconds": {"blocklist_de": 1800, "dshield_topips": 3600}},
+        "meta": {"collector": "public_feeds", "api_key_required": False, "feeds": ["Feodo Tracker", "Spamhaus DROP", "FireHOL Level 1", "ThreatHive", "Blocklist.de all/ssh/apache/mail", "SANS DShield Top IPs and attacking /24 networks"], "min_refresh_seconds": {"feodo": 900, "blocklist_de": 1800, "dshield_topips": 3600, "dshield_topnets": 3600}},
     },
     {
         "name": "Local OSS reconnaissance tools", "category": "local-tools",
