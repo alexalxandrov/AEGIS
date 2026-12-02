@@ -35,10 +35,10 @@ def _normalize_domain(value: str) -> str:
         raise ValueError("a bare domain name is required")
     try:
         ipaddress.ip_address(raw)
+    except ValueError:
+        pass
+    else:
         raise ValueError("Common Crawl lookup expects a domain, not an IP address")
-    except ValueError as exc:
-        if "expects a domain" in str(exc):
-            raise
     try:
         domain = raw.encode("idna").decode("ascii").lower()
     except UnicodeError as exc:
