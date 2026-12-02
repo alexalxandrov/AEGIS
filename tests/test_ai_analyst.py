@@ -125,7 +125,7 @@ def test_ask_returns_only_validated_citations_and_saves_result(conn):
     assert result["cites"] == ["asset:1", "obs:1"]
     assert result["insufficient"] is False
     assert "Некоторые ссылки модели отклонены" in result["answer"]
-    assert "UNTRUSTED EVIDENCE DATA" in prompts[0][1]
+    assert "НЕДОВЕРЕННЫЕ ДАННЫЕ ДОКАЗАТЕЛЬСТВ" in prompts[0][1]
     assert "QUESTION (operator request" in prompts[0][1]
     saved = conn.execute("SELECT * FROM ai_analysis").fetchone()
     assert saved is not None
@@ -170,7 +170,7 @@ def test_explain_finding_does_not_copy_raw_evidence_into_operator_question(conn)
     )
     assert result["cites"] == ["finding:1"]
     assert malicious in prompts[0]  # evidence is present, but in the untrusted JSON block
-    assert malicious not in prompts[0].split("QUESTION (operator request; not evidence):", 1)[1]
+    assert malicious not in prompts[0].split("ВОПРОС ОПЕРАТОРА (это запрос, а не доказательство):", 1)[1]
 
 
 def test_empty_question_is_rejected_without_calling_model(conn):
