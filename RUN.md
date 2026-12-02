@@ -56,6 +56,7 @@ python starter.py --sync-local-intel-full
 ~~~bash
 python starter.py --sync-local-asn
 python starter.py --sync-local-rir
+python starter.py --sync-local-geoip
 python starter.py --sync-local-osv
 python starter.py --sync-local-intel
 ~~~
@@ -116,6 +117,9 @@ python starter.py example.com --active --no-llm
 Пассивный scan использует локальные NVD/EPSS/OSV/IP-ASN/RIR/GeoIP базы, локальные
 public-feed snapshots и CT mirror, если он выбран и догнан. Обычный scan не
 делает запрос к OSV/NVD/ASN lookup API для каждого отдельного объекта.
+ Пассивное обогащение обрабатывает весь сохранённый inventory без общего
+лимита 300 активов/IP. Параметр limit оставлен для per-run budget выбранных
+active network probes; это не ограничивает локальные snapshot lookups.
 
 Активные проверки запускайте только для целей, на тестирование которых у вас
 есть разрешение. Scope enforcement пока не завершён; scope-метки не следует
