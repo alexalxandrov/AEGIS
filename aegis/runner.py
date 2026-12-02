@@ -141,6 +141,35 @@ def cached_dns(name: str, rtype: str, resolvers: Tuple[str, ...]) -> dict:
 
 
 _CVE_HINT_RE = re.compile(r"^CVE-[0-9]{4}-[0-9]{4,}$", re.IGNORECASE)
+
+
+def _normalize_intel_hostname(value: object) -> str | None:
+    """Normalize a DNS hostname returned by public passive-intelligence sources."""
+    raw = str(value or "").strip().lower().rstrip(".")
+    if not raw or len(raw) > 253 or any(ch in raw for ch in ("@", "/", "\\", ":")):
+        return None
+    if raw.startswith("*.") or "*" in raw:
+        return None
+    try:
+        ipaddress.ip_address(raw)
+        return None
+    except ValueError:
+        pass
+    try:
+        normalized = raw.encode("idna").decode("ascii")
+    except UnicodeError:
+        return None
+    labels = normalized.split(".")
+    if len(labels) < 2:
+        return None
+    for label in labels:
+        if (
+            not label or len(label) > 63
+            or not label[0].isalnum() or not label[-1].isalnum()
+            or any(not (char.isalnum() or char == "-") for char in label)
+        ):
+            return None
+    return normalized
 def _expand_ip_intelligence_graph(
     conn: sqlite3.Connection,
     org_id: int,
