@@ -156,7 +156,7 @@ def status(path=None) -> dict[str, Any]:
         conn.close()
 
 
-def import_file(file_path, *, path=None, sha256=None) -> dict[str, Any]:
+def import_file(file_path, *, path=None, sha256=None, etag=None, last_modified=None) -> dict[str, Any]:
     source = Path(file_path)
     if not source.is_file():
         raise FileNotFoundError(str(source))
@@ -229,6 +229,8 @@ def import_file(file_path, *, path=None, sha256=None) -> dict[str, Any]:
         metadata = {
             "source_url": NRO_DELEGATED_URL,
             "sha256": sha256 or _file_sha256(source),
+            "etag": etag or "",
+            "last_modified": last_modified or "",
             "records": str(total),
             "index_key_format": "fixed-width-decimal-v1",
             "ipv4": str(counts["ipv4"]),
@@ -260,15 +262,54 @@ def _file_sha256(path: Path) -> str:
 
 
 def sync(*, path=None, url=NRO_DELEGATED_URL, timeout=600.0, force=False) -> dict[str, Any]:
+    """Refresh the consolidated RIR snapshot, preferring publisher ETag checks."""
     target = database_path(path)
     conn = _connect(path)
     try:
         current = conn.execute(
             "SELECT value FROM rir_meta WHERE key='sha256'"
         ).fetchone()
+        current_etag = conn.execute(
+            "SELECT value FROM rir_meta WHERE key='etag'"
+        ).fetchone()
     finally:
         conn.close()
-    fd, name = tempfile.mkstemp(prefix="aegis-rir-", suffix=".txt.part", dir=str(target.parent))
+
+    remote_etag = None
+    remote_modified = None
+    head = None
+    try:
+        head = requests.head(
+            url,
+            timeout=(10, min(float(timeout), 30.0)),
+            allow_redirects=True,
+            headers={"User-Agent": getattr(config, "USER_AGENT", "AEGIS-local-recon/1.0")},
+        )
+        if head.status_code < 400:
+            remote_etag = head.headers.get("ETag")
+            remote_modified = head.headers.get("Last-Modified")
+    except requests.RequestException:
+        remote_etag = None
+        remote_modified = None
+    finally:
+        if head is not None:
+            head.close()
+
+    if (
+        not force and remote_etag and current_etag and current
+        and current_etag["value"] == remote_etag
+    ):
+        return {
+            "status": "unchanged",
+            "sha256": current["value"],
+            "etag": remote_etag,
+            "bytes": 0,
+            "snapshot": status(path),
+        }
+
+    fd, name = tempfile.mkstemp(
+        prefix="aegis-rir-", suffix=".txt.part", dir=str(target.parent)
+    )
     os.close(fd)
     temporary = Path(name)
     response = None
@@ -276,7 +317,8 @@ def sync(*, path=None, url=NRO_DELEGATED_URL, timeout=600.0, force=False) -> dic
     total_bytes = 0
     try:
         response = requests.get(
-            url, stream=True,
+            url,
+            stream=True,
             timeout=(20, max(30.0, min(float(timeout), 1800.0))),
             headers={
                 "User-Agent": getattr(config, "USER_AGENT", "AEGIS-local-recon/1.0"),
@@ -284,6 +326,8 @@ def sync(*, path=None, url=NRO_DELEGATED_URL, timeout=600.0, force=False) -> dic
             },
         )
         response.raise_for_status()
+        response_etag = response.headers.get("ETag") or remote_etag
+        response_modified = response.headers.get("Last-Modified") or remote_modified
         with temporary.open("wb") as stream:
             for chunk in response.iter_content(1024 * 1024):
                 if not chunk:
@@ -297,8 +341,33 @@ def sync(*, path=None, url=NRO_DELEGATED_URL, timeout=600.0, force=False) -> dic
                 stream.write(chunk)
         sha = digest.hexdigest()
         if current and current["value"] == sha and not force:
-            return {"status": "unchanged", "sha256": sha, "bytes": total_bytes, "snapshot": status(path)}
-        result = import_file(temporary, path=path, sha256=sha)
+            conn = _connect(path)
+            try:
+                now = time.time()
+                for key, value in (("etag", response_etag or ""), ("last_modified", response_modified or "")):
+                    conn.execute(
+                        """INSERT INTO rir_meta(key,value,updated_at) VALUES(?,?,?)
+                           ON CONFLICT(key) DO UPDATE SET
+                             value=excluded.value,updated_at=excluded.updated_at""",
+                        (key, value, now),
+                    )
+                conn.commit()
+            finally:
+                conn.close()
+            return {
+                "status": "unchanged",
+                "sha256": sha,
+                "etag": response_etag,
+                "bytes": total_bytes,
+                "snapshot": status(path),
+            }
+        result = import_file(
+            temporary,
+            path=path,
+            sha256=sha,
+            etag=response_etag,
+            last_modified=response_modified,
+        )
         result["bytes"] = total_bytes
         result["snapshot"] = status(path)
         return result
