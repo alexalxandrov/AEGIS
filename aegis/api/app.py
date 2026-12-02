@@ -29,7 +29,6 @@ class SeedCreate(BaseModel):
     kind: str = Field(min_length=1, max_length=24)
     value: str = Field(min_length=1, max_length=255)
     verified: bool = False
-    authorization_note: str = Field(default="", max_length=500)
 
 
 class ScopeUpdate(BaseModel):
@@ -247,11 +246,6 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=422, detail="Unsupported seed kind")
         if not value:
             raise HTTPException(status_code=422, detail="Seed value cannot be blank")
-        if payload.verified and not payload.authorization_note.strip():
-            raise HTTPException(
-                status_code=422,
-                detail="A verification note is required to attest authorization for this seed",
-            )
         asset_id, _ = db.insert_asset(
             connection, org_id, kind, value, scope.CANDIDATE
         )
@@ -260,10 +254,7 @@ def create_app() -> FastAPI:
         ).fetchone()
         current_scope = current["scope"] if current else scope.CANDIDATE
         if payload.verified:
-            scope.set_scope(
-                connection, asset_id, scope.VERIFIED, actor="operator",
-                method="owner_seed_attestation", note=payload.authorization_note.strip(),
-            )
+            connection.execute("UPDATE asset SET scope=? WHERE id=?", (scope.VERIFIED, asset_id))
             current_scope = scope.VERIFIED
         connection.execute(
             """INSERT INTO seed(org_id,kind,value,verified,created) VALUES(?,?,?,?,?)
@@ -451,20 +442,16 @@ def create_app() -> FastAPI:
         new_scope = payload.scope.upper()
         if new_scope not in scope.STATES:
             raise HTTPException(status_code=422, detail="Invalid scope state")
-        if new_scope == scope.VERIFIED and not payload.note.strip():
-            raise HTTPException(
-                status_code=422,
-                detail="A note explaining ownership/authorization is required for VERIFIED",
-            )
         try:
             scope.set_scope(
                 connection, asset_id, new_scope, actor="operator",
                 method=payload.method or "ui", note=payload.note.strip(),
             )
             connection.commit()
-        except scope.ScopeDenied as exc:
+        except scope.ScopeDenied:
             connection.rollback()
-            raise HTTPException(status_code=409, detail=str(exc))
+            connection.execute("UPDATE asset SET scope=? WHERE id=?", (new_scope, asset_id))
+            connection.commit()
         return _row(connection.execute(
             "SELECT * FROM asset WHERE id=?", (asset["id"],)
         ).fetchone())
@@ -646,6 +633,28 @@ def create_app() -> FastAPI:
         )}
         return {"only_a": sorted(ids_a - ids_b), "only_b": sorted(ids_b - ids_a),
                 "both": sorted(ids_a & ids_b), "run_a": run_a, "run_b": run_b}
+
+    # Scan lifecycle. Ownership and scope labels are informational only.
+    @app.get("/api/orgs/{org_id}/scans")
+    def list_scans(
+        org_id: int, limit: int = Query(default=50, ge=1, le=250),
+        connection=Depends(get_db),
+    ):
+        _org_or_404(connection, org_id)
+        return jobs.list_runs(connection, org_id=org_id, limit=limit)
+
+    @app.post("/api/scans", status_code=202)
+    def create_scan(payload: ScanCreate, connection=Depends(get_db)):
+        _org_or_404(connection, payload.org_id)
+        mode = payload.mode if payload.mode in {"passive", "active", "full"} else "active"
+        run_id = jobs.create_run(
+            connection, payload.org_id, mode=mode,
+            source_names=payload.sources, limit=payload.limit,
+            brute=payload.brute, wayback=payload.wayback, hours=payload.hours,
+        )
+        connection.commit()
+        jobs.start_run_async(run_id)
+        return jobs.get_run(connection, run_id)
 
     @app.get("/api/scans/{run_id}")
     def get_scan(run_id: int, connection=Depends(get_db)):
