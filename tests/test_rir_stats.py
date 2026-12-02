@@ -1,4 +1,5 @@
 import ipaddress
+import sqlite3
 
 from aegis.tentacles import rir_stats
 
@@ -43,3 +44,47 @@ def test_rir_lookup_excludes_non_global_addresses(tmp_path):
     _delegated_file(source)
     rir_stats.import_file(source, path=database)
     assert rir_stats.lookup_ip("127.0.0.1", path=database) is None
+
+
+
+def test_existing_unpadded_rir_range_index_is_migrated_in_place(tmp_path):
+    database = tmp_path / "old-rir.sqlite3"
+    connection = rir_stats._connect(database)
+    connection.execute("""
+        CREATE TABLE rir_resource (
+            registry TEXT NOT NULL,
+            country TEXT NOT NULL,
+            resource_type TEXT NOT NULL,
+            family INTEGER NOT NULL,
+            start_num TEXT NOT NULL,
+            end_num TEXT NOT NULL,
+            prefix INTEGER,
+            allocation_date TEXT,
+            status TEXT NOT NULL,
+            extensions TEXT NOT NULL
+        )
+    """)
+    connection.execute(
+        "INSERT INTO rir_resource VALUES(?,?,?,?,?,?,?,?,?,?)",
+        ("arin", "US", "ipv4", 4, "134744064", "134744319", 24, "20200101", "allocated", ""),
+    )
+    connection.commit()
+    connection.close()
+
+    # Opening the DB upgrades the old textual sort keys without dropping rows.
+    state = rir_stats.status(database)
+    assert state["records"] == 1
+    connection = sqlite3.connect(database)
+    try:
+        row = connection.execute(
+            "SELECT start_num,end_num FROM rir_resource"
+        ).fetchone()
+        marker = connection.execute(
+            "SELECT value FROM rir_meta WHERE key='index_key_format'"
+        ).fetchone()
+    finally:
+        connection.close()
+
+    assert row == (str(134744064).zfill(39), str(134744319).zfill(39))
+    assert marker[0] == "fixed-width-decimal-v1"
+    assert rir_stats.lookup_ip("8.8.8.8", path=database)["registry"] == "arin"
