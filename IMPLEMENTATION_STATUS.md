@@ -148,42 +148,94 @@ per-IP or domain-registration branches.
   NVD mirror; `--sync-local-intel` checks recent/modified NVD metadata and
   downloads the current daily EPSS CSV.
 
+### New bulk intelligence layers (2026-12-02)
+
+- OSV: `aegis/tentacles/local_osv_db.py` imports the complete public multi-ecosystem
+  all.zip snapshot into SQLite. Package/PURL/version matching is local-only;
+  the previous live querybatch path is no longer the default collector.
+  The importer preserves the upstream advisory JSON and records matching
+  affected packages. A HEAD ETag is used when available to avoid re-downloading
+  an unchanged archive.
+- RIR: `aegis/tentacles/rir_stats.py` imports the consolidated NRO delegated
+  resource dataset and indexes IPv4/IPv6/ASN allocation records locally.
+  The runner records registry, country, allocation date and status evidence
+  for every matching public IP.
+- CT mirror: `aegis/tentacles/ct_mirror.py` refreshes the official CT log list,
+  supports operator-selected RFC6962 logs, persists each log's cursor and
+  indexes SAN/CN names. Each invocation has a work budget but no cumulative
+  history cap: repeated syncs resume from the last returned leaf. Short
+  get-entries responses advance by actual response length; 429/503 trigger
+  backoff. A local CT index is used instead of crt.sh when all selected logs
+  are caught up to their signed tree heads.
+- Public feeds: removed arbitrary parser truncation of large IPsum, Feodo,
+  DShield and other feed records; CIDR correlation was changed from
+  target-by-network nested loops to an indexed prefix lookup. File-size safety
+  ceilings and publisher refresh policy remain.
+- Government advisories: CISA KEV and RSS, NSA catalogue and CIA public
+  reading-room collection no longer discard records after the first 500/1000.
+  HTTP payload safety limits remain.
+- Background jobs now include local RIR data in their default local-first
+  profile. The standalone local-RIR source also triggers a runner pass.
+
 ### Remaining external data access
 
-- OSV.dev remains the package/PURL query provider. Its current public API
-  documentation states that no request-rate limit is applied. A 100-package
-  batch is an HTTP transport batch size only; all input packages are processed
-  in sequential batches.
-- Public feed files (CISA/NSA/CIA, abuse.ch SSLBL, IPsum, Feodo, Spamhaus,
-  FireHOL, Blocklist.de and DShield) remain, with local caches and publisher
-  refresh intervals. No listed IP is contacted.
-- crt.sh remains the CT discovery source with a persistent SQLite cache: 24-hour
-  normal TTL and up to 30-day stale fallback. This reduces repeat queries but
-  does not bypass the public service's usage policy.
-- DNS and active scanning still rely on remote network infrastructure and its
-  ordinary operational policies. The project does not claim that external
-  services are unlimited or that publisher restrictions can be bypassed.
+- Official bulk endpoints remain necessary for refreshes: NVD, FIRST EPSS,
+  OSV, IPtoASN, NRO/RIR and selected CT logs.
+- crt.sh is only a cached fallback while the selected CT mirror is incomplete;
+  when the selected logs are fully mirrored to their current tree heads,
+  CT name lookup is local. Fullness applies only to selected logs, not every
+  CT log worldwide.
+- Public feed publishers may change formats, update schedules, availability
+  and licence terms. AEGIS caches responses and observes known refresh intervals
+  and Retry-After/backoff; it does not bypass provider policy.
+- DNS and explicitly selected active probes continue to use external network
+  infrastructure and its ordinary operational policies.
 
-### Commands
+"Unlimited" in this branch means removing account keys, paid per-user quotas,
+per-object lookup APIs and arbitrary total-record truncation wherever a public
+bulk dataset or local index can replace them. It does not mean infinite disk,
+RAM, bandwidth or permission to evade publisher restrictions. File and record
+size ceilings remain explicit safety checks; they must fail loudly rather than
+silently truncate a dataset.
+
+### Operator commands
+
+Initial local datasets:
 
 - `python starter.py --sync-local-asn`
-- `python starter.py --sync-local-intel-full` for initial NVD history + EPSS
-- `python starter.py --sync-local-intel` for incremental NVD + daily EPSS
-- `python starter.py --doctor` to inspect local snapshot readiness
+- `python starter.py --sync-local-rir`
+- `python starter.py --sync-local-osv`
+- `python starter.py --sync-local-intel-full`
+
+Incremental refresh:
+
+- `python starter.py --sync-local-asn`
+- `python starter.py --sync-local-rir`
+- `python starter.py --sync-local-osv`
+- `python starter.py --sync-local-intel`
+
+Certificate Transparency mirror:
+
+- `python starter.py --refresh-ct-log-list`
+- `python starter.py --list-ct-logs`
+- `python starter.py --sync-ct-log LOG_NAME --ct-max-entries-per-run 10000`
+
+Repeat the same CT command to resume from its durable per-log cursor. Do not
+select every log without considering storage, bandwidth and operator terms.
 
 ### Verification state
 
-- Added tests for local IPtoASN import, IPv4/IPv6 matching, local-only lookup,
-  atomic preservation of the previous database on failed refresh and graph
-  provenance.
-- Added tests for persistent CT cache/stale fallback, local NVD/EPSS import,
-  complete OSV/IP-to-ASN batching, untruncated 205-result local CPE lookup,
-  untruncated 60-advisory package graph propagation and cache-aware doctor health checks.
-- Added `.github/workflows/tests.yml` for Python compileall and pytest, including
-  a manual `workflow_dispatch` trigger. The workflow is present but has not
-  produced a run visible to the connected GitHub status tools.
-- The GitHub connector returns no workflow runs and no combined status checks
-  for the current draft PR head. The cleanup is not claimed CI-green. A clean
-  local install and test execution remain required.
-- AI Analyst/Ollama, models, prompts, configuration and AI call paths were not
-  changed in this cleanup pass.
+- Added local IPtoASN and NRO/RIR import/lookup tests.
+- Added local OSV full-archive import, offline package matching and collector
+  tests. This covers exact versions and ecosystem version ranges.
+- Added CT leaf parser tests for X.509 and precertificate entries, short
+  get-entries responses, durable cursor resume, local name lookup and log-list
+  cache behaviour.
+- Added tests that CISA KEV and RSS parsing preserve records beyond 500.
+- Added tests for public feed matching and cache retry backoff. Public feed
+  parsing no longer stops at fixed 100k/250k/300k record thresholds.
+- GitHub Actions workflow exists for compileall and pytest, but no workflow run
+  or combined status is currently returned for the latest draft PR head.
+  No test pass is claimed until an actual run completes.
+- AI Analyst/Ollama, model selection, prompts, configuration and AI call paths
+  were not modified in this ingestion pass.
