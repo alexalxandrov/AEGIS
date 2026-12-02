@@ -14,7 +14,7 @@ from urllib.parse import quote
 from .ct import fetch_json
 
 API_URL = "https://ipinfo.io/"
-ASN_RE = re.compile(r"^AS([0-9]{1,10})\\b", re.IGNORECASE)
+ASN_RE = re.compile("^AS([0-9]{1,10})" + chr(92) + "b", re.IGNORECASE)
 
 
 def lookup(ip: str, *, timeout: float = 10.0) -> dict[str, Any]:
