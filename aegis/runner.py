@@ -85,24 +85,10 @@ def _insert_asset(
 
 
 def _observe(conn: sqlite3.Connection, asset_id: int, name: str, key: str, value: str) -> bool:
-    """Record an observation for an asset.
-
-    The function returns ``True`` if the observation was newly inserted.
-    """
-    cursor = conn.cursor()
-    # Convert non-string values (e.g., dict, list) to JSON string
-    if not isinstance(value, str):
-        try:
-            value = json.dumps(value, sort_keys=True, ensure_ascii=False)
-        except Exception:
-            value = str(value)
-    cursor.execute(
-        "INSERT OR IGNORE INTO observation(asset_id, source, key, value) VALUES(?,?,?,?)",
-        (asset_id, name, key, value),
-    )
+    """Record a value only when it changes; identical polls refresh last_confirmed."""
+    changed = store.observe(conn, asset_id, name, key, value, allow_empty=True)
     conn.commit()
-    # Determine if the observation was newly inserted
-    return cursor.rowcount == 1
+    return changed
 
 
 def cached_dns(name: str, rtype: str, resolvers: Tuple[str, ...]) -> dict:
@@ -148,6 +134,18 @@ def cached_email(email: str) -> List[dict]:
     return result
 
 
+def _active_allowed(conn: sqlite3.Connection, asset_id: int, action: str) -> bool:
+    """Central runner-side gate for callbacks that open connections to a target."""
+    try:
+        scope.require_active(conn, asset_id, actor="operator", action=action)
+        conn.commit()
+        return True
+    except scope.ScopeDenied as exc:
+        conn.commit()
+        logger.info("Active probe denied for asset %s (%s): %s", asset_id, action, exc)
+        return False
+
+
 def _run_source_checks(
     conn: sqlite3.Connection,
     asset_id: int,
@@ -177,11 +175,6 @@ def _run_source_checks(
     org_row = cursor.fetchone()
     org_id = org_row["org_id"] if org_row else None
     asset = conn.execute("SELECT * FROM asset WHERE id=?", (asset_id,)).fetchone()
-    # Require active probe and log action
-    try:
-        scope.require_active(conn, asset_id, actor="operator", action="probe")
-    except Exception as e:
-        raise
     if ip_fn:
         try:
             ip_res = ip_fn(value)
@@ -218,7 +211,7 @@ def _run_source_checks(
                     # Handle discovered domain from CT
                     discovered = item.get("asset_value")
                     if discovered:
-                        did, is_new = _insert_asset(conn, org_id, "domain", discovered, scope="VERIFIED")
+                        did, is_new = _insert_asset(conn, org_id, "domain", discovered, scope="CANDIDATE")
                         if is_new:
                             stats["assets_new"] += 1
                         # Insert edge if not present
@@ -238,19 +231,18 @@ def _run_source_checks(
                     stats["obs_new"] += 1
         except Exception as e:  # pragma: no cover - defensive
             logger.exception("Email check failed for %s: %s", value, e)
-    # -- Web probe ----------------------------------------------------------
-    if web_fn:
-            if web_fn:
-                try:
-                    web_res = web_fn(conn, asset)
-                    for k, v in web_res.items():
-                        if _observe(conn, asset_id, "web", k, v):
-                            stats["obs_new"] += 1
-                except Exception as e:
-                    logger.exception("Web probe failed for %s: %s", value, e)
+    # -- Web probe (active; only VERIFIED assets) ---------------------------
+    if web_fn and _active_allowed(conn, asset_id, "http_tls"):
+        try:
+            web_res = web_fn(conn, asset)
+            for k, v in web_res.items():
+                if _observe(conn, asset_id, "web", k, v):
+                    stats["obs_new"] += 1
+        except Exception as e:
+            logger.exception("Web probe failed for %s: %s", value, e)
     # -- Brute‑force DNS lookup ---------------------------------------------
-    # Crawler
-    if crawler_fn:
+    # Crawler (active; only VERIFIED assets)
+    if crawler_fn and _active_allowed(conn, asset_id, "crawler"):
         try:
             crawler_fn(conn, asset)
         except Exception as e:
@@ -275,7 +267,7 @@ def _run_source_checks(
                     stats["assets_new"] += 1
                 if _observe(conn, asset_id, "dns_A", ip, ip):
                     stats["obs_new"] += 1
-        if brute:
+        if brute and _active_allowed(conn, asset_id, "dns_brute"):
             try:
                 # Brute‑force DNS lookup
                 for word in WORDS:
@@ -285,7 +277,7 @@ def _run_source_checks(
                         res = dns.resolve(sub, "A")
                         print("dns.resolve returned", res)
                         if res.get("values"):
-                            aid, is_new = _insert_asset(conn, org_id, "domain", sub, scope="VERIFIED")
+                            aid, is_new = _insert_asset(conn, org_id, "domain", sub, scope="CANDIDATE")
                             if is_new:
                                 stats["assets_new"] += 1
                             if _observe(conn, aid, "dns_brute", "A", sub):
@@ -303,7 +295,7 @@ def _run_source_checks(
         try:
             hosts = wayback.hosts(value)
             for host in hosts:
-                aid, is_new = _insert_asset(conn, org_id, "domain", host, scope="VERIFIED")
+                aid, is_new = _insert_asset(conn, org_id, "domain", host, scope="CANDIDATE")
                 if is_new:
                     stats["assets_new"] += 1
                 if _observe(conn, aid, "wayback", "hosts", host):
@@ -389,8 +381,8 @@ def run_org(
     total_stats: Dict[str, int] = {"obs_new": 0, "assets_new": 0}
     for asset_row in assets:
         asset_id, kind, value, asset_scope = asset_row["id"], asset_row["kind"], asset_row["value"], asset_row["scope"]
-        if asset_scope != "VERIFIED":
-                continue
+        if (asset_scope or "").upper() == "OUT_OF_SCOPE":
+            continue
         if kind != "domain":
             continue
         stats = _run_source_checks(
