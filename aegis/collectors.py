@@ -22,6 +22,7 @@ from .tentacles import open_feeds as open_feeds_tentacle
 from .tentacles import common_crawl as common_crawl_tentacle
 from .tentacles import doh as doh_tentacle
 from .tentacles import ipinfo as ipinfo_tentacle
+from .tentacles import sslbl as sslbl_tentacle
 from .tentacles import osv as osv_tentacle
 
 log = logging.getLogger("aegis.collectors")
@@ -249,6 +250,21 @@ def public_government_advisories(limit: int = 300) -> CollectorItems:
 
 
 
+def sslbl_certificate_matches(fingerprints, cache_dir=None) -> CollectorItems:
+    """Match stored TLS SHA-1 certificate fingerprints against public SSLBL."""
+    try:
+        payload = sslbl_tentacle.match_certificates(
+            fingerprints, cache_dir=cache_dir
+        )
+        return CollectorItems(
+            [{"key": "certificate_matches", "value": payload}],
+            payload.get("source_errors") or [],
+        )
+    except Exception as exc:
+        log.warning("SSLBL certificate lookup failed: %s", type(exc).__name__)
+        return CollectorItems(source_errors=[_source_error("sslbl_cert", exc)])
+
+
 def osv_package_vulnerabilities(packages) -> CollectorItems:
     """Match installed package name/version inventory against OSV.dev."""
     try:
@@ -368,5 +384,5 @@ __all__ = [
     "CollectorItems", "certificate_names", "dns_records",
     "domain_registration", "domain_whois", "ip_intelligence",
     "cpe_vulnerabilities", "public_government_advisories",
-    "vulnerability_enrichment", "public_feed_matches", "common_crawl_urls", "doh_crosscheck", "osv_package_vulnerabilities",
+    "vulnerability_enrichment", "public_feed_matches", "common_crawl_urls", "doh_crosscheck", "osv_package_vulnerabilities", "sslbl_certificate_matches",
 ]
