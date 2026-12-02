@@ -234,7 +234,9 @@ def cmd_findings(a):
 def cmd_web(a):
     connection = db.connect()
     try:
-        result = runner.probe_org(connection, a.org, real_sources=True)
+        result = runner.probe_org(
+            connection, a.org, real_sources=True, enabled_sources={"http_tls"}
+        )
         connection.commit()
         print(json.dumps(result, ensure_ascii=False))
     finally:
@@ -269,7 +271,9 @@ def do_scan(org, hours=48, use_llm=True, limit=300, brute=False, active=False):
         # A regular scan is passive. Active probes are explicitly operator-selected;
         # scope labels are informational and do not gate the collection.
         if active:
-            result["active"] = runner.probe_org(connection, org)
+            result["active"] = runner.probe_org(
+                connection, org, enabled_sources={"http_tls"}
+            )
         org_id = _org_id(connection, org)
         new = diff.save(
             connection, diff.compute(connection, org_id, time.time() - hours * 3600)
@@ -319,7 +323,9 @@ def cmd_orchestrate(a):
     )
     orchestrator.register(
         "probe_org",
-        lambda **kw: runner.probe_org(db.connect(), kw["org"]),
+        lambda **kw: runner.probe_org(
+            db.connect(), kw["org"], enabled_sources={"http_tls"}
+        ),
     )
     orchestrator.run()
 
