@@ -37,7 +37,7 @@ from . import scope
 from aegis.tentacles import web as web_tentacle
 from aegis.wordlist import WORDS
 # Additional stubs for the expanded feature set
-from aegis.tentacles import ti, passive_dns, whois, webscan, shodan, cve, subdomain
+from aegis.tentacles import ti, passive_dns, whois, webscan, shodan, cve, subdomain, wayback
 import shutil
 import urllib.request
 
@@ -76,11 +76,11 @@ def _insert_asset(
         "INSERT OR IGNORE INTO asset(org_id, kind, value, scope) VALUES(?,?,?,?)",
         (org_id, kind, value, scope),
     )
+    is_new = cursor.rowcount == 1
     conn.commit()
     cursor.execute("SELECT id FROM asset WHERE org_id=? AND kind=? AND value=?", (org_id, kind, value))
     row = cursor.fetchone()
     asset_id = row["id"] if row else None
-    is_new = cursor.rowcount == 1
     return asset_id, is_new
 
 
@@ -236,7 +236,11 @@ def _run_source_checks(
     if allow_active and web_fn and _active_allowed(conn, asset_id, "http_tls"):
         try:
             web_res = web_fn(conn, asset)
-            for k, v in web_res.items():
+            if isinstance(web_res, dict):
+                web_items = web_res.items()
+            else:
+                web_items = ((item.get("key", "result"), item.get("value")) for item in web_res or [])
+            for k, v in web_items:
                 if _observe(conn, asset_id, "web", k, v):
                     stats["obs_new"] += 1
         except Exception as e:
@@ -261,6 +265,14 @@ def _run_source_checks(
                             stats["assets_new"] += 1
                         if _observe(conn, asset_id, "dns_A", ip, ip):
                             stats["obs_new"] += 1
+            if not dns_res:
+                dns_result = cached_dns(value, "A", tuple(getattr(config, "DNS_RESOLVERS", ())))
+                for ip in dns_result.get("values", []):
+                    aid, is_new = _insert_asset(conn, org_id, "ip", ip, scope="THIRD_PARTY")
+                    if is_new:
+                        stats["assets_new"] += 1
+                    if _observe(conn, asset_id, "dns_A", ip, ip):
+                        stats["obs_new"] += 1
             if not dns_res and allow_active and _active_allowed(conn, asset_id, "dns_resolve"):
                 ips = active_dns.query_domain(value)
                 for ip in ips:
@@ -320,8 +332,8 @@ def _run_source_checks(
         # Threat‑intelligence lookup – domain level
         ti_data = ti.query_domain(value)
         if ti_data:
-            _observe(conn, asset_id, "ti_domain", "data", ti_data)
-            stats["obs_new"] += 1
+            if _observe(conn, asset_id, "ti_domain", "data", ti_data):
+                stats["obs_new"] += 1
     except Exception:
         logger.exception("TI domain lookup failed for %s", value)
 
@@ -330,12 +342,12 @@ def _run_source_checks(
         ips = passive_dns.lookup(value)
         if ips:
             for ip in ips:
-                _observe(conn, asset_id, "dns_passive", "ip", ip)
-                stats["obs_new"] += 1
+                if _observe(conn, asset_id, "dns_passive", "ip", ip):
+                    stats["obs_new"] += 1
     except Exception:
         logger.exception("Passive DNS lookup failed for %s", value)
 
-    if allow_active and _active_allowed(conn, asset_id, "web_technology_probe"):
+    if allow_active and web_fn is None and _active_allowed(conn, asset_id, "web_technology_probe"):
         try:
             tech = webscan.scan(value)
             if tech:
