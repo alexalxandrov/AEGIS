@@ -242,7 +242,9 @@ def import_nvd_payload(
                 continue
             raw_json = json.dumps(cve, ensure_ascii=False, separators=(",", ":"))
             if len(raw_json.encode("utf-8")) > MAX_NVD_RECORD_BYTES:
-                continue
+                raise ValueError(
+                    f"NVD CVE record exceeds {MAX_NVD_RECORD_BYTES} bytes: {record['id']}"
+                )
             cve_id = record["id"]
             connection.execute(
                 """INSERT INTO nvd_cve(
