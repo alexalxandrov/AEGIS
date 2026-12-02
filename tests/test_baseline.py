@@ -11,7 +11,13 @@ class T(unittest.TestCase):
         ev = diff.visible(c, diff.compute(c, 1, 0)); self.assertEqual([e["kind"] for e in ev], ["NEW_PORT"])
         diff.save(c, ev); self.assertEqual(diff.risk(c, 1)[0], 20)
         c.execute("UPDATE finding SET state='accepted' WHERE kind='NEW_PORT'"); self.assertEqual(diff.risk(c, 1)[0], 0)
-    def test_third_party_zero(self):
-        c = db.connect(":memory:"); a, _ = store.upsert_asset(c, 1, "ip", "1.1.1.1", scope="THIRD_PARTY")
-        c.execute("INSERT INTO finding(asset_id,kind,severity,state) VALUES(?,?,?,?)", (a, "X", "critical", "open")); self.assertEqual(diff.risk(c, 1)[0], 0)
+    def test_scope_labels_do_not_suppress_risk(self):
+        c = db.connect(":memory:")
+        for ip, label in (("1.1.1.1", "THIRD_PARTY"), ("8.8.8.8", "OUT_OF_SCOPE")):
+            asset_id, _ = store.upsert_asset(c, 1, "ip", ip, scope=label)
+            c.execute(
+                "INSERT INTO finding(asset_id,kind,severity,state) VALUES(?,?,?,?)",
+                (asset_id, "X", "critical", "open"),
+            )
+        self.assertEqual(diff.risk(c, 1)[0], 80)
 if __name__ == "__main__": unittest.main()
