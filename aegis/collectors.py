@@ -9,7 +9,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from .tentacles import ct, dns as dns_tentacle
+from .tentacles import ct, ct_mirror, dns as dns_tentacle
 from . import config
 from .tentacles.intel import registrable
 from .tentacles import cve as cve_tentacle
@@ -45,25 +45,50 @@ def _source_error(source: str, exc: Exception | str) -> dict[str, str]:
 
 
 def certificate_names(domain: str) -> CollectorItems:
-    """Fetch CT entries for a domain, normalizing and bounding returned names."""
+    """Discover names from a fully indexed CT mirror, with cached crt.sh fallback."""
+    errors: list[dict[str, str]] = []
+    merged: dict[str, dict[str, Any]] = {}
+    mirror_complete = False
     try:
-        rows = ct.cached_rows(domain)
-        if not isinstance(rows, list):
-            raise ValueError("crt.sh response must be a JSON array")
-        names = ct.names_from_rows(rows, domain)
+        local = ct_mirror.names_for_domain(domain)
+        mirror_complete = bool(local.get("complete"))
+        for hostname, entry in (local.get("names") or {}).items():
+            merged.setdefault(hostname, {"certs": []})["certs"].extend(
+                entry.get("certs") or []
+            )
     except Exception as exc:
-        log.warning("CT lookup failed for %s: %s", domain, type(exc).__name__)
-        return CollectorItems(source_errors=[_source_error("crt.sh", exc)])
+        errors.append(_source_error("ct_mirror", exc))
+
+    # Once selected CT logs are completely mirrored to their last signed tree
+    # heads, the local index is authoritative for those logs and no crt.sh
+    # query is needed. While a mirror is catching up, retain the cached fallback.
+    if not mirror_complete:
+        try:
+            rows = ct.cached_rows(domain)
+            if not isinstance(rows, list):
+                raise ValueError("crt.sh response must be a JSON array")
+            discovered = ct.names_from_rows(rows, domain)
+            for hostname, entry in discovered.items():
+                merged.setdefault(hostname, {"certs": []})["certs"].extend(
+                    entry.get("certs") or []
+                )
+        except Exception as exc:
+            errors.append(_source_error("crt.sh", exc))
+            log.warning("CT lookup failed for %s: %s", domain, type(exc).__name__)
 
     result = []
-    for hostname in sorted(names):
-        certs = names[hostname].get("certs", [])
+    for hostname in sorted(merged):
+        unique = {}
+        for cert in merged[hostname]["certs"]:
+            if isinstance(cert, dict):
+                key = str(cert.get("id") or cert.get("cert_sha256") or json.dumps(cert, sort_keys=True))
+                unique[key] = cert
         result.append({
             "key": "ct_certificates",
-            "value": certs[:50],
+            "value": list(unique.values()),
             "asset_value": hostname,
         })
-    return CollectorItems(result)
+    return CollectorItems(result, errors)
 
 
 def dns_records(domain: str) -> CollectorItems:
