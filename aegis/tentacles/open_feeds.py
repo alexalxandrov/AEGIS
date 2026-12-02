@@ -29,6 +29,15 @@ FEEDS = (
         "attribution": "stamparm/IPsum, Unlicense; https://github.com/stamparm/ipsum",
     },
     {
+        "name": "CINS Army",
+        "slug": "cins_army",
+        "url": "https://cinsscore.com/list/ci-badguys.txt",
+        "format": "ip",
+        "ttl": 24 * 60 * 60,
+        "description": "Public CINS Army community list, capped at 15,000 IPs; this is not the full Sentinel CINS Active Threat Intelligence service",
+        "attribution": "CINS / Sentinel IPS; publisher permits parsing and use of this public text list",
+    },
+    {
         "name": "Feodo Tracker",
         "slug": "feodo",
         "url": "https://feodotracker.abuse.ch/downloads/ipblocklist_recommended.json",
