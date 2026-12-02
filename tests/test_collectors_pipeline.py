@@ -397,74 +397,35 @@ class PassiveCollectorPipelineTests(unittest.TestCase):
         self.assertEqual(first["nvd_checked"], 1)
         self.assertEqual(second["nvd_cached"], 1)
 
-    def test_ip_intelligence_expands_graph_with_observation_provenance(self):
+    def test_disabled_ip_provider_results_do_not_expand_graph(self):
         ip_asset_id, _ = runner._insert_asset(
             self.connection, 1, "ip", "198.51.100.10", scope=scope.THIRD_PARTY
         )
-        payloads = [
-            {
-                "key": "bgp",
-                "value": {
-                    "prefix": "198.51.100.0/24",
-                    "asns": [{"asn": 64501, "holder": "Example Network"}],
-                },
-            },
-            {
-                "key": "internetdb",
-                "value": {
-                    "ports": [443],
-                    "hostnames": [
-                        "portal.example.net", "https://bad.example.net",
-                        "localhost", "127.0.0.1",
-                    ],
-                    "vulns": ["CVE-2024-12345", "not-a-cve"],
-                    "cpes": [
-                        "cpe:2.3:a:vendor:product:1.0:*:*:*:*:*:*:*",
-                        "https://invalid.example/cpe",
-                    ],
-                },
-            },
-        ]
-        with patch("aegis.collectors.ip_intelligence", return_value=payloads), patch("aegis.runner.ti.query_domain", return_value=None), patch("aegis.runner.passive_dns.lookup", return_value=[]):
+        # Legacy providers are not queried. Even a stale or mocked payload
+        # must not create InternetDB-derived host/CVE/CPE graph edges.
+        with patch("aegis.collectors.ip_intelligence") as lookup, patch(
+            "aegis.runner.ti.query_domain", return_value=None
+        ), patch("aegis.runner.passive_dns.lookup", return_value=[]):
             result = runner.run_org(
                 self.connection,
                 "Pipeline test",
                 real_sources=True,
-                enabled_sources={"ripestat", "internetdb"},
+                enabled_sources={"internetdb", "ipinfo"},
             )
-
-        self.assertEqual(result["source_errors"], [])
+        lookup.assert_called_once()
+        self.assertGreaterEqual(len(result["source_errors"]), 1)
         assets = {
             (row["kind"], row["value"])
             for row in self.connection.execute("SELECT kind,value FROM asset")
         }
-        self.assertIn(("cidr", "198.51.100.0/24"), assets)
-        self.assertIn(("asn", "as64501"), assets)
-        self.assertIn(("domain", "portal.example.net"), assets)
-        self.assertIn(("cve_hint", "CVE-2024-12345"), assets)
-        self.assertTrue(any(kind == "cpe_hint" for kind, _ in assets))
-        self.assertNotIn(("domain", "bad.example.net"), assets)
-        self.assertNotIn(("domain", "localhost"), assets)
-        self.assertNotIn(("domain", "127.0.0.1"), assets)
-
-        expected_relations = {
-            "announced_prefix", "origin_asn", "observed_hostname",
-            "internetdb_vulnerability_hint", "internetdb_cpe_hint",
-        }
+        self.assertIn(("ip", "198.51.100.10"), assets)
+        self.assertNotIn(("domain", "portal.example.net"), assets)
+        self.assertNotIn(("cve_hint", "CVE-2024-12345"), assets)
+        self.assertFalse(any(kind == "cpe_hint" for kind, _ in assets))
         edges = self.connection.execute(
-            "SELECT rel,obs_ids FROM edge WHERE src=?", (ip_asset_id,)
+            "SELECT rel FROM edge WHERE src=?", (ip_asset_id,)
         ).fetchall()
-        self.assertTrue(expected_relations.issubset({row["rel"] for row in edges}))
-        for edge in edges:
-            if edge["rel"] not in expected_relations:
-                continue
-            evidence_ids = json.loads(edge["obs_ids"] or "[]")
-            self.assertTrue(evidence_ids)
-            evidence = self.connection.execute(
-                "SELECT asset_id,source FROM observation WHERE id=?", (evidence_ids[0],)
-            ).fetchone()
-            self.assertEqual(evidence["asset_id"], ip_asset_id)
-            self.assertEqual(evidence["source"], "intel")
+        self.assertFalse(any(row["rel"].startswith("internetdb_") for row in edges))
 
     def test_amass_runs_passive_and_imports_only_seed_domain_names(self):
         commands = []
