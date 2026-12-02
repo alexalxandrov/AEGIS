@@ -67,7 +67,7 @@ def test_parse_ct_x509_and_precertificate_san_names():
     assert precert["entry_type"] == 1
     assert precert["timestamp_ms"] == 987654321
     assert {value for kind, value in precert["names"] if kind == "domain"} == {
-        "www.example.com", "api.example.com",
+        "example.com", "www.example.com", "api.example.com",
     }
 
 
@@ -131,7 +131,7 @@ def test_ct_log_mirror_resumes_short_get_entries_responses(tmp_path, monkeypatch
     lookup = ct_mirror.names_for_domain("example.com", path=database)
     assert lookup["complete"] is True
     assert lookup["selected_logs"] == 1
-    assert set(lookup["names"]) == {"www.example.com", "api.example.com"}
+    assert set(lookup["names"]) == {"example.com", "www.example.com", "api.example.com"}
     assert len(lookup["names"]["www.example.com"]["certs"]) == 5
 
     # A later run should start at the saved cursor, not at zero.

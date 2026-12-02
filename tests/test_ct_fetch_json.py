@@ -28,7 +28,7 @@ def test_fetch_json_streams_complete_response_and_closes_connection():
 
 
 def test_fetch_json_fails_loudly_instead_of_truncating_large_payload():
-    response = _response([b'{"items":[', b'1,2,3,4,5]}'])
+    response = _response([b'{"items":[', b"1" * 1024, b"]}"])
     with patch.object(ct.requests, "get", return_value=response):
         with pytest.raises(ValueError, match="exceeds"):
             ct.fetch_json("https://example.com/feed.json", max_bytes=1024)
