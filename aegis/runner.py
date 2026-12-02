@@ -224,8 +224,9 @@ def _run_source_checks(
     # -- Certificate Transparency (passive) ---------------------------------
     if ct_fn and _source_enabled(enabled_sources, "crt.sh"):
         try:
-            ct_res = ct_fn(conn, asset) or []
+            ct_res = ct_fn(conn, asset)
             record_collector_errors(ct_res, "crt.sh")
+            ct_res = ct_res or []
             ct_payloads: Dict[str, Any] = {}
             for item in ct_res:
                 key = str(item.get("key") or "ct")
@@ -341,8 +342,9 @@ def _run_source_checks(
     # all other record types remain observations on the queried domain.
     if dns_fn and _source_enabled(enabled_sources, "dns"):
         try:
-            dns_res = dns_fn(conn, asset) or []
+            dns_res = dns_fn(conn, asset)
             record_collector_errors(dns_res, "dns")
+            dns_res = dns_res or []
             for item in dns_res:
                 key = str(item.get("key") or "dns")
                 value_data = item.get("value")
