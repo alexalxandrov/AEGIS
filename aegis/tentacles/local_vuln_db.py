@@ -485,7 +485,7 @@ def _record_from_row(row: sqlite3.Row) -> dict[str, Any]:
 def lookup_cpe(
     cpe: str,
     *,
-    results_per_page: int = 200,
+    results_per_page: int | None = None,
     path: str | Path | None = None,
 ) -> dict[str, Any]:
     """Match a concrete CPE against the locally imported NVD applicability data."""
@@ -531,8 +531,8 @@ def lookup_cpe(
                 ORDER BY COALESCE(last_modified,published) DESC,cve_id""",
             tuple(sorted(matched_ids)),
         ).fetchall()
-        cap = max(1, min(int(results_per_page), 1000))
-        findings = [_record_from_row(row) for row in rows[:cap]]
+        cap = None if results_per_page is None else max(1, int(results_per_page))
+        findings = [_record_from_row(row) for row in (rows if cap is None else rows[:cap])]
         return {
             "cpe": cpe, "total_results": len(rows), "returned": len(findings),
             "truncated": len(rows) > len(findings), "items": findings,
@@ -566,8 +566,6 @@ def lookup_many(cve_ids, *, path: str | Path | None = None) -> dict[str, Any]:
         cve_id = str(value or "").strip().upper()
         if CVE_RE.fullmatch(cve_id) and cve_id not in valid:
             valid.append(cve_id)
-        if len(valid) >= 1000:
-            break
     result = {
         "items": [], "source_errors": [],
         "sources": ["local NVD 2.0 snapshot", "local FIRST EPSS daily CSV"],
