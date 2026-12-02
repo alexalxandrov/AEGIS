@@ -158,13 +158,15 @@ def osv_package_vulnerabilities(packages) -> CollectorItems:
     """Match the complete package inventory against the local full OSV mirror."""
     try:
         payload = local_osv_tentacle.lookup_many(list(packages or []))
-        items = [
-            {"key": "package_vulnerabilities",
-             "asset_value": str(row.get("package", {}).get("purl") or ""),
-             "value": row}
-            for row in (payload.get("items") or [])
-            if isinstance(row, dict) and isinstance(row.get("package"), dict)
-        ]
+        items = []
+        for raw, row in zip(list(packages or []), payload.get("items") or []):
+            if not isinstance(row, dict) or not isinstance(row.get("package"), dict):
+                continue
+            items.append({
+                "key": "package_vulnerabilities",
+                "asset_value": str(raw),
+                "value": row,
+            })
         return CollectorItems(items, payload.get("source_errors") or [])
     except Exception as exc:
         return CollectorItems(source_errors=[_source_error("local_osv", exc)])
