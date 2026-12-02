@@ -366,6 +366,7 @@ def _run_source_checks(
                         )
                         if is_new:
                             stats["assets_new"] += 1
+                        store.edge(conn, asset_id, discovered_id, "has_subdomain")
                         if _observe(conn, discovered_id, "dns_brute", "A", result["values"]):
                             stats["obs_new"] += 1
                 except Exception:
