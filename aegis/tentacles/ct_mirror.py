@@ -68,7 +68,7 @@ def _connect(path=None):
             leaf_index INTEGER NOT NULL,
             timestamp_ms INTEGER NOT NULL,
             entry_type INTEGER NOT NULL,
-            cert_sha256 TEXT NOT NULL,
+            entry_sha256 TEXT NOT NULL,
             subject_cn TEXT NOT NULL DEFAULT '',
             PRIMARY KEY(log_id,leaf_index)
         );
@@ -78,7 +78,7 @@ def _connect(path=None):
             name TEXT NOT NULL,
             name_kind TEXT NOT NULL,
             timestamp_ms INTEGER NOT NULL,
-            cert_sha256 TEXT NOT NULL,
+            entry_sha256 TEXT NOT NULL,
             PRIMARY KEY(log_id,leaf_index,name)
         );
         CREATE INDEX IF NOT EXISTS idx_ct_name_name ON ct_name(name);
@@ -455,7 +455,7 @@ def parse_leaf_input(value: str) -> dict[str, Any] | None:
         return {
             "timestamp_ms": timestamp,
             "entry_type": entry_type,
-            "cert_sha256": hashlib.sha256(digest_input).hexdigest(),
+            "entry_sha256": hashlib.sha256(digest_input).hexdigest(),
             "subject_cn": subject_cn,
             "names": names,
         }
@@ -550,22 +550,22 @@ def sync_log(
                         continue
                     conn.execute(
                         """INSERT OR REPLACE INTO ct_certificate(
-                               log_id,leaf_index,timestamp_ms,entry_type,cert_sha256,subject_cn
+                               log_id,leaf_index,timestamp_ms,entry_type,entry_sha256,subject_cn
                            ) VALUES(?,?,?,?,?,?)""",
                         (
                             log_id, leaf_index, parsed["timestamp_ms"],
-                            parsed["entry_type"], parsed["cert_sha256"],
+                            parsed["entry_type"], parsed["entry_sha256"],
                             parsed["subject_cn"],
                         ),
                     )
                     for kind, value in parsed["names"]:
                         conn.execute(
                             """INSERT OR IGNORE INTO ct_name(
-                                   log_id,leaf_index,name,name_kind,timestamp_ms,cert_sha256
+                                   log_id,leaf_index,name,name_kind,timestamp_ms,entry_sha256
                                ) VALUES(?,?,?,?,?,?)""",
                             (
                                 log_id, leaf_index, value, kind,
-                                parsed["timestamp_ms"], parsed["cert_sha256"],
+                                parsed["timestamp_ms"], parsed["entry_sha256"],
                             ),
                         )
                         name_count += 1
@@ -650,7 +650,7 @@ def names_for_domain(domain: str, *, path=None) -> dict[str, Any]:
         selected_count = int(selected["total"] or 0)
         complete = selected_count > 0 and int(selected["caught_up"] or 0) == selected_count
         rows = conn.execute(
-            """SELECT n.name,n.name_kind,n.timestamp_ms,n.cert_sha256,
+            """SELECT n.name,n.name_kind,n.timestamp_ms,n.entry_sha256,
                       l.name log_name,l.operator
                FROM ct_name n JOIN ct_log_state l USING(log_id)
                WHERE l.selected=1 AND (n.name=? OR n.name LIKE ?)
@@ -662,7 +662,7 @@ def names_for_domain(domain: str, *, path=None) -> dict[str, Any]:
             value = str(row["name"])
             entry = names.setdefault(value, {"certs": []})
             entry["certs"].append({
-                "id": f"{row['log_name']}:{row['cert_sha256']}",
+                "id": f"{row['log_name']}:{row['entry_sha256']}",
                 "timestamp": int(row["timestamp_ms"]),
                 "log": row["log_name"],
                 "operator": row["operator"],
