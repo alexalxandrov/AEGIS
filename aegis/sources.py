@@ -103,7 +103,7 @@ REGISTRY: List[Dict[str, Any]] = [
     {
         "name": "Local OSS reconnaissance tools", "category": "local-tools",
         "mode": "local", "requires_key": 0, "url": "",
-        "license_note": "Local open-source binaries; optional provider integrations may require credentials",
+        "license_note": "Local open-source binaries only; AEGIS does not configure third-party search-provider APIs",
         "capabilities": ["port-scanning", "passive-enumeration", "web-crawling", "tls-audit", "content-discovery"],
         "meta": {"collector": "tool_catalog", "api_key_required": False},
     },
@@ -113,41 +113,6 @@ REGISTRY: List[Dict[str, Any]] = [
         "license_note": "DNS TXT/MX metadata queries; respect resolver policy",
         "capabilities": ["SPF", "DKIM", "DMARC", "MTA-STS"],
         "meta": {"fixture": "example.com", "dependency": "dnspython"},
-    },
-    {
-        "name": "subfinder", "category": "subdomain-discovery", "mode": "passive",
-        "requires_key": 0, "url": "",
-        "license_note": "Uses configured public data sources; observe their individual terms",
-        "capabilities": ["subdomain-discovery"],
-        "meta": {"dependency": "subfinder"},
-    },
-    {
-        "name": "Assetfinder", "category": "subdomain-discovery", "mode": "passive",
-        "requires_key": 0, "url": "",
-        "license_note": "Local passive subdomain enumerator; no API key/account required; public source policies still apply",
-        "capabilities": ["passive-subdomain-discovery", "subdomain-correlation"],
-        "meta": {"dependency": "assetfinder", "collector": "assetfinder", "api_key_required": False},
-    },
-    {
-        "name": "Amass", "category": "subdomain-discovery", "mode": "passive",
-        "requires_key": 0, "url": "",
-        "license_note": "Optional Amass passive enumeration; -passive mode only",
-        "capabilities": ["passive-subdomain-discovery", "source-attribution"],
-        "meta": {"dependency": "amass", "collector": "amass"},
-    },
-    {
-        "name": "gau", "category": "archive", "mode": "passive",
-        "requires_key": 0, "url": "",
-        "license_note": "Local archive URL enumerator; no API key/account; archive providers may apply limits",
-        "capabilities": ["historical-url-discovery", "subdomain-urls"],
-        "meta": {"dependency": "gau", "collector": "gau", "api_key_required": False},
-    },
-    {
-        "name": "waybackurls", "category": "archive", "mode": "passive",
-        "requires_key": 0, "url": "",
-        "license_note": "Local Internet Archive CDX URL enumerator; no API key/account; respect archive service policy",
-        "capabilities": ["historical-url-discovery", "subdomain-urls"],
-        "meta": {"dependency": "waybackurls", "collector": "waybackurls", "api_key_required": False},
     },
     {
         "name": "HTTP/TLS probes", "category": "probe", "mode": "active", "requires_key": 0,
@@ -329,16 +294,6 @@ def check_source(source: Dict[str, Any], timeout: float = 8.0) -> tuple[bool, st
         if importlib.util.find_spec("whois") is None:
             return False, "python-whois dependency is not installed"
         return True, "python-whois dependency available; no WHOIS query sent"
-    if name == "subfinder":
-        return (True, "subfinder binary available") if shutil.which("subfinder") else (False, "subfinder binary is not installed")
-    if name == "Assetfinder":
-        return (True, "Assetfinder binary available; passive enumeration only") if shutil.which("assetfinder") else (False, "Assetfinder binary is not installed")
-    if name == "gau":
-        return (True, "gau binary available; passive archive URLs only") if shutil.which("gau") else (False, "gau binary is not installed")
-    if name == "waybackurls":
-        return (True, "waybackurls binary available; passive archive URLs only") if shutil.which("waybackurls") else (False, "waybackurls binary is not installed")
-    if name == "Amass":
-        return (True, "Amass binary available") if shutil.which("amass") else (False, "Amass binary is not installed")
     if name == "Email policy":
         try:
             import dns.resolver
