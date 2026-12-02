@@ -137,6 +137,18 @@ class ScopeIndependentRiskTests(unittest.TestCase):
             "verified.example", "candidate.example", "vendor.example", "excluded.example"
         })
 
+    def test_boolean_observation_reference_is_not_evidence(self):
+        _, finding_id, _ = self._finding("boolean.example", scope.CANDIDATE)
+        self.connection.execute(
+            "UPDATE finding SET obs_ids='[true]' WHERE id=?", (finding_id,)
+        )
+        assessment = risk_engine.assess_finding(self.connection, finding_id)
+        self.assertEqual(assessment["obs_ids"], [])
+        self.assertIn(
+            "no_direct_observations",
+            {factor["name"] for factor in assessment["factors"]},
+        )
+
     def test_reassessing_a_finding_appends_a_historical_snapshot(self):
         asset_id, finding_id, _ = self._finding("reassess.example", scope.CANDIDATE)
         first = risk_engine.assess_finding(self.connection, finding_id)
