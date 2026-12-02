@@ -1,9 +1,43 @@
 # aegis/tentacles/ct.py
-"""Legacy CT cache reader. New scans should use ct_mirror.py."""Fetch bounded JSON from a public HTTPS intelligence endpoint.
+"""Bounded public JSON fetch helper and persistent legacy CT cache reader.
 
-    Retry only transient transport failures and rate-limit/server responses.
-    Each attempt has a finite connect/read timeout, Retry-After is respected
-    within a short cap, and oversized responses are rejected before JSON parse.
+New certificate discovery uses the resumable RFC6962 mirror in ct_mirror.py.
+fetch_json remains a generic bounded HTTPS JSON helper for public feeds such as
+CISA KEV; it does not implement a CT search API.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import sqlite3
+import time
+from pathlib import Path
+from typing import Any, Dict
+from urllib.parse import urlparse
+
+import requests
+
+from .. import config
+from .base import BaseTentacle
+
+log = logging.getLogger("aegis.tentacles.ct")
+
+MAX_JSON_BYTES = 128 * 1024 * 1024
+RETRYABLE_HTTP_STATUSES = {429, 500, 502, 503, 504}
+
+
+def fetch_json(
+    url: str,
+    *,
+    timeout: float = 15.0,
+    retries: int = 2,
+    max_bytes: int = 16 * 1024 * 1024,
+    headers: dict[str, str] | None = None,
+) -> Any:
+    """Fetch bounded JSON from a public HTTPS endpoint.
+
+    Retry only transient transport and server failures. Numeric Retry-After
+    values are honoured up to a bounded delay. Oversized responses fail loudly.
     """
     parsed = urlparse(str(url))
     if parsed.scheme != "https" or not parsed.hostname:
@@ -12,7 +46,7 @@
     attempts = max(1, min(int(retries) + 1, 4))
     timeout_value = max(1.0, min(float(timeout), 60.0))
     request_headers = {
-        "User-Agent": getattr(config, "USER_AGENT", "AEGIS/0.2 (local-recon)"),
+        "User-Agent": getattr(config, "USER_AGENT", "AEGIS-local-recon/1.0"),
         "Accept": "application/json",
     }
     if headers:
@@ -22,6 +56,7 @@
             if key and value is not None
         })
 
+    last_error = None
     for attempt in range(attempts):
         response = None
         try:
@@ -32,15 +67,14 @@
                 stream=True,
             )
             status = int(response.status_code)
-            if status in RETRYABLE_HTTP_STATUSES:
-                if attempt + 1 < attempts:
-                    retry_after = response.headers.get("Retry-After", "")
-                    try:
-                        delay = float(retry_after)
-                    except (TypeError, ValueError):
-                        delay = 0.5 * (2 ** attempt)
-                    time.sleep(max(0.0, min(delay, 5.0)))
-                    continue
+            if status in RETRYABLE_HTTP_STATUSES and attempt + 1 < attempts:
+                retry_after = response.headers.get("Retry-After", "")
+                try:
+                    delay = max(0.0, min(float(retry_after), 5.0))
+                except (TypeError, ValueError):
+                    delay = min(5.0, 0.5 * (2 ** attempt))
+                time.sleep(delay)
+                continue
             response.raise_for_status()
 
             content_length = response.headers.get("Content-Length")
@@ -63,23 +97,18 @@
             if not chunks:
                 raise ValueError("JSON endpoint returned an empty response")
             return json.loads(b"".join(chunks))
-        except (requests.Timeout, requests.ConnectionError):
-            if attempt + 1 >= attempts:
-                raise
-            time.sleep(min(0.5 * (2 ** attempt), 5.0))
-        except requests.HTTPError as exc:
+        except (requests.Timeout, requests.ConnectionError, requests.HTTPError) as exc:
+            last_error = exc
             status = getattr(getattr(exc, "response", None), "status_code", None)
-            if status not in RETRYABLE_HTTP_STATUSES or attempt + 1 >= attempts:
+            if isinstance(exc, requests.HTTPError) and status not in RETRYABLE_HTTP_STATUSES:
+                raise
+            if attempt + 1 >= attempts:
                 raise
             time.sleep(min(0.5 * (2 ** attempt), 5.0))
         finally:
             if response is not None:
                 response.close()
-    raise RuntimeError("public-source request exhausted retries")
-
-from .base import BaseTentacle
-
-log = logging.getLogger("aegis.tentacles.ct")
+    raise last_error or RuntimeError("public-source request exhausted retries")
 
 
 def names_from_rows(rows, domain: str):
@@ -194,3 +223,4 @@ class CTLogsTentacle(BaseTentacle):
 
 
 # End of file
+
