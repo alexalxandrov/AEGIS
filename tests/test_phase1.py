@@ -83,8 +83,10 @@ class PublicJsonFetcherTests(unittest.TestCase):
     def test_fetch_json_retries_rate_limit_and_returns_json(self):
         first = self.Response(429, headers={"Retry-After": "0"})
         second = self.Response(200, b'{"data":{"ok":true}}', {"Content-Length": "21"})
-        with patch("aegis.tentacles.ct.requests.get", side_effect=[first, second]) as get, \\
-             patch("aegis.tentacles.ct.time.sleep") as sleep:
+        with (
+            patch("aegis.tentacles.ct.requests.get", side_effect=[first, second]) as get,
+            patch("aegis.tentacles.ct.time.sleep") as sleep,
+        ):
             result = ct.fetch_json("https://rdap.org/domain/example.com")
         self.assertEqual(result, {"data": {"ok": True}})
         self.assertEqual(get.call_count, 2)
