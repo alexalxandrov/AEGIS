@@ -34,6 +34,20 @@ TOOLS = (
     {"name": "Sherlock", "binary": "sherlock", "mode": "passive", "purpose": "Public profile URL discovery", "auth": "no API key/account; platform behavior and rate limits still apply"},
     {"name": "theHarvester", "binary": "theHarvester", "mode": "passive", "purpose": "Public email/domain metadata aggregation", "auth": "no account required to install; many search engines need optional API keys"},
     {"name": "SpiderFoot", "binary": "sf", "mode": "passive", "purpose": "Modular OSINT collection", "auth": "local modules work without keys; many integrations require optional keys"},
+    {"name": "Assetfinder", "binary": "assetfinder", "mode": "passive", "purpose": "Passive subdomain discovery", "auth": "no API key/account for built-in sources; provider behavior may change"},
+    {"name": "Waymore", "binary": "waymore", "mode": "passive", "purpose": "Historical URL discovery from public archives", "auth": "no API key/account for public archive sources; respect archive limits"},
+    {"name": "DNSRecon", "binary": "dnsrecon", "mode": "active", "purpose": "DNS enumeration, records and zone-transfer checks", "auth": "no API key/account; local installation required"},
+    {"name": "DNSenum", "binary": "dnsenum", "mode": "active", "purpose": "DNS enumeration and optional wordlist discovery", "auth": "no API key/account; local installation required"},
+    {"name": "Fierce", "binary": "fierce", "mode": "active", "purpose": "DNS reconnaissance and subdomain discovery", "auth": "no API key/account; local installation required"},
+    {"name": "MassDNS", "binary": "massdns", "mode": "active", "purpose": "High-performance DNS resolution for supplied names", "auth": "no API key/account; local installation and resolver list required"},
+    {"name": "GoSpider", "binary": "gospider", "mode": "active", "purpose": "Web crawler and endpoint discovery", "auth": "no API key/account; local installation required"},
+    {"name": "Hakrawler", "binary": "hakrawler", "mode": "active", "purpose": "Fast web endpoint crawler", "auth": "no API key/account; local installation required"},
+    {"name": "ExifTool", "binary": "exiftool", "mode": "local", "purpose": "Extract metadata from downloaded documents and media", "auth": "no API key/account; requires local files and installation"},
+    {"name": "Metagoofil", "binary": "metagoofil", "mode": "passive", "purpose": "Public document discovery and metadata OSINT", "auth": "no paid API key required; search provider access/behavior may vary"},
+    {"name": "Unfurl", "binary": "unfurl", "mode": "local", "purpose": "Parse and normalize URLs into components", "auth": "no API key/account; local installation required"},
+    {"name": "ASNmap", "binary": "asnmap", "mode": "passive", "purpose": "Map IP addresses and prefixes to ASNs", "auth": "no account for local execution; provider integrations may be optional"},
+    {"name": "MapCIDR", "binary": "mapcidr", "mode": "local", "purpose": "CIDR expansion, aggregation and range calculations", "auth": "no API key/account; local installation required"},
+    {"name": "CDNCheck", "binary": "cdncheck", "mode": "passive", "purpose": "Identify CDN and cloud hosting indicators", "auth": "no API key/account for bundled datasets; updates depend on upstream data"},
 )
 
 
