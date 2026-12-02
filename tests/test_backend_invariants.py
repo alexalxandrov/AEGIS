@@ -24,17 +24,20 @@ class SourceSelectionTests(unittest.TestCase):
         self.connection.close()
 
     def test_runner_executes_only_the_explicitly_selected_source(self):
-        rdap_result = [{"key": "rdap", "value": {"status": ["active"]}}]
+        ct_result = [{
+            "key": "ct_certificates",
+            "value": [{"id": "fixture-cert", "issuer_name": "Test CA"}],
+            "asset_value": "www.example.com",
+        }]
         with ExitStack() as stack:
-            rdap = stack.enter_context(patch("aegis.collectors.domain_registration", return_value=rdap_result))
+            ct_lookup = stack.enter_context(
+                patch("aegis.collectors.certificate_names", return_value=ct_result)
+            )
             for target, message in (
-                ("aegis.collectors.certificate_names", "CT called"),
-                ("aegis.collectors.dns_records", "DNS called"),
-                ("aegis.collectors.ip_intelligence", "IP intel called"),
+                ("aegis.collectors.dns_records", "DNS records collector called"),
                 ("aegis.runner.cached_dns", "DNS A lookup called"),
-                ("aegis.runner.email_tentacle.check", "Email check called"),
-                ("aegis.runner.wayback.hosts", "Wayback called"),
-                ("aegis.runner.ti.query_domain", "TI called"),
+                ("aegis.runner.email_tentacle.check", "Email policy called"),
+                ("aegis.runner.ti.query_domain", "Threat intel called"),
                 ("aegis.runner.passive_dns.lookup", "Passive DNS called"),
             ):
                 stack.enter_context(patch(target, side_effect=AssertionError(message)))
@@ -42,25 +45,33 @@ class SourceSelectionTests(unittest.TestCase):
                 self.connection,
                 "Source selection",
                 real_sources=True,
-                wb=True,
-                enabled_sources={"rdap"},
+                enabled_sources={"crt.sh"},
             )
 
-        self.assertEqual(rdap.call_count, 1)
+        self.assertEqual(ct_lookup.call_count, 1)
         self.assertGreaterEqual(result["obs_new"], 1)
         observations = self.connection.execute(
             "SELECT source,key FROM observation ORDER BY id"
         ).fetchall()
-        self.assertEqual([(row["source"], row["key"]) for row in observations], [("rdap", "rdap")])
+        self.assertEqual(
+            [(row["source"], row["key"]) for row in observations],
+            [("ct", "ct_certificates")],
+        )
+        self.assertIsNotNone(self.connection.execute(
+            "SELECT 1 FROM asset WHERE kind='domain' AND value='www.example.com'"
+        ).fetchone())
 
     def test_runner_reports_source_specific_failures(self):
+        def fail_ct(_connection, _asset):
+            raise RuntimeError("local CT mirror unavailable")
+
         result = runner.run_org(
             self.connection,
             "Source selection",
-            dom_fn=lambda _value: (_ for _ in ()).throw(RuntimeError("RDAP unavailable")),
-            enabled_sources={"rdap"},
+            ct_fn=fail_ct,
+            enabled_sources={"crt.sh"},
         )
-        self.assertEqual(result["source_errors"][0]["source"], "rdap")
+        self.assertEqual(result["source_errors"][0]["source"], "crt.sh")
         self.assertEqual(result["source_errors"][0]["error"], "RuntimeError")
 
     def test_network_scan_only_runs_in_active_selected_mode(self):
@@ -231,7 +242,7 @@ class ScanSourceSelectionTests(unittest.TestCase):
         passive = jobs._default_sources("passive")
         self.assertNotIn("network_scan", passive)
         self.assertNotIn("amass", passive)
-        self.assertTrue({"nvd", "gov_advisories", "common_crawl", "doh", "ipinfo", "sslbl_cert", "vuln_intel", "osv_packages", "public_feeds"}.issubset(passive))
+        self.assertTrue({"nvd", "gov_advisories", "local_ip2asn", "local_rir_stats", "local_geoip", "sslbl_cert", "vuln_intel", "osv_packages", "public_feeds"}.issubset(passive))
         self.assertIn("network_scan", jobs._default_sources("active"))
         self.assertIn("network_scan", jobs._default_sources("full"))
 
@@ -252,7 +263,7 @@ class ScanSourceSelectionTests(unittest.TestCase):
             (queued_run,),
         )
         self.connection.execute(
-            "INSERT INTO scan_task(run_id,source,status) VALUES(?, 'rdap', 'running')",
+            "INSERT INTO scan_task(run_id,source,status) VALUES(?, 'crt.sh', 'running')",
             (running_run,),
         )
         self.connection.execute(
@@ -316,7 +327,7 @@ class ScanWorkerExecutionTests(unittest.TestCase):
         # An older unscoped task must not be stolen by this run's worker.
         global_task_id = db.enqueue(self.connection, "maintenance", {"keep": True})
         run_id = jobs.create_run(
-            self.connection, 1, mode="passive", source_names=["rdap"]
+            self.connection, 1, mode="passive", source_names=["crt.sh"]
         )
         self.connection.close()
 
@@ -339,7 +350,7 @@ class ScanWorkerExecutionTests(unittest.TestCase):
                 "SELECT status,attempts FROM task WHERE id=?", (global_task_id,)
             ).fetchone()
             source_task = check.execute(
-                "SELECT status,finished FROM scan_task WHERE run_id=? AND source='rdap'",
+                "SELECT status,finished FROM scan_task WHERE run_id=? AND source='crt.sh'",
                 (run_id,),
             ).fetchone()
             self.assertEqual(run["status"], "done", run["error"])
@@ -357,7 +368,7 @@ class ScanWorkerExecutionTests(unittest.TestCase):
 
     def test_cancelled_worker_finalizes_remaining_source_tasks(self):
         run_id = jobs.create_run(
-            self.connection, 1, mode="passive", source_names=["rdap", "dns"]
+            self.connection, 1, mode="passive", source_names=["crt.sh", "dns"]
         )
         self.connection.close()
         with patch("aegis.jobs._cancelled", return_value=True):
@@ -416,34 +427,29 @@ class ScanWorkerExecutionTests(unittest.TestCase):
         finally:
             check.close()
 
-    def test_amass_is_dispatched_only_for_explicit_source_selection(self):
+    def test_local_geoip_is_dispatched_only_for_explicit_source_selection(self):
         run_id = jobs.create_run(
-            self.connection, 1, mode="passive", source_names=["amass"]
+            self.connection, 1, mode="passive", source_names=["local_geoip"]
         )
         self.connection.close()
         with patch(
-            "aegis.tentacles.pd_tools.enrich_amass",
-            return_value={"assets_new": 2, "source_errors": []},
-        ) as amass, patch(
             "aegis.jobs.runner.run_org",
             return_value={"source_errors": [], "obs_new": 0, "assets_new": 0},
         ) as runner_call:
             self._execute(run_id)
 
-        amass.assert_called_once()
-        self.assertEqual(runner_call.call_args.kwargs["enabled_sources"], {"amass"})
+        self.assertEqual(runner_call.call_args.kwargs["enabled_sources"], {"local_geoip"})
         check = db.connect(self.path)
         try:
             run = check.execute(
                 "SELECT status FROM scan_run WHERE id=?", (run_id,)
             ).fetchone()
             task = check.execute(
-                "SELECT status,message FROM scan_task WHERE run_id=? AND source='amass'",
+                "SELECT status,message FROM scan_task WHERE run_id=? AND source='local_geoip'",
                 (run_id,),
             ).fetchone()
             self.assertEqual(run["status"], "done")
             self.assertEqual(task["status"], "done")
-            self.assertEqual(task["message"], "hosts+=2")
         finally:
             check.close()
 
@@ -452,7 +458,7 @@ class ScanWorkerExecutionTests(unittest.TestCase):
             self.connection,
             1,
             mode="active",
-            source_names=["rdap"],
+            source_names=["crt.sh"],
             brute=True,
         )
         self.connection.close()
