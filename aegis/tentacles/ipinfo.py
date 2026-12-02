@@ -44,7 +44,7 @@ def lookup(ip: str, *, timeout: float = 10.0) -> dict[str, Any]:
     match = ASN_RE.match(org)
     asn = "AS" + match.group(1) if match else None
     hostname = str(payload.get("hostname") or "").strip().lower().rstrip(".")
-    if len(hostname) > 253 or any(ch in hostname for ch in ("/", "\\\\", ":", "@")):
+    if len(hostname) > 253 or any(ch in hostname for ch in ("/", chr(92), ":", "@")):
         hostname = ""
     country = str(payload.get("country") or "").strip().upper()
     if not re.fullmatch(r"[A-Z]{2}", country):
