@@ -219,6 +219,7 @@ def sync(
         )
         connection.execute("DROP TABLE IF EXISTS ip_asn_range")
         connection.execute("ALTER TABLE ip_asn_range_stage RENAME TO ip_asn_range")
+        connection.execute("DROP INDEX idx_ip_asn_stage_lookup")
         connection.execute(
             "CREATE INDEX idx_ip_asn_lookup ON ip_asn_range(family,start_hex)"
         )
