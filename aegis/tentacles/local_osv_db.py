@@ -288,7 +288,8 @@ def import_zip(
                 package_key TEXT NOT NULL,
                 purl TEXT NOT NULL,
                 versions_json TEXT NOT NULL,
-                ranges_json TEXT NOT NULL
+                ranges_json TEXT NOT NULL,
+                UNIQUE(vuln_id,ecosystem,package_key,versions_json,ranges_json)
             )
         """)
         with zipfile.ZipFile(archive, "r") as zipped:
