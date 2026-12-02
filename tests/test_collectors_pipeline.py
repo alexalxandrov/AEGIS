@@ -225,6 +225,48 @@ class PassiveCollectorPipelineTests(unittest.TestCase):
         self.assertIsNotNone(observation)
         self.assertIn("443", observation["value"])
 
+    def test_whois_enrichment_persists_registration_and_nameserver_edge(self):
+        registration = {
+            "registrar": "Example Registrar",
+            "creation_date": "2020-01-01T00:00:00",
+            "name_servers": ["NS1.EXAMPLE.NET"],
+        }
+        response = collectors.CollectorItems([
+            {"key": "registration", "value": registration}
+        ])
+        with patch("aegis.collectors.domain_whois", return_value=response) as lookup, patch(
+            "aegis.runner.ti.query_domain", return_value=None
+        ), patch("aegis.runner.passive_dns.lookup", return_value=[]):
+            first = runner.run_org(
+                self.connection, "Pipeline test", real_sources=True,
+                enabled_sources={"whois"},
+            )
+            second = runner.run_org(
+                self.connection, "Pipeline test", real_sources=True,
+                enabled_sources={"whois"},
+            )
+
+        self.assertEqual(lookup.call_count, 1)
+        self.assertEqual(first["source_errors"], [])
+        self.assertEqual(second["source_errors"], [])
+        ns = self.connection.execute(
+            "SELECT id,scope FROM asset WHERE kind='domain' AND value='ns1.example.net'"
+        ).fetchone()
+        self.assertIsNotNone(ns)
+        self.assertEqual(ns["scope"], scope.THIRD_PARTY)
+        edge = self.connection.execute(
+            """SELECT obs_ids FROM edge
+               WHERE src=(SELECT id FROM asset WHERE value='example.com')
+                 AND dst=? AND rel='registered_nameserver'""",
+            (ns["id"],),
+        ).fetchone()
+        self.assertIsNotNone(edge)
+        evidence_id = json.loads(edge["obs_ids"])[0]
+        evidence = self.connection.execute(
+            "SELECT source,key FROM observation WHERE id=?", (evidence_id,)
+        ).fetchone()
+        self.assertEqual((evidence["source"], evidence["key"]), ("whois", "registration"))
+
     def test_nvd_enrichment_links_cves_to_cpe_and_observation(self):
         cpe = "cpe:2.3:a:apache:http_server:2.4.58:*:*:*:*:*:*:*"
         cpe_asset_id, _ = runner._insert_asset(
