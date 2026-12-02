@@ -178,6 +178,7 @@ def _download(url: str, timeout: float = 15.0) -> str:
 
 def _get_feed(spec: dict, cache_dir: Path, timeout: float):
     path = cache_dir / (spec["slug"] + ".json")
+    retry_path = cache_dir / (spec["slug"] + ".retry.json")
     body, age, fresh = _read_cache(path, int(spec["ttl"]))
     if fresh:
         return body, {
@@ -187,13 +188,44 @@ def _get_feed(spec: dict, cache_dir: Path, timeout: float):
         }, None
 
     stale_body = None
+    stale_fetched_at = None
     try:
-        try:
-            stored = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(stored.get("body"), str):
-                stale_body = stored["body"]
-        except Exception:
-            stale_body = None
+        stored = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(stored.get("body"), str):
+            stale_body = stored["body"]
+            stale_fetched_at = float(stored.get("fetched_at") or 0)
+    except Exception:
+        stale_body = None
+        stale_fetched_at = None
+
+    retry_after = 0.0
+    retry_error = "upstream refresh recently failed"
+    try:
+        retry_state = json.loads(retry_path.read_text(encoding="utf-8"))
+        retry_after = float(retry_state.get("retry_after") or 0)
+        retry_error = str(retry_state.get("error") or retry_error)
+    except Exception:
+        pass
+    now = time.time()
+    if retry_after > now:
+        remaining = int(retry_after - now)
+        status = {
+            "source": spec["slug"], "name": spec["name"],
+            "status": "stale-cache" if stale_body is not None else "backoff",
+            "entries": None, "cache_age_seconds": (
+                round(max(0.0, now - stale_fetched_at), 1)
+                if stale_fetched_at is not None else None
+            ),
+            "retry_after_seconds": remaining,
+            "attribution": spec["attribution"],
+        }
+        error = {
+            "source": spec["slug"], "error": "RefreshBackoff",
+            "message": f"{retry_error}; next attempt in {remaining}s",
+        }
+        return stale_body, status, error
+
+    try:
         body = _download(spec["url"], timeout=timeout)
         cache_dir.mkdir(parents=True, exist_ok=True)
         temporary = path.with_suffix(".tmp")
@@ -202,27 +234,46 @@ def _get_feed(spec: dict, cache_dir: Path, timeout: float):
             encoding="utf-8",
         )
         temporary.replace(path)
+        retry_path.unlink(missing_ok=True)
         return body, {
             "source": spec["slug"], "name": spec["name"], "status": "fresh",
             "entries": None, "cache_age_seconds": 0,
             "attribution": spec["attribution"],
         }, None
     except Exception as exc:
+        # Persist a shared retry delay so scan runs and doctor checks do not
+        # hammer an unavailable feed. The cooldown is bounded to 5m–1h.
+        retry_seconds = min(max(int(spec["ttl"]) // 4, 300), 3600)
+        retry_path.parent.mkdir(parents=True, exist_ok=True)
+        retry_temporary = retry_path.with_suffix(".tmp")
+        retry_temporary.write_text(
+            json.dumps({
+                "failed_at": now,
+                "retry_after": time.time() + retry_seconds,
+                "error": type(exc).__name__,
+            }),
+            encoding="utf-8",
+        )
+        retry_temporary.replace(retry_path)
         if stale_body is not None:
             return stale_body, {
                 "source": spec["slug"], "name": spec["name"], "status": "stale-cache",
-                "entries": None, "cache_age_seconds": None,
+                "entries": None,
+                "cache_age_seconds": round(max(0.0, now - (stale_fetched_at or now)), 1),
+                "retry_after_seconds": retry_seconds,
                 "attribution": spec["attribution"],
             }, {
                 "source": spec["slug"], "error": type(exc).__name__,
-                "message": f"refresh failed; using cached feed: {str(exc)[:180]}",
+                "message": f"refresh failed; using cached feed; retry after {retry_seconds}s: {str(exc)[:160]}",
             }
         return None, {
             "source": spec["slug"], "name": spec["name"], "status": "unavailable",
             "entries": 0, "cache_age_seconds": None,
+            "retry_after_seconds": retry_seconds,
             "attribution": spec["attribution"],
         }, {
-            "source": spec["slug"], "error": type(exc).__name__, "message": str(exc)[:240],
+            "source": spec["slug"], "error": type(exc).__name__,
+            "message": f"{str(exc)[:180]}; retry after {retry_seconds}s",
         }
 
 
