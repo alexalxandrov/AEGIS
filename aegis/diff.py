@@ -106,12 +106,17 @@ def visible(c, events):
 WEIGHT = {"critical": 40, "high": 20, "medium": 8, "low": 3, "info": 0}
 
 def risk(c, org_id):
-    """Риск по активам: сумма весов открытых findings (кроме THIRD_PARTY/OUT_OF_SCOPE), максимум 100. Итог орг. = сумма 5 худших, максимум 100."""
-    rows = c.execute("SELECT a.value,f.severity FROM finding f JOIN asset a ON a.id=f.asset_id WHERE a.org_id=? AND f.state='open' "
-                     "AND a.scope NOT IN ('THIRD_PARTY','OUT_OF_SCOPE')", (org_id,)).fetchall()
+    """Aggregate open-finding risk by asset; scope labels never affect inclusion or score."""
+    rows = c.execute(
+        "SELECT a.value,f.severity FROM finding f JOIN asset a ON a.id=f.asset_id "
+        "WHERE a.org_id=? AND f.state='open'",
+        (org_id,),
+    ).fetchall()
     per = {}
-    for r in rows: per[r["value"]] = min(100, per.get(r["value"], 0) + WEIGHT[r["severity"]])
-    top = sorted(per.items(), key=lambda x: -x[1])
-    return min(100, sum(v for _, v in top[:5])), top
+    for row in rows:
+        severity = row["severity"] if row["severity"] in WEIGHT else "info"
+        per[row["value"]] = min(100, per.get(row["value"], 0) + WEIGHT[severity])
+    top = sorted(per.items(), key=lambda item: (-item[1], item[0]))
+    return min(100, sum(score for _, score in top[:5])), top
 
 ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
