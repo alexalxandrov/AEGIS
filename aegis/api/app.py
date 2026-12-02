@@ -603,6 +603,10 @@ def create_app() -> FastAPI:
                JOIN asset a ON a.id=ra.asset_id
                LEFT JOIN finding f ON f.id=ra.finding_id
                WHERE ra.org_id=? AND (f.id IS NULL OR f.state='open')
+                 AND (ra.finding_id IS NULL OR ra.id=(
+                     SELECT MAX(latest.id) FROM risk_assessment latest
+                     WHERE latest.finding_id=ra.finding_id
+                 ))
                ORDER BY ra.score DESC,ra.id DESC LIMIT 50""",
             (org_id,),
         ).fetchall()
@@ -644,7 +648,7 @@ def create_app() -> FastAPI:
         return {
             "org_id": org_id,
             "assessed": len(assessments),
-            "assessment_ids": [item["finding_id"] for item in assessments],
+            "finding_ids": [item["finding_id"] for item in assessments],
             "assessments": assessments,
         }
 
