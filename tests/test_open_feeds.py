@@ -5,6 +5,7 @@ from aegis.tentacles import open_feeds
 
 def test_public_feeds_match_exact_ips_and_cidrs(tmp_path, monkeypatch):
     bodies = {
+        "ipsum": "# IPsum Threat Intelligence Feed\n1.1.1.1\t4\n9.9.9.9\t2\n",
         "feodo": json.dumps([{
             "ip_address": "1.2.3.4",
             "port": 443,
@@ -32,7 +33,7 @@ def test_public_feeds_match_exact_ips_and_cidrs(tmp_path, monkeypatch):
     monkeypatch.setattr(open_feeds, "_get_feed", fake_get_feed)
     result = open_feeds.collect_matches(
         [
-            "1.2.3.4", "8.8.8.7", "8.8.8.8", "9.9.9.9",
+            "1.1.1.1", "1.2.3.4", "8.8.8.7", "8.8.8.8", "9.9.9.9",
             "4.2.2.2", "4.2.2.3", "8.8.8.9", "9.9.9.2",
             "1.0.0.1", "198.235.24.9",
         ],
@@ -41,6 +42,8 @@ def test_public_feeds_match_exact_ips_and_cidrs(tmp_path, monkeypatch):
 
     pairs = {(item["ip"], item["source"]) for item in result["matches"]}
     assert pairs == {
+        ("1.1.1.1", "ipsum"),
+        ("9.9.9.9", "ipsum"),
         ("1.2.3.4", "feodo"),
         ("8.8.8.7", "spamhaus_drop"),
         ("8.8.8.8", "spamhaus_drop"),
@@ -56,7 +59,20 @@ def test_public_feeds_match_exact_ips_and_cidrs(tmp_path, monkeypatch):
         ("198.235.24.9", "dshield_topnets"),
     }
     assert result["source_errors"] == []
+    ipsum_match = next(row for row in result["matches"] if row["source"] == "ipsum" and row["ip"] == "1.1.1.1")
+    assert ipsum_match["source_count"] == 4
+    assert "not probability" in ipsum_match["detail"]
     assert all(feed["entries"] is not None for feed in result["feeds"])
+
+
+def test_ipsum_parser_validates_public_ips_and_source_overlap_count():
+    spec = next(item for item in open_feeds.FEEDS if item["slug"] == "ipsum")
+    counts = open_feeds._feed_ip_counts(
+        "# header\n1.1.1.1\t4\n9.9.9.9\t2\n10.0.0.1\t8\n203.0.113.4\t5\n8.8.8.8\t999\ninvalid\t3\n"
+    )
+    assert counts == {"1.1.1.1": 4, "9.9.9.9": 2}
+    assert spec["ttl"] >= 24 * 60 * 60
+    assert spec["attribution"].endswith("Unlicense; https://github.com/stamparm/ipsum")
 
 
 def test_dshield_tab_separated_ip_feed_uses_first_column():
@@ -108,13 +124,15 @@ def test_feed_parser_ignores_comments_and_invalid_indicators():
 def test_feed_sources_are_credential_free_and_cached_per_source():
     assert all(spec["url"].startswith("https://") for spec in open_feeds.FEEDS)
     assert {spec["slug"] for spec in open_feeds.FEEDS} == {
-        "feodo", "spamhaus_drop", "threathive", "firehol_level1",
+        "ipsum", "feodo", "spamhaus_drop", "threathive", "firehol_level1",
         "blocklist_de", "blocklist_de_ssh", "blocklist_de_apache",
         "blocklist_de_mail", "dshield_topips", "dshield_topnets",
     }
+    ipsum = next(item for item in open_feeds.FEEDS if item["slug"] == "ipsum")
     spamhaus = next(item for item in open_feeds.FEEDS if item["slug"] == "spamhaus_drop")
     blocklist = next(item for item in open_feeds.FEEDS if item["slug"] == "blocklist_de")
     dshield = next(item for item in open_feeds.FEEDS if item["slug"] == "dshield_topips")
+    assert ipsum["ttl"] >= 24 * 60 * 60
     assert spamhaus["ttl"] >= 24 * 60 * 60
     assert blocklist["ttl"] >= 30 * 60
     assert dshield["ttl"] >= 60 * 60
