@@ -34,12 +34,14 @@ SQLite integrity/schema/foreign keys и доступность публичны�
 - NVD CVE API 2.0 — CPE applicability enrichment; ключ необязателен.
 - CISA KEV + CISA alerts RSS + публичный каталог NSA — без API-ключей.
 - CIA FOIA Reading Room — только публичные declassified-документы, отдельная историческая коллекция, не live cyber threat feed.
-- CIRCL Vulnerability-Lookup — открытый CVE/advisory JSON API без регистрации и API-ключей.
+- CIRCL Vulnerability-Lookup — открытый CVE/advisory JSON API без регистрации и API-ключей; вместе с ним CVE enrichment обращается к FIRST EPSS и GitHub GHSA.
 - FIRST EPSS — ежедневная вероятность эксплуатации CVE и percentile; API без регистрации, с атрибуцией FIRST.
 - Feodo Tracker — публичный JSON-фид C2 IP; Spamhaus DROP — CIDR; ThreatHive — IP blocklist CC BY 4.0. AEGIS сопоставляет их с IP инвентаря локально и не обращается к адресам из списков.
 - FireHOL Level 1 — агрегированный публичный netset; возможны ложные срабатывания, права и условия отдельных upstream-списков различаются.
 - Common Crawl — публичный CDX-индекс архивных URL, без аккаунта/API-ключа; недельный кэш и задержка между запросами. Архивные URL сохраняются как evidence и не загружаются автоматически.
 - DNS-over-HTTPS — параллельная проверка A/AAAA через Cloudflare и Google Public DNS, фиксация расхождений и DNSSEC AD; без аккаунтов/API-ключей, кэш 12 часов.
+- GitHub Security Advisory Database — поиск публичных GHSA/CVE и затронутых версий пакетов без токена; AEGIS ограничивает до пяти CVE-запросов за скан, GitHub ограничивает анонимный REST API 60 запросами/час на IP.
+- OSV.dev — пакетная проверка зависимостей по PURL `pkg:ecosystem/name@version`; до 100 пакетов в одном querybatch, без ключей и аккаунта. Этот адаптер включится, когда в inventory появятся `package` assets; доменные/IP seed автоматически не превращаются в пакеты.
 - WHOIS — регистрационные метаданные без сохранения registrant/contact PII.
 - Amass и Subfinder — optional локальные бинарники в passive режиме; для отдельных провайдеров могут быть необязательные ключи.
 - Локальный каталог обнаруживает 39 инструментов: Nmap, Naabu, Masscan, RustScan, Nuclei, httpx, dnsx, Subfinder, Amass, Katana, gau, waybackurls, tlsx, testssl.sh, WhatWeb, Nikto, ffuf, Feroxbuster, Gobuster, Dirsearch, Gowitness, Wafw00f, Sherlock, theHarvester, SpiderFoot, Assetfinder, Waymore, DNSRecon, DNSenum, Fierce, MassDNS, GoSpider, Hakrawler, ExifTool, Metagoofil, Unfurl, ASNmap, MapCIDR и CDNCheck.
@@ -57,3 +59,5 @@ SQLite integrity/schema/foreign keys и доступность публичны�
 Стандартный passive profile дополнительно включает NVD, CISA/NSA/CIA public advisories, CIRCL/FIRST EPSS, открытые IP feeds и Common Crawl. NVD без ключа работает с более осторожным интервалом; при отсутствии CPE или CVE-индикаторов источник помечается skipped, а не выдаёт пустую находку.
 
 Для каждой seed-доменной записи профиль passive проверяет A/AAAA через DoH Cloudflare и Google, но не повторяет эту пару запросов по каждой найденной субдоменной записи. Common Crawl запускается отдельно от Wayback и обновляется не чаще раза в семь дней на домен.
+
+Для OSV package matching создавай package assets с PURL, например `pkg:pypi/requests@2.31.0`, `pkg:npm/%40scope%2Fname@1.2.3` или `pkg:golang/github.com/example/module@v1.0.0`. AEGIS не угадывает package/version из баннера порта или названия веб-сервера.
