@@ -127,7 +127,6 @@ def lookup_many(addresses, *, limit: int = MAX_ADDRESSES, timeout: float = 12.0)
                 "error": type(exc).__name__,
                 "message": f"IPv{family} bulk query: {str(exc)[:200]}",
             })
-    result["items"].sort(key=lambda row: row["ip"])
     result["unmapped"].sort()
     return result
 
