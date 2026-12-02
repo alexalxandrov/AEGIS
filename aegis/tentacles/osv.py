@@ -18,7 +18,7 @@ from .. import config
 QUERY_BATCH_URL = "https://api.osv.dev/v1/querybatch"
 VULN_URL = "https://api.osv.dev/v1/vulns/"
 MAX_PACKAGES = 100
-MAX_RESPONSE_BYTES = 8 * 1024 * 1024
+MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 
 PURL_ECOSYSTEM = {
     "pypi": "PyPI",
@@ -242,8 +242,8 @@ def query_many(packages, *, limit: int = MAX_PACKAGES, timeout: float = 20.0) ->
             try:
                 response.raise_for_status()
                 body = response.content
-                if len(body) > 2 * 1024 * 1024:
-                    raise ValueError("OSV vulnerability detail exceeds 2 MiB")
+                if len(body) > MAX_RESPONSE_BYTES:
+                    raise ValueError("OSV vulnerability detail exceeds 32 MiB")
                 detail_payload = json.loads(body)
             finally:
                 response.close()
