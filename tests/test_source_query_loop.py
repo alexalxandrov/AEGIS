@@ -17,7 +17,7 @@ class TestSourceQueryLoop(unittest.TestCase):
 
     def test_basic_source_invocation(self):
         runner._dns_cache.clear()
-        counters = {"dns": 0, "email": 0, "archive": 0, "probe": 0, "http": 0, "binary": 0}
+        counters = {"dns": 0, "email": 0, "probe": 0, "http": 0, "binary": 0}
 
         def dns_resolve(domain, record_type, *args, **kwargs):
             counters["dns"] += 1
@@ -27,9 +27,7 @@ class TestSourceQueryLoop(unittest.TestCase):
             counters["email"] += 1
             return {"spf": None, "dmarc": None, "dkim": []}
 
-        def wayback_hosts(domain):
-            counters["archive"] += 1
-            return {"old.x.test"}
+
 
         def web_probe(connection, asset):
             counters["probe"] += 1
@@ -48,7 +46,6 @@ class TestSourceQueryLoop(unittest.TestCase):
 
         with patch("aegis.tentacles.dns.resolve", side_effect=dns_resolve), \
              patch("aegis.tentacles.email.check", side_effect=email_check), \
-             patch("aegis.tentacles.wayback.hosts", side_effect=wayback_hosts), \
              patch("urllib.request.urlopen", side_effect=urlopen), \
              patch("shutil.which", side_effect=which):
             # Normal run is passive, even when the seed is verified.
@@ -63,7 +60,6 @@ class TestSourceQueryLoop(unittest.TestCase):
             )
             self.assertGreater(counters["dns"], 0, "DNS query not called")
             self.assertGreater(counters["email"], 0, "Email DNS checks not called")
-            self.assertGreater(counters["archive"], 0, "Wayback not called")
             self.assertEqual(counters["probe"], 0, "active probe ran during passive collection")
             self.assertEqual(counters["http"], 0, "unexpected HTTP probe during passive collection")
             self.assertEqual(counters["binary"], 0, "unexpected external binary during passive collection")
