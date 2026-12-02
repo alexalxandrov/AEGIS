@@ -246,7 +246,7 @@ def execute_run(run_id: int):
                 raise InterruptedError("cancelled")
 
             # Passive discovery via the exact source selection.
-            if any(s in srcs for s in ("crt.sh", "dns", "wayback", "common_crawl", "doh", "email_policy", "rdap", "ripestat", "internetdb", "subfinder", "amass", "nvd", "whois", "gov_advisories", "vuln_intel", "osv_packages", "public_feeds")):
+            if any(s in srcs for s in ("crt.sh", "dns", "wayback", "common_crawl", "doh", "email_policy", "rdap", "ripestat", "internetdb", "subfinder", "assetfinder", "amass", "nvd", "whois", "gov_advisories", "vuln_intel", "osv_packages", "public_feeds")):
                 _task_status(c, run_id, "crt.sh" if "crt.sh" in srcs else srcs[0], "running")
                 _set_stage(c, run_id, "passive_discovery", message="passive discovery")
                 try:
@@ -260,6 +260,28 @@ def execute_run(run_id: int):
                             stats["partial"] = True
                             stats["errors"].append(f"subfinder:{type(e).__name__}")
                             _task_status(c, run_id, "subfinder", "failed", type(e).__name__)
+
+                    if "assetfinder" in srcs:
+                        try:
+                            from .tentacles import pd_tools
+                            result = pd_tools.enrich_assetfinder(c, run["org_id"], limit=limit)
+                            stats["assetfinder"] = result.get("assets_new", 0)
+                            assetfinder_errors = result.get("source_errors", [])
+                            if assetfinder_errors:
+                                stats["partial"] = True
+                                stats["errors"].extend(
+                                    f"assetfinder:{item.get('error')}"
+                                    for item in assetfinder_errors
+                                )
+                                _task_status(c, run_id, "assetfinder", "partial", f"errors={len(assetfinder_errors)}")
+                            else:
+                                _task_status(c, run_id, "assetfinder", "done", f"hosts+={stats['assetfinder']}")
+                        except FileNotFoundError:
+                            _task_status(c, run_id, "assetfinder", "skipped", "assetfinder binary is not installed")
+                        except Exception as e:
+                            stats["partial"] = True
+                            stats["errors"].append(f"assetfinder:{type(e).__name__}")
+                            _task_status(c, run_id, "assetfinder", "failed", type(e).__name__)
 
                     if "amass" in srcs:
                         try:
@@ -369,7 +391,7 @@ def execute_run(run_id: int):
 
             integrated = {
                 "crt.sh", "dns", "wayback", "common_crawl", "doh", "email_policy", "rdap",
-                "ripestat", "internetdb", "subfinder", "amass", "nvd", "whois", "gov_advisories", "vuln_intel", "osv_packages", "public_feeds", "http_tls",
+                "ripestat", "internetdb", "subfinder", "assetfinder", "amass", "nvd", "whois", "gov_advisories", "vuln_intel", "osv_packages", "public_feeds", "http_tls",
                 "network_scan", "dns_brute", "crawler",
             }
             for source_name in srcs:
