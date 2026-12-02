@@ -1,5 +1,6 @@
 import ipaddress
 import sqlite3
+from unittest.mock import Mock, patch
 
 from aegis.tentacles import rir_stats
 
@@ -88,3 +89,51 @@ def test_existing_unpadded_rir_range_index_is_migrated_in_place(tmp_path):
     assert row == (str(134744064).zfill(39), str(134744319).zfill(39))
     assert marker[0] == "fixed-width-decimal-v1"
     assert rir_stats.lookup_ip("8.8.8.8", path=database)["registry"] == "arin"
+
+
+
+def _head(etag):
+    response = Mock()
+    response.status_code = 200
+    response.headers = {"ETag": etag}
+    response.close.return_value = None
+    return response
+
+
+def _download_response(body, etag):
+    response = Mock()
+    response.raise_for_status.return_value = None
+    response.headers = {"ETag": etag}
+    response.iter_content.return_value = [body]
+    response.close.return_value = None
+    return response
+
+
+def test_rir_sync_skips_unchanged_snapshot_using_publisher_etag(tmp_path):
+    source = tmp_path / "delegated.txt"
+    database = tmp_path / "rir.sqlite3"
+    _delegated_file(source)
+    payload = source.read_bytes()
+    url = "https://fixture.invalid/nro-delegated-stats"
+
+    with patch.object(
+        rir_stats.requests, "head", return_value=_head('"rir-snapshot-1"')
+    ), patch.object(
+        rir_stats.requests, "get", return_value=_download_response(payload, '"rir-snapshot-1"')
+    ) as download:
+        first = rir_stats.sync(path=database, url=url)
+        assert first["status"] == "updated"
+        download.assert_called_once()
+
+    with patch.object(
+        rir_stats.requests, "head", return_value=_head('"rir-snapshot-1"')
+    ), patch.object(
+        rir_stats.requests, "get",
+        side_effect=AssertionError("unchanged RIR ETag must skip the bulk download"),
+    ) as download:
+        unchanged = rir_stats.sync(path=database, url=url)
+        download.assert_not_called()
+
+    assert unchanged["status"] == "unchanged"
+    assert unchanged["bytes"] == 0
+    assert rir_stats.status(database)["records"] == 1002
