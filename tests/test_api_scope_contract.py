@@ -28,7 +28,7 @@ class ApiScopeContractTests(unittest.TestCase):
                     ).json()
                     asset_id = seed["asset_id"]
 
-                    connection = db.connect(config.DB_PATH)
+                    connection = db.connect()
                     try:
                         observation_id = connection.execute(
                             """INSERT INTO observation(asset_id,source,key,value,first_seen,last_confirmed)
@@ -53,7 +53,7 @@ class ApiScopeContractTests(unittest.TestCase):
 
                     second = client.post(f"/api/orgs/{org_id}/risk/reassess")
                     self.assertEqual(second.status_code, 200)
-                    connection = db.connect(config.DB_PATH)
+                    connection = db.connect()
                     try:
                         count = connection.execute(
                             "SELECT COUNT(*) FROM risk_assessment WHERE finding_id=?", (finding_id,)
