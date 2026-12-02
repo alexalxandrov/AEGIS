@@ -298,7 +298,9 @@ def import_zip(
                 if member.is_dir() or not member.filename.lower().endswith(".json"):
                     continue
                 if member.file_size > MAX_RECORD_BYTES:
-                    continue
+                    raise ValueError(
+                        f"OSV record exceeds {MAX_RECORD_BYTES} bytes: {member.filename}"
+                    )
                 with zipped.open(member, "r") as handle:
                     record = _parse_member(handle.read(MAX_RECORD_BYTES + 1))
                 if not record:
@@ -499,6 +501,58 @@ def sync(
             archive_path.unlink(missing_ok=True)
 
 
+def _lookup_conn(
+    connection: sqlite3.Connection,
+    ecosystem: str,
+    package_name: str,
+    version: str,
+) -> list[dict[str, Any]]:
+    rows = connection.execute(
+        """SELECT v.raw_json
+           FROM osv_affected_package a
+           JOIN osv_vulnerability v ON v.vuln_id=a.vuln_id
+           WHERE a.ecosystem=? AND a.package_key=?""",
+        (ecosystem, package_name.casefold()),
+    ).fetchall()
+    matches = []
+    seen = set()
+    for row in rows:
+        record = json.loads(row["raw_json"])
+        vuln_id = str(record.get("id") or "")
+        if vuln_id in seen:
+            continue
+        seen.add(vuln_id)
+        match_reason = None
+        for affected in record.get("affected") or []:
+            if not isinstance(affected, dict):
+                continue
+            package = affected.get("package") or {}
+            if (
+                str(package.get("ecosystem") or "") != ecosystem
+                or str(package.get("name") or "").casefold() != package_name.casefold()
+            ):
+                continue
+            matched, reason = _affected_matches(affected, version)
+            if matched:
+                match_reason = reason
+                break
+        if match_reason:
+            matches.append({
+                **record,
+                "_aegis_match": {
+                    "ecosystem": ecosystem,
+                    "package": package_name,
+                    "version": version,
+                    "method": match_reason,
+                },
+            })
+    matches.sort(
+        key=lambda item: (str(item.get("modified") or ""), str(item.get("id") or "")),
+        reverse=True,
+    )
+    return matches
+
+
 def lookup(
     ecosystem: str,
     package_name: str,
@@ -521,84 +575,54 @@ def lookup(
         }
         if "osv_affected_package" not in tables:
             raise RuntimeError("local OSV snapshot is missing; run --sync-local-osv")
-        rows = connection.execute(
-            """SELECT v.raw_json, a.versions_json, a.ranges_json
-               FROM osv_affected_package a
-               JOIN osv_vulnerability v ON v.vuln_id=a.vuln_id
-               WHERE a.ecosystem=? AND a.package_key=?""",
-            (ecosystem, package_name.casefold()),
-        ).fetchall()
-        matches = []
-        seen = set()
-        for row in rows:
-            record = json.loads(row["raw_json"])
-            vuln_id = str(record.get("id") or "")
-            if vuln_id in seen:
-                continue
-            seen.add(vuln_id)
-            affected_packages = record.get("affected") or []
-            match_reason = None
-            for affected in affected_packages:
-                if not isinstance(affected, dict):
-                    continue
-                package = affected.get("package") or {}
-                if (
-                    str(package.get("ecosystem") or "") != ecosystem
-                    or str(package.get("name") or "").casefold() != package_name.casefold()
-                ):
-                    continue
-                matched, reason = _affected_matches(affected, version)
-                if matched:
-                    match_reason = reason
-                    break
-            if match_reason:
-                matches.append({
-                    **record,
-                    "_aegis_match": {
-                        "ecosystem": ecosystem,
-                        "package": package_name,
-                        "version": version,
-                        "method": match_reason,
-                    },
-                })
-        matches.sort(
-            key=lambda item: (str(item.get("modified") or ""), str(item.get("id") or "")),
-            reverse=True,
-        )
-        return matches
+        return _lookup_conn(connection, ecosystem, package_name, version)
     finally:
         connection.close()
 
 
 def lookup_many(packages, *, path: str | Path | None = None) -> dict[str, Any]:
-    """Use the local OSV database for a normalized package inventory."""
+    """Use one local SQLite connection for the complete package inventory."""
     result = {
         "items": [],
         "source_errors": [],
         "sources": ["Local OSV full database snapshot"],
     }
-    for raw in packages or []:
-        try:
-            package = osv.normalize_package(raw)
-            matches = lookup(
-                package["ecosystem"], package["name"], package["version"], path=path
+    connection = _connect(path)
+    try:
+        tables = {
+            row["name"] for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
             )
-            result["items"].append({
-                "asset_value": str(raw),
-                "package": package,
-                "vulnerability_ids": [
-                    {"id": item.get("id"), "modified": item.get("modified")}
-                    for item in matches
-                ],
-                "vulnerabilities": matches,
-            })
-        except Exception as exc:
-            result["source_errors"].append({
-                "source": "local_osv",
-                "error": type(exc).__name__,
-                "message": str(exc)[:240],
-            })
-    return result
+        }
+        if "osv_affected_package" not in tables:
+            raise RuntimeError("local OSV snapshot is missing; run --sync-local-osv")
+        for raw in packages or []:
+            try:
+                package = osv.normalize_package(raw)
+                matches = _lookup_conn(
+                    connection,
+                    package["ecosystem"],
+                    package["name"],
+                    package["version"],
+                )
+                result["items"].append({
+                    "asset_value": str(raw),
+                    "package": package,
+                    "vulnerability_ids": [
+                        {"id": item.get("id"), "modified": item.get("modified")}
+                        for item in matches
+                    ],
+                    "vulnerabilities": matches,
+                })
+            except Exception as exc:
+                result["source_errors"].append({
+                    "source": "local_osv",
+                    "error": type(exc).__name__,
+                    "message": str(exc)[:240],
+                })
+        return result
+    finally:
+        connection.close()
 
 
 __all__ = [
