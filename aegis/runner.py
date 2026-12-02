@@ -706,7 +706,7 @@ def run_org(
 
         # WHOIS registration metadata is opt-in, passive, and cached for
         # seven days. Collector deliberately excludes registrant/contact PII.
-        if real_sources and asset_scope != "THIRD_PARTY" and _source_enabled(enabled_sources, "whois"):
+        if real_sources and asset_scope != "THIRD_PARTY" and enabled_sources is not None and "whois" in enabled_sources:
             cached_whois = conn.execute(
                 """SELECT id,last_confirmed FROM observation
                    WHERE asset_id=? AND source='whois' AND key='registration'
@@ -995,7 +995,22 @@ def run_org(
                     report = item.get("value")
                     if not isinstance(report, dict):
                         continue
-                    if _observe(conn, feed_id, "public_feeds", "feed_report", report, allow_empty=True):
+                    # Cache age/status changes on every poll; store only stable
+                    # feed metadata plus matches so unchanged runs are idempotent.
+                    stable_report = {
+                        "matches": report.get("matches") or [],
+                        "feeds": [
+                            {
+                                "source": feed.get("source"),
+                                "name": feed.get("name"),
+                                "entries": feed.get("entries"),
+                                "attribution": feed.get("attribution"),
+                            }
+                            for feed in (report.get("feeds") or [])
+                            if isinstance(feed, dict)
+                        ],
+                    }
+                    if _observe(conn, feed_id, "public_feeds", "feed_report", stable_report, allow_empty=True):
                         total_stats["obs_new"] += 1
                     ip_id_by_value = {str(row["value"]): int(row["id"]) for row in ip_rows}
                     for match in (report.get("matches") or [])[:5000]:
