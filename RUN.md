@@ -43,7 +43,7 @@ SQLite integrity/schema/foreign keys и доступность публичны�
 - Emerging Threats Block IPs — публичный агрегированный IP/CIDR-фид без аккаунта и API-ключа; имеет пересечения с DShield, Spamhaus и abuse.ch, поэтому не считай совпадения независимыми доказательствами.
 - Tor Exit Relays — актуальный публичный TorDNSEL список exit IP без регистрации; используется только как контекст анонимизационной сети, не как репутация/признак вредоносности.
 - Common Crawl — публичный CDX-индекс архивных URL, без аккаунта/API-ключа; недельный кэш и задержка между запросами. Архивные URL сохраняются как evidence и не загружаются автоматически.
-- DNS-over-HTTPS — параллельная проверка A/AAAA через Cloudflare и Google Public DNS, фиксация расхождений и DNSSEC AD; без аккаунтов/API-ключей, кэш 12 часов.
+- DNS-over-HTTPS — параллельная проверка A/AAAA через Cloudflare, Google Public DNS и Quad9 (RFC 8484 wire-format), фиксация расхождений по каждому резолверу и DNSSEC AD; без аккаунтов/API-ключей, кэш 12 часов.
 - GitHub Security Advisory Database — поиск публичных GHSA/CVE и затронутых версий пакетов без токена; AEGIS ограничивает до пяти CVE-запросов за скан, GitHub ограничивает анонимный REST API 60 запросами/час на IP.
 - OSV.dev — пакетная проверка зависимостей по PURL `pkg:ecosystem/name@version`; до 100 пакетов в одном querybatch, без ключей и аккаунта. Этот адаптер включится, когда в inventory появятся `package` assets; доменные/IP seed автоматически не превращаются в пакеты.
 - WHOIS — регистрационные метаданные без сохранения registrant/contact PII.
