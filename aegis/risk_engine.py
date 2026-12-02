@@ -113,26 +113,11 @@ def assess_finding(c, finding_id: int):
         "info": "Информационное событие; действий может не требоваться.",
     }[level]
 
-    assessment_values = (
-        f["org_id"], f["asset_id"], finding_id, score, level,
-        rationale, json.dumps(factors), time.time(),
+    c.execute(
+        """INSERT INTO risk_assessment(org_id,asset_id,finding_id,score,level,rationale,factors_json,created)
+           VALUES(?,?,?,?,?,?,?,?)""",
+        (f["org_id"], f["asset_id"], finding_id, score, level, rationale, json.dumps(factors), time.time()),
     )
-    existing_assessment = c.execute(
-        "SELECT id FROM risk_assessment WHERE finding_id=? ORDER BY id DESC LIMIT 1",
-        (finding_id,),
-    ).fetchone()
-    if existing_assessment:
-        c.execute(
-            """UPDATE risk_assessment SET org_id=?,asset_id=?,finding_id=?,score=?,
-               level=?,rationale=?,factors_json=?,created=? WHERE id=?""",
-            (*assessment_values, existing_assessment["id"]),
-        )
-    else:
-        c.execute(
-            """INSERT INTO risk_assessment(org_id,asset_id,finding_id,score,level,rationale,factors_json,created)
-               VALUES(?,?,?,?,?,?,?,?)""",
-            assessment_values,
-        )
     c.execute(
         "UPDATE finding SET rationale=?, recommendation=? WHERE id=?",
         (rationale, rec, finding_id),
