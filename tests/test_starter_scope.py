@@ -56,7 +56,7 @@ class StarterDoctorTests(unittest.TestCase):
 
 
 class StarterScopeTests(unittest.TestCase):
-    def test_multiple_targets_are_not_gated_by_scope(self):
+    def test_multiple_targets_require_verified_scope_for_active_probes(self):
         old_data_dir, old_db_path = starter.config.DATA_DIR, starter.config.DB_PATH
         FakeActive.called_targets.clear()
         try:
@@ -85,26 +85,53 @@ class StarterScopeTests(unittest.TestCase):
                     self.assertEqual(passive["active_succeeded"], 0)
 
                     with contextlib.redirect_stdout(io.StringIO()):
-                        active = starter.main(targets, active=True, no_llm=True)
-                    self.assertEqual(
-                        FakeActive.called_targets,
-                        ["127.0.0.1", "1.1.1.1", "8.8.8.8"],
-                    )
-                    self.assertEqual(active["active_succeeded"], 3)
-                    self.assertEqual(active["active_denied_or_failed"], 0)
+                        candidate_run = starter.main(targets, active=True, no_llm=True)
+                    self.assertEqual(FakeActive.called_targets, [])
+                    self.assertEqual(candidate_run["active_succeeded"], 0)
+                    self.assertEqual(candidate_run["active_denied_or_failed"], 3)
 
                     connection = db.connect(os.path.join(tmp, "aegis.db"))
                     try:
-                        rows = {
+                        candidate_rows = {
                             row["value"]: row["scope"]
                             for row in connection.execute("SELECT value,scope FROM asset")
                         }
-                        self.assertEqual(rows["127.0.0.1"], scope.CANDIDATE)
-                        self.assertEqual(rows["1.1.1.1"], scope.CANDIDATE)
-                        self.assertEqual(rows["8.8.8.8"], scope.CANDIDATE)
+                        self.assertEqual(candidate_rows["127.0.0.1"], scope.CANDIDATE)
+                        self.assertEqual(candidate_rows["1.1.1.1"], scope.CANDIDATE)
+                        self.assertEqual(candidate_rows["8.8.8.8"], scope.CANDIDATE)
                         self.assertEqual(
                             connection.execute("SELECT COUNT(*) FROM action_log WHERE allowed=0").fetchone()[0],
-                            0,
+                            3,
+                        )
+                        for target in targets:
+                            asset = connection.execute(
+                                "SELECT id FROM asset WHERE value=?", (target,)
+                            ).fetchone()
+                            scope.set_scope(connection, asset["id"], scope.VERIFIED)
+                        connection.commit()
+                    finally:
+                        connection.close()
+
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        verified_run = starter.main(targets, active=True, no_llm=True)
+                    self.assertEqual(FakeActive.called_targets, targets)
+                    self.assertEqual(verified_run["active_succeeded"], 3)
+                    self.assertEqual(verified_run["active_denied_or_failed"], 0)
+
+                    connection = db.connect(os.path.join(tmp, "aegis.db"))
+                    try:
+                        verified_rows = {
+                            row["value"]: row["scope"]
+                            for row in connection.execute("SELECT value,scope FROM asset")
+                        }
+                        self.assertTrue(all(verified_rows[target] == scope.VERIFIED for target in targets))
+                        self.assertEqual(
+                            connection.execute("SELECT COUNT(*) FROM action_log WHERE allowed=0").fetchone()[0],
+                            3,
+                        )
+                        self.assertEqual(
+                            connection.execute("SELECT COUNT(*) FROM action_log WHERE allowed=1").fetchone()[0],
+                            3,
                         )
                     finally:
                         connection.close()
