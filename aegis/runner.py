@@ -413,13 +413,21 @@ def _run_source_checks(
         source_failed("passive_dns", RuntimeError("passive DNS lookup failed"), f"Passive DNS lookup failed for {value}")
 
     if allow_active and _source_enabled(enabled_sources, "http_tls") and web_fn is None:
+        # Use the project's evidence-oriented HTTP/TLS probes. They record only
+        # response metadata and certificate facts; response bodies are not stored.
         try:
-            tech = webscan.scan(value)
-            if tech:
-                _observe(conn, asset_id, "web_tech", "data", tech)
+            https = web_tentacle.probe_https(value)
+            http = https.get("http")
+            tls = https.get("tls")
+            if http is not None and _observe(conn, asset_id, "web", "http_443", http):
                 stats["obs_new"] += 1
-        except Exception:
-            source_failed("http_tls", RuntimeError("HTTP/TLS scan failed"), f"Web scan failed for {value}")
+            if tls is not None and _observe(conn, asset_id, "web", "tls", tls):
+                stats["obs_new"] += 1
+            http80 = web_tentacle.probe_http(value)
+            if http80 is not None and _observe(conn, asset_id, "web", "http_80", http80):
+                stats["obs_new"] += 1
+        except Exception as e:
+            source_failed("http_tls", e, f"HTTP/TLS probe failed for {value}")
 
     return stats
 
