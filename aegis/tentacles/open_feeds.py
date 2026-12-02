@@ -20,6 +20,15 @@ USER_AGENT = getattr(config, "USER_AGENT", "AEGIS-local-recon/1.0")
 MAX_FEED_BYTES = 12 * 1024 * 1024
 FEEDS = (
     {
+        "name": "IPsum (30+ upstream lists)",
+        "slug": "ipsum",
+        "url": "https://raw.githubusercontent.com/stamparm/ipsum/master/ipsum.txt",
+        "format": "ip_count",
+        "ttl": 24 * 60 * 60,
+        "description": "Daily public-domain IP feed aggregated from 30+ public lists; occurrence count is list overlap, not probability or event severity",
+        "attribution": "stamparm/IPsum, Unlicense; https://github.com/stamparm/ipsum",
+    },
+    {
         "name": "Feodo Tracker",
         "slug": "feodo",
         "url": "https://feodotracker.abuse.ch/downloads/ipblocklist_recommended.json",
@@ -254,6 +263,28 @@ def _feed_indicators(spec: dict, body: str) -> tuple[set[str], list[tuple[Any, s
     return exact, networks
 
 
+
+def _feed_ip_counts(body: str) -> dict[str, int]:
+    """Parse IPsum IP/count rows; counts are source-list overlap, not scores."""
+    counts = {}
+    for line in (body or '').splitlines():
+        raw = line.strip()
+        if not raw or raw.startswith("#"):
+            continue
+        columns = raw.split()
+        if len(columns) < 2:
+            continue
+        try:
+            address = ipaddress.ip_address(columns[0])
+            count = int(columns[1])
+        except (ValueError, TypeError):
+            continue
+        if not address.is_global or count < 1 or count > 100:
+            continue
+        counts[str(address)] = count
+        if len(counts) >= 250000:
+            break
+    return counts
 def collect_matches(
     ip_values,
     *,
@@ -283,9 +314,13 @@ def collect_matches(
             result["feeds"].append(status)
             continue
         try:
-            exact, networks = _feed_indicators(spec, body)
+            source_counts = _feed_ip_counts(body) if spec["format"] == "ip_count" else {}
+            if spec["format"] == "ip_count":
+                exact, networks = set(source_counts), []
+            else:
+                exact, networks = _feed_indicators(spec, body)
             status["entries"] = len(exact) + len(networks)
-            parsed_feeds.append((spec, exact, networks))
+            parsed_feeds.append((spec, exact, networks, source_counts))
         except Exception as exc:
             status["status"] = "invalid-feed"
             result["source_errors"].append({
@@ -296,14 +331,18 @@ def collect_matches(
 
     for ip_value in sorted(targets):
         address = ipaddress.ip_address(ip_value)
-        for spec, exact, networks in parsed_feeds:
+        for spec, exact, networks, source_counts in parsed_feeds:
             if ip_value in exact:
-                result["matches"].append({
+                match = {
                     "ip": ip_value, "source": spec["slug"],
                     "feed": spec["name"], "indicator": ip_value,
                     "detail": spec["description"],
                     "attribution": spec["attribution"],
-                })
+                }
+                if ip_value in source_counts:
+                    # Occurrence count means number of upstream lists, not probability.
+                    match["source_count"] = source_counts[ip_value]
+                result["matches"].append(match)
             for network, original in networks:
                 if address.version == network.version and address in network:
                     result["matches"].append({
