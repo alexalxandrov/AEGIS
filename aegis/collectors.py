@@ -47,10 +47,8 @@ def _source_error(source: str, exc: Exception | str) -> dict[str, str]:
 
 def certificate_names(domain: str) -> CollectorItems:
     """Fetch CT entries for a domain, normalizing and bounding returned names."""
-    query = urlencode({"q": "%." + domain, "output": "json"})
-    url = "https://crt.sh/?" + query
     try:
-        rows = ct.fetch_json(url)
+        rows = ct.cached_rows(domain)
         if not isinstance(rows, list):
             raise ValueError("crt.sh response must be a JSON array")
         names = ct.names_from_rows(rows, domain)
