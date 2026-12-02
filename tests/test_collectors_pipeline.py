@@ -161,9 +161,7 @@ class PassiveCollectorPipelineTests(unittest.TestCase):
             [{"key": "ct_certificates", "value": [{"id": 1}], "asset_value": "www.example.com"}],
             [{"source": "crt.sh", "error": "TimeoutError", "message": "another CT page timed out"}],
         )
-        with patch("aegis.collectors.certificate_names", return_value=partial_ct), \\
-             patch("aegis.runner.ti.query_domain", return_value=None), \\
-             patch("aegis.runner.passive_dns.lookup", return_value=[]):
+        with patch("aegis.collectors.certificate_names", return_value=partial_ct) as ct_mock, patch("aegis.runner.ti.query_domain", return_value=None), patch("aegis.runner.passive_dns.lookup", return_value=[]):
             result = runner.run_org(
                 self.connection,
                 "Pipeline test",
