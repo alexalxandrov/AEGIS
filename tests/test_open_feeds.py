@@ -14,7 +14,11 @@ def test_public_feeds_match_exact_ips_and_cidrs(tmp_path, monkeypatch):
         "threathive": "# generated feed\n8.8.8.8\nnot-an-ip\n",
         "firehol_level1": "# generated feed\n9.9.9.0/24\n",
         "blocklist_de": "4.2.2.2\n",
+        "blocklist_de_ssh": "4.2.2.3\n",
+        "blocklist_de_apache": "8.8.8.9\n",
+        "blocklist_de_mail": "9.9.9.2\n",
         "dshield_topips": "1.0.0.1\thost.example.net.\n",
+        "dshield_topnets": "198.235.24.0\t198.235.24.255\t24\t350\tEXAMPLE-AS\tUS\tnoc@example.net\n",
     }
 
     def fake_get_feed(spec, cache_dir, timeout):
@@ -27,7 +31,11 @@ def test_public_feeds_match_exact_ips_and_cidrs(tmp_path, monkeypatch):
 
     monkeypatch.setattr(open_feeds, "_get_feed", fake_get_feed)
     result = open_feeds.collect_matches(
-        ["1.2.3.4", "8.8.8.7", "8.8.8.8", "9.9.9.9", "4.2.2.2", "1.0.0.1"],
+        [
+            "1.2.3.4", "8.8.8.7", "8.8.8.8", "9.9.9.9",
+            "4.2.2.2", "4.2.2.3", "8.8.8.9", "9.9.9.2",
+            "1.0.0.1", "198.235.24.9",
+        ],
         cache_dir=tmp_path,
     )
 
@@ -39,7 +47,11 @@ def test_public_feeds_match_exact_ips_and_cidrs(tmp_path, monkeypatch):
         ("8.8.8.8", "threathive"),
         ("9.9.9.9", "firehol_level1"),
         ("4.2.2.2", "blocklist_de"),
+        ("4.2.2.3", "blocklist_de_ssh"),
+        ("8.8.8.9", "blocklist_de_apache"),
+        ("9.9.9.2", "blocklist_de_mail"),
         ("1.0.0.1", "dshield_topips"),
+        ("198.235.24.9", "dshield_topnets"),
     }
     assert result["source_errors"] == []
     assert all(feed["entries"] is not None for feed in result["feeds"])
@@ -52,6 +64,19 @@ def test_dshield_tab_separated_ip_feed_uses_first_column():
     )
     assert exact == {"1.0.0.1", "8.8.8.8"}
     assert networks == []
+
+
+def test_dshield_block_feed_validates_start_end_and_prefix():
+    spec = next(item for item in open_feeds.FEEDS if item["slug"] == "dshield_topnets")
+    exact, networks = open_feeds._feed_indicators(
+        spec,
+        "# header\n"
+        "198.235.24.0\t198.235.24.255\t24\t350\tEXAMPLE\tUS\tNone\n"
+        "198.235.25.1\t198.235.25.255\t24\t100\tBAD\tUS\tNone\n",
+    )
+    assert exact == set()
+    assert len(networks) == 1
+    assert str(networks[0][0]) == "198.235.24.0/24"
 
 
 def test_private_and_documentation_targets_are_not_matched(monkeypatch, tmp_path):
@@ -82,11 +107,12 @@ def test_feed_sources_are_credential_free_and_cached_per_source():
     assert all(spec["url"].startswith("https://") for spec in open_feeds.FEEDS)
     assert {spec["slug"] for spec in open_feeds.FEEDS} == {
         "feodo", "spamhaus_drop", "threathive", "firehol_level1",
-        "blocklist_de", "dshield_topips",
+        "blocklist_de", "blocklist_de_ssh", "blocklist_de_apache",
+        "blocklist_de_mail", "dshield_topips", "dshield_topnets",
     }
     spamhaus = next(item for item in open_feeds.FEEDS if item["slug"] == "spamhaus_drop")
-    assert spamhaus["ttl"] >= 24 * 60 * 60
     blocklist = next(item for item in open_feeds.FEEDS if item["slug"] == "blocklist_de")
     dshield = next(item for item in open_feeds.FEEDS if item["slug"] == "dshield_topips")
+    assert spamhaus["ttl"] >= 24 * 60 * 60
     assert blocklist["ttl"] >= 30 * 60
     assert dshield["ttl"] >= 60 * 60
