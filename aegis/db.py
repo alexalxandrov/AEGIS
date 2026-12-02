@@ -11,6 +11,8 @@ from typing import Any
 
 from . import config
 
+SCHEMA_VERSION = 1
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS organization (
     id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE,
@@ -312,12 +314,38 @@ def migrate(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS ix_change_org_created ON change_event(org_id,created)")
     conn.execute("CREATE INDEX IF NOT EXISTS ix_task_claim ON task(status,run_after,id)")
     conn.execute("CREATE INDEX IF NOT EXISTS ix_scan_task_run ON scan_task(run_id,id)")
+    conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
     conn.commit()
     conn.execute("PRAGMA foreign_keys=ON")
 
 
 def init_schema(conn: sqlite3.Connection) -> None:
     migrate(conn)
+
+
+def _backup_before_migration(
+    conn: sqlite3.Connection, path_text: str
+) -> Path | None:
+    """Create a versioned SQLite backup before changing an existing database."""
+    if path_text == ":memory:":
+        return None
+    path = Path(path_text).expanduser()
+    if not path.is_file() or path.stat().st_size == 0:
+        return None
+    current_version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+    if current_version >= SCHEMA_VERSION:
+        return None
+    backup_path = path.with_name(path.name + f".pre-v{SCHEMA_VERSION}.bak")
+    if backup_path.exists():
+        return backup_path
+    backup_path.parent.mkdir(parents=True, exist_ok=True)
+    backup_conn = sqlite3.connect(str(backup_path))
+    try:
+        conn.backup(backup_conn)
+        backup_conn.commit()
+    finally:
+        backup_conn.close()
+    return backup_path
 
 
 def connect(db_path: Path | str | None = None) -> sqlite3.Connection:
@@ -341,6 +369,7 @@ def connect(db_path: Path | str | None = None) -> sqlite3.Connection:
     if path_text != ":memory:":
         conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA foreign_keys=ON")
+    _backup_before_migration(conn, path_text)
     init_schema(conn)
     return conn
 
@@ -504,7 +533,7 @@ def get_evidence(conn: sqlite3.Connection, finding_id: int) -> list[str]:
 
 
 __all__ = [
-    "SCHEMA", "connect", "init_schema", "migrate", "row_to_dict",
+    "SCHEMA", "SCHEMA_VERSION", "connect", "init_schema", "migrate", "row_to_dict",
     "insert_asset", "insert_observation", "enqueue", "claim", "finish",
     "setting_set", "setting_get", "store_evidence", "get_evidence",
 ]
