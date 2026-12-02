@@ -28,7 +28,8 @@ class RDAPTentacle(BaseTentacle):
                 return False
             return all(part.isdigit() and 0 <= int(part) <= 255 for part in parts)
 
-        url = f"https://rdap.org/{"ip" if is_ip(target) else "domain"}/{target}"
+        resource_type = "ip" if is_ip(target) else "domain"
+        url = f"https://rdap.org/{resource_type}/{target}"
         try:
             resp = requests.get(url, timeout=10)
             resp.raise_for_status()
