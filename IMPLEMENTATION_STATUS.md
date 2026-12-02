@@ -179,8 +179,10 @@ per-IP or domain-registration branches.
 - Government advisories: CISA KEV and RSS, NSA catalogue and CIA public
   reading-room collection no longer discard records after the first 500/1000.
   HTTP payload safety limits remain.
-- Background jobs now include local RIR data in their default local-first
-  profile. The standalone local-RIR source also triggers a runner pass.
+- Background jobs now include local RIR and DB-IP GeoIP data in their default
+  local-first profile. Standalone local-RIR/GeoIP sources trigger a runner pass.
+- Passive inventory iteration no longer truncates the first 300 assets/IPs.
+  The legacy run limit is now reserved for per-invocation active network probes.
 
 ### Remaining external data access
 
@@ -219,6 +221,7 @@ Incremental refresh:
 
 - `python starter.py --sync-local-asn`
 - `python starter.py --sync-local-rir`
+- `python starter.py --sync-local-geoip`
 - `python starter.py --sync-local-osv`
 - `python starter.py --sync-local-intel`
 
