@@ -106,7 +106,7 @@ def create_run(c, org_id, mode="passive", source_names=None, limit=300, brute=Fa
 
 
 def _default_sources(mode):
-    base = ["crt.sh", "dns", "wayback", "common_crawl", "doh", "email_policy", "rdap", "ripestat", "internetdb", "nvd", "gov_advisories", "vuln_intel", "public_feeds"]
+    base = ["crt.sh", "dns", "wayback", "common_crawl", "doh", "email_policy", "rdap", "ripestat", "internetdb", "nvd", "gov_advisories", "vuln_intel", "osv_packages", "public_feeds"]
     if mode in ("active", "full"):
         base += ["http_tls", "network_scan"]
     return base
@@ -246,7 +246,7 @@ def execute_run(run_id: int):
                 raise InterruptedError("cancelled")
 
             # Passive discovery via the exact source selection.
-            if any(s in srcs for s in ("crt.sh", "dns", "wayback", "common_crawl", "doh", "email_policy", "rdap", "ripestat", "internetdb", "subfinder", "amass", "nvd", "whois", "gov_advisories", "vuln_intel", "public_feeds")):
+            if any(s in srcs for s in ("crt.sh", "dns", "wayback", "common_crawl", "doh", "email_policy", "rdap", "ripestat", "internetdb", "subfinder", "amass", "nvd", "whois", "gov_advisories", "vuln_intel", "osv_packages", "public_feeds")):
                 _task_status(c, run_id, "crt.sh" if "crt.sh" in srcs else srcs[0], "running")
                 _set_stage(c, run_id, "passive_discovery", message="passive discovery")
                 try:
@@ -369,7 +369,7 @@ def execute_run(run_id: int):
 
             integrated = {
                 "crt.sh", "dns", "wayback", "common_crawl", "doh", "email_policy", "rdap",
-                "ripestat", "internetdb", "subfinder", "amass", "nvd", "whois", "gov_advisories", "vuln_intel", "public_feeds", "http_tls",
+                "ripestat", "internetdb", "subfinder", "amass", "nvd", "whois", "gov_advisories", "vuln_intel", "osv_packages", "public_feeds", "http_tls",
                 "network_scan", "dns_brute", "crawler",
             }
             for source_name in srcs:
