@@ -40,6 +40,8 @@ SQLite integrity/schema/foreign keys и доступность публичны�
 - IPsum — открытый IP-список, ежедневно агрегирующий 30+ публичных источников; поле `source_count` показывает, в скольких списках совпал адрес. Это счётчик пересечений, а не вероятность, severity или подтверждённый инцидент. Лицензия Unlicense, кэш 24 часа.
 - CINS Army — отдельный открытый текстовый список до 15 000 IP-адресов, который издатель разрешает скачивать и обрабатывать. Это не полный сервис CINS Active Threat Intelligence/Sentinel, который доступен клиентам Sentinel. Кэш AEGIS — 24 часа; у публичного списка нет поля времени/причины включения IP.\n- Blocklist.de — открытый экспорт общего списка и отдельных SSH/Apache/Mail IP-списков за последние 48 часов; списки генерируются каждые 30 минут. SANS DShield — Top IP feed и Top 20 атакующих /24 подсетей за три дня; обновлять не чаще раза в час. Оба источника не требуют ключа/аккаунта, но требуют атрибуции/соблюдения условий (DShield запрещает перепродажу данных). DShield /24 — контекст сетевого диапазона, не доказательство злонамеренности каждого адреса внутри него.
 - FireHOL Level 1 — агрегированный публичный netset; возможны ложные срабатывания, права и условия отдельных upstream-списков различаются.
+- Emerging Threats Block IPs — публичный агрегированный IP/CIDR-фид без аккаунта и API-ключа; имеет пересечения с DShield, Spamhaus и abuse.ch, поэтому не считай совпадения независимыми доказательствами.
+- Tor Exit Relays — актуальный публичный TorDNSEL список exit IP без регистрации; используется только как контекст анонимизационной сети, не как репутация/признак вредоносности.
 - Common Crawl — публичный CDX-индекс архивных URL, без аккаунта/API-ключа; недельный кэш и задержка между запросами. Архивные URL сохраняются как evidence и не загружаются автоматически.
 - DNS-over-HTTPS — параллельная проверка A/AAAA через Cloudflare и Google Public DNS, фиксация расхождений и DNSSEC AD; без аккаунтов/API-ключей, кэш 12 часов.
 - GitHub Security Advisory Database — поиск публичных GHSA/CVE и затронутых версий пакетов без токена; AEGIS ограничивает до пяти CVE-запросов за скан, GitHub ограничивает анонимный REST API 60 запросами/час на IP.
@@ -78,3 +80,13 @@ python -m aegis seed "My Organization" package 'pkg:pypi/requests@2.31.0'
 
 То же доступно через `POST /api/orgs/{org_id}/seeds` с `{"kind":"package","value":"pkg:pypi/requests@2.31.0"}`. Для SBOM импортёр использует только явные PURL; версии не выводятся из названий/баннеров. Размер входного SBOM ограничен 50 MiB, количество компонентов — 50 000.
 
+
+
+Локальная инвентаризация пакетов:
+```bash
+python -m aegis tools
+python -m aegis tools --json
+python -m aegis sbom scan "My Organization" ./project-directory
+python -m aegis scan "My Organization" --no-llm
+```
+`sbom scan` вызывает только локальный `syft dir:<path> -o cyclonedx-json`; Docker socket, контейнеры, registry images и remote image references не используются. Для ручного SBOM доступны CycloneDX JSON, SPDX JSON и Syft JSON через `python -m aegis sbom import ...` либо `POST /api/orgs/{org_id}/sbom` с JSON-документом в теле запроса. После импорта package PURL попадают в OSV.dev.
