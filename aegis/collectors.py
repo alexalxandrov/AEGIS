@@ -13,6 +13,7 @@ from urllib.parse import quote, urlencode
 
 from .tentacles import ct, dns as dns_tentacle
 from .tentacles.intel import registrable
+from .tentacles import cve as cve_tentacle
 
 log = logging.getLogger("aegis.collectors")
 
@@ -190,7 +191,23 @@ def ip_intelligence(
     return CollectorItems(out, errors)
 
 
+def cpe_vulnerabilities(cpe: str) -> CollectorItems:
+    """Enrich one observed CPE using NVD CVE API 2.0.
+
+    Returned CVEs are NVD applicability matches, not proof that the
+    corresponding host is exploitable; callers persist them as hints.
+    """
+    try:
+        result = cve_tentacle.lookup_cpe(cpe, results_per_page=200)
+        if not isinstance(result, dict):
+            raise ValueError("NVD lookup returned a non-object result")
+        return CollectorItems([{"key": "cves", "value": result}])
+    except Exception as exc:
+        log.warning("NVD CPE lookup failed for %s: %s", cpe[:100], type(exc).__name__)
+        return CollectorItems(source_errors=[_source_error("nvd", exc)])
+
+
 __all__ = [
     "CollectorItems", "certificate_names", "dns_records",
-    "domain_registration", "ip_intelligence",
+    "domain_registration", "ip_intelligence", "cpe_vulnerabilities",
 ]
