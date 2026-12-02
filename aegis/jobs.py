@@ -271,7 +271,7 @@ def execute_run(run_id: int):
             raise InterruptedError("cancelled")
 
         # Active probes — explicitly selected; scope labels do not gate execution.
-        active_sources = [name for name in ("http_tls", "network_scan", "dns_brute") if name in srcs]
+        active_sources = [name for name in ("http_tls", "network_scan", "dns_brute", "crawler") if name in srcs]
         if mode in ("active", "full") and active_sources:
             for source_name in active_sources:
                 _task_status(c, run_id, source_name, "running")
@@ -316,7 +316,7 @@ def execute_run(run_id: int):
 
         integrated = {
             "crt.sh", "dns", "wayback", "email_policy", "rdap",
-            "ripestat", "internetdb", "subfinder", "http_tls", "network_scan", "dns_brute",
+            "ripestat", "internetdb", "subfinder", "http_tls", "network_scan", "dns_brute", "crawler",
         }
         for source_name in srcs:
             if source_name not in integrated:
