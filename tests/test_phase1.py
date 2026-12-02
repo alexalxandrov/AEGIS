@@ -58,6 +58,58 @@ class EmailPolicyEvidenceTests(unittest.TestCase):
 
 
 
+class PublicJsonFetcherTests(unittest.TestCase):
+    class Response:
+        def __init__(self, status, payload=b'{"ok":true}', headers=None):
+            self.status_code = status
+            self.payload = payload
+            self.headers = headers or {}
+            self.closed = False
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                import requests
+                raise requests.HTTPError(
+                    f"HTTP {self.status_code}",
+                    response=type("ErrorResponse", (), {"status_code": self.status_code})(),
+                )
+
+        def iter_content(self, chunk_size=65536):
+            yield self.payload
+
+        def close(self):
+            self.closed = True
+
+    def test_fetch_json_retries_rate_limit_and_returns_json(self):
+        first = self.Response(429, headers={"Retry-After": "0"})
+        second = self.Response(200, b'{"data":{"ok":true}}', {"Content-Length": "21"})
+        with patch("aegis.tentacles.ct.requests.get", side_effect=[first, second]) as get, \\
+             patch("aegis.tentacles.ct.time.sleep") as sleep:
+            result = ct.fetch_json("https://rdap.org/domain/example.com")
+        self.assertEqual(result, {"data": {"ok": True}})
+        self.assertEqual(get.call_count, 2)
+        self.assertTrue(first.closed)
+        self.assertTrue(second.closed)
+        self.assertEqual(sleep.call_count, 1)
+        self.assertTrue(get.call_args.kwargs["stream"])
+
+    def test_fetch_json_rejects_oversized_responses(self):
+        response = self.Response(
+            200, b'{"ok":true}', {"Content-Length": str(2048)}
+        )
+        with patch("aegis.tentacles.ct.requests.get", return_value=response):
+            with self.assertRaisesRegex(ValueError, "exceeds"):
+                ct.fetch_json("https://crt.sh/?q=example.com", max_bytes=1024)
+        self.assertTrue(response.closed)
+
+    def test_fetch_json_rejects_plain_http(self):
+        with patch("aegis.tentacles.ct.requests.get") as get:
+            with self.assertRaisesRegex(ValueError, "HTTPS"):
+                ct.fetch_json("http://example.com/data.json")
+        get.assert_not_called()
+
+
+
 class T2(unittest.TestCase):
     def test_fallback_system(self):
         f=lambda n,t,r: None if r!="system" else ["5.5.5.5"]
