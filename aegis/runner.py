@@ -984,6 +984,22 @@ def run_org(
                             conn, feed_id, advisory_id, "publishes_advisory",
                             confidence=0.9, obs_ids=evidence_ids,
                         )
+                    for record in (payload.get("cia_documents") or [])[:500]:
+                        if not isinstance(record, dict):
+                            continue
+                        document_url = str(record.get("url") or "").strip()
+                        parsed_url = urllib.parse.urlparse(document_url)
+                        if parsed_url.scheme != "https" or parsed_url.hostname != "www.cia.gov":
+                            continue
+                        document_id, created = _insert_asset(
+                            conn, org_id, "public_document", document_url, scope="THIRD_PARTY"
+                        )
+                        if created:
+                            total_stats["assets_new"] += 1
+                        store.edge(
+                            conn, feed_id, document_id, "cia_foia_document",
+                            confidence=0.9, obs_ids=evidence_ids,
+                        )
             except Exception as exc:
                 total_stats["source_errors"].append({
                     "source": "gov_advisories",
