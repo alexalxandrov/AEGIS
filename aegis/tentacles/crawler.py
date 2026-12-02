@@ -20,6 +20,8 @@ class CrawlerTentacle(BaseTentacle):
 
     def run(self, target: str) -> dict[str, Any]:
         base_url = target.strip()
+        if "://" in base_url and not base_url.startswith(("http://", "https://")):
+            return {"crawler_error": "unsupported_url_scheme"}
         if not base_url.startswith(("http://", "https://")):
             base_url = "https://" + base_url
         parsed_base = urlparse(base_url)
