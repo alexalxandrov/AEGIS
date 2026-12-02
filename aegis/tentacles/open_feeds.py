@@ -1,0 +1,232 @@
+"""Public IP reputation feeds that do not require API keys or accounts.
+
+Feeds are used only for exact-IP/CIDR correlation with inventory already in
+AEGIS. No listed address is contacted. Downloaded data is cached on disk so
+feed operators are not queried on every scan.
+"""
+from __future__ import annotations
+
+import ipaddress
+import json
+import time
+from pathlib import Path
+from typing import Any
+
+import requests
+
+from .. import config
+
+USER_AGENT = getattr(config, "USER_AGENT", "AEGIS-local-recon/1.0")
+MAX_FEED_BYTES = 12 * 1024 * 1024
+FEEDS = (
+    {
+        "name": "Feodo Tracker",
+        "slug": "feodo",
+        "url": "https://feodotracker.abuse.ch/downloads/ipblocklist_recommended.json",
+        "format": "json",
+        "ttl": 15 * 60,
+        "description": "Recent botnet C2 IP indicators; feed can legitimately be empty",
+        "attribution": "abuse.ch Feodo Tracker",
+    },
+    {
+        "name": "Spamhaus DROP",
+        "slug": "spamhaus_drop",
+        "url": "https://www.spamhaus.org/drop/drop.txt",
+        "format": "cidr",
+        "ttl": 24 * 60 * 60,
+        "description": "DROP network ranges; download cache is at least 24 hours",
+        "attribution": "The Spamhaus Project",
+    },
+    {
+        "name": "ThreatHive",
+        "slug": "threathive",
+        "url": "https://threathive.net/hiveblocklist.txt",
+        "format": "ip",
+        "ttl": 60 * 60,
+        "description": "Community IP blocklist (CC BY 4.0)",
+        "attribution": "ThreatHive, CC BY 4.0",
+    },
+)
+
+
+def _read_cache(path: Path, ttl: int):
+    try:
+        stored = json.loads(path.read_text(encoding="utf-8"))
+        age = max(0.0, time.time() - float(stored["fetched_at"]))
+        if age < ttl and isinstance(stored.get("body"), str):
+            return stored["body"], age, True
+    except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError):
+        pass
+    return None, None, False
+
+
+def _download(url: str, timeout: float = 15.0) -> str:
+    response = requests.get(
+        url,
+        timeout=(5, timeout),
+        headers={"User-Agent": USER_AGENT, "Accept": "application/json, text/plain, */*"},
+        stream=True,
+    )
+    try:
+        response.raise_for_status()
+        content = bytearray()
+        for chunk in response.iter_content(65536):
+            if not chunk:
+                continue
+            content.extend(chunk)
+            if len(content) > MAX_FEED_BYTES:
+                raise ValueError(f"feed exceeds {MAX_FEED_BYTES} bytes")
+        return bytes(content).decode("utf-8-sig", errors="replace")
+    finally:
+        response.close()
+
+
+def _get_feed(spec: dict, cache_dir: Path, timeout: float):
+    path = cache_dir / (spec["slug"] + ".json")
+    body, age, fresh = _read_cache(path, int(spec["ttl"]))
+    if fresh:
+        return body, {
+            "source": spec["slug"], "name": spec["name"], "status": "cached",
+            "entries": None, "cache_age_seconds": round(age, 1),
+            "attribution": spec["attribution"],
+        }, None
+
+    stale_body = None
+    try:
+        try:
+            stored = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(stored.get("body"), str):
+                stale_body = stored["body"]
+        except Exception:
+            stale_body = None
+        body = _download(spec["url"], timeout=timeout)
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_suffix(".tmp")
+        temporary.write_text(
+            json.dumps({"fetched_at": time.time(), "body": body}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        temporary.replace(path)
+        return body, {
+            "source": spec["slug"], "name": spec["name"], "status": "fresh",
+            "entries": None, "cache_age_seconds": 0,
+            "attribution": spec["attribution"],
+        }, None
+    except Exception as exc:
+        if stale_body is not None:
+            return stale_body, {
+                "source": spec["slug"], "name": spec["name"], "status": "stale-cache",
+                "entries": None, "cache_age_seconds": None,
+                "attribution": spec["attribution"],
+            }, {
+                "source": spec["slug"], "error": type(exc).__name__,
+                "message": f"refresh failed; using cached feed: {str(exc)[:180]}",
+            }
+        return None, {
+            "source": spec["slug"], "name": spec["name"], "status": "unavailable",
+            "entries": 0, "cache_age_seconds": None,
+            "attribution": spec["attribution"],
+        }, {
+            "source": spec["slug"], "error": type(exc).__name__, "message": str(exc)[:240],
+        }
+
+
+def _feed_indicators(spec: dict, body: str) -> tuple[set[str], list[tuple[Any, str]]]:
+    exact: set[str] = set()
+    networks = []
+    if spec["format"] == "json":
+        try:
+            rows = json.loads(body)
+        except json.JSONDecodeError as exc:
+            raise ValueError("Feodo JSON feed is malformed") from exc
+        if not isinstance(rows, list):
+            raise ValueError("Feodo JSON feed must be an array")
+        for row in rows[:100000]:
+            if not isinstance(row, dict):
+                continue
+            raw = str(row.get("ip_address") or "").strip()
+            try:
+                exact.add(str(ipaddress.ip_address(raw)))
+            except ValueError:
+                continue
+    else:
+        count = 0
+        for line in body.splitlines():
+            raw = line.strip()
+            if not raw or raw.startswith(("#", ";")):
+                continue
+            raw = raw.split(";", 1)[0].strip()
+            try:
+                if "/" in raw:
+                    networks.append((ipaddress.ip_network(raw, strict=False), raw))
+                else:
+                    exact.add(str(ipaddress.ip_address(raw)))
+            except ValueError:
+                continue
+            count += 1
+            if count >= 300000:
+                break
+    return exact, networks
+
+
+def collect_matches(
+    ip_values,
+    *,
+    cache_dir: str | Path | None = None,
+    timeout: float = 15.0,
+) -> dict[str, Any]:
+    """Match inventory IPs against unauthenticated public IP feeds."""
+    targets = set()
+    for value in ip_values or []:
+        try:
+            targets.add(str(ipaddress.ip_address(str(value).strip())))
+        except ValueError:
+            continue
+
+    directory = Path(cache_dir or (Path(config.DATA_DIR) / "public_feeds")).expanduser()
+    directory.mkdir(parents=True, exist_ok=True)
+    result = {"matches": [], "feeds": [], "source_errors": []}
+    parsed_feeds = []
+
+    for spec in FEEDS:
+        body, status, error = _get_feed(spec, directory, timeout)
+        if error:
+            result["source_errors"].append(error)
+        if body is None:
+            result["feeds"].append(status)
+            continue
+        try:
+            exact, networks = _feed_indicators(spec, body)
+            status["entries"] = len(exact) + len(networks)
+            parsed_feeds.append((spec, exact, networks))
+        except Exception as exc:
+            status["status"] = "invalid-feed"
+            result["source_errors"].append({
+                "source": spec["slug"], "error": type(exc).__name__,
+                "message": str(exc)[:240],
+            })
+        result["feeds"].append(status)
+
+    for ip_value in sorted(targets):
+        address = ipaddress.ip_address(ip_value)
+        for spec, exact, networks in parsed_feeds:
+            if ip_value in exact:
+                result["matches"].append({
+                    "ip": ip_value, "source": spec["slug"],
+                    "feed": spec["name"], "indicator": ip_value,
+                    "detail": spec["description"],
+                    "attribution": spec["attribution"],
+                })
+            for network, original in networks:
+                if address.version == network.version and address in network:
+                    result["matches"].append({
+                        "ip": ip_value, "source": spec["slug"],
+                        "feed": spec["name"], "indicator": original,
+                        "detail": spec["description"],
+                        "attribution": spec["attribution"],
+                    })
+    result["matches"].sort(key=lambda row: (row["ip"], row["source"], row["indicator"]))
+    return result
+
+
+__all__ = ["FEEDS", "collect_matches"]
