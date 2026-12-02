@@ -1,5 +1,7 @@
 import unittest
 from unittest.mock import patch
+from dns.exception import Timeout as DnsTimeout
+from dns.resolver import NXDOMAIN
 from aegis import db, store, runner
 from aegis.tentacles import ct, dns, email, cve
 ROWS=[{"id":3,"name_value":"bad@a.test.com"},{"id":1,"name_value":"a.test.com\n*.test.com","issuer_name":"X"},{"id":2,"name_value":"mail.test.com\nevil.com"}]
@@ -10,7 +12,7 @@ class T(unittest.TestCase):
         def query(name, record_type, resolver):
             if resolver == "1.1.1.1":
                 return ["192.0.2.10"]
-            raise dns.exception.Timeout
+            raise DnsTimeout
 
         result = dns.resolve("example.com", "A", ["1.1.1.1", "8.8.8.8"], query)
         self.assertEqual(result["values"], ["192.0.2.10"])
@@ -19,7 +21,7 @@ class T(unittest.TestCase):
 
     def test_resolve_treats_matching_nxdomain_as_consistent_negative_answer(self):
         def query(name, record_type, resolver):
-            raise dns.resolver.NXDOMAIN
+            raise NXDOMAIN
 
         result = dns.resolve("missing.example", "A", ["1.1.1.1", "8.8.8.8"], query)
         self.assertEqual(result["values"], [])
