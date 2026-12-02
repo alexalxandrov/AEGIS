@@ -36,7 +36,7 @@ function EntryRoute() {
     return <div className="min-h-screen grid place-items-center text-sm text-[var(--text-muted)]">Loading AEGIS…</div>;
   }
   if (!orgs.length) return <Onboarding />;
-  return <Navigate to={\`/orgs/\${orgId ?? orgs[0].id}/overview\`} replace />;
+  return <Navigate to={"/orgs/" + (orgId ?? orgs[0].id) + "/overview"} replace />;
 }
 
 function AppRoutes() {
