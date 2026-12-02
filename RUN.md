@@ -37,6 +37,8 @@ SQLite integrity/schema/foreign keys и доступность публичны�
 - CIRCL Vulnerability-Lookup — открытый CVE/advisory JSON API без регистрации и API-ключей.
 - FIRST EPSS — ежедневная вероятность эксплуатации CVE и percentile; API без регистрации, с атрибуцией FIRST.
 - Feodo Tracker — публичный JSON-фид C2 IP; Spamhaus DROP — CIDR; ThreatHive — IP blocklist CC BY 4.0. AEGIS сопоставляет их с IP инвентаря локально и не обращается к адресам из списков.
+- FireHOL Level 1 — агрегированный публичный netset; возможны ложные срабатывания, права и условия отдельных upstream-списков различаются.
+- Common Crawl — публичный CDX-индекс архивных URL, без аккаунта/API-ключа; недельный кэш и задержка между запросами. Архивные URL сохраняются как evidence и не загружаются автоматически.
 - WHOIS — регистрационные метаданные без сохранения registrant/contact PII.
 - Amass и Subfinder — optional локальные бинарники в passive режиме; для отдельных провайдеров могут быть необязательные ключи.
 - Локальный каталог обнаруживает Nmap, Naabu, Masscan, RustScan, Nuclei, httpx, dnsx, Subfinder, Amass, Katana, gau, waybackurls, tlsx, testssl.sh, WhatWeb, Nikto, ffuf, Feroxbuster, Gobuster, Dirsearch, Gowitness, Wafw00f, Sherlock, theHarvester и SpiderFoot.
@@ -49,3 +51,6 @@ SQLite integrity/schema/foreign keys и доступность публичны�
 Новые встроенные адаптеры CIRCL, FIRST EPSS, Feodo Tracker, Spamhaus DROP и ThreatHive не требуют API-ключей, подписки или пользовательского аккаунта. Публичные сервисы всё равно могут ограничивать частоту/объём запросов и менять условия доступа: это не обходится и не отключается. Кэш AEGIS соблюдает заявленные интервалы обновления; NVD также работает без ключа, но с более строгим интервалом запросов.
 
 Полноценный глобальный поиск Shodan и Censys в список бесплатных источников не включён: эти API требуют аутентификации. Shodan InternetDB остаётся открытым lookup по IP, но не заменяет глобальный индекс.
+
+
+Стандартный passive profile дополнительно включает NVD, CISA/NSA/CIA public advisories, CIRCL/FIRST EPSS, открытые IP feeds и Common Crawl. NVD без ключа работает с более осторожным интервалом; при отсутствии CPE или CVE-индикаторов источник помечается skipped, а не выдаёт пустую находку.
