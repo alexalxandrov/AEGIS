@@ -65,7 +65,7 @@ def test_takeover_fallback_http(monkeypatch, mock_dns):
 
     monkeypatch.setattr(urllib.request, "urlopen", side_effect)
     result = Subtakeover.check("example.com")
-    assert result[0]["value"] is True
+    assert result[0]["value"] is True, (result, call_order)
     # Ensure the fallback was used
     assert any(url.startswith("http://") for url in call_order)
 
