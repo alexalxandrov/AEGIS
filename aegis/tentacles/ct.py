@@ -31,7 +31,7 @@ def names_from_rows(rows, domain: str):
         raw = str(row.get("name_value") or "").strip()
         for candidate in raw.splitlines():
             name = candidate.strip().lower().rstrip(".").lstrip("*.")
-            if not name:
+            if not name or "@" in name or "/" in name:
                 continue
             try:
                 ipaddress.ip_address(name)
