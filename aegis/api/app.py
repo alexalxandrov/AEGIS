@@ -647,35 +647,6 @@ def create_app() -> FastAPI:
         return {"only_a": sorted(ids_a - ids_b), "only_b": sorted(ids_b - ids_a),
                 "both": sorted(ids_a & ids_b), "run_a": run_a, "run_b": run_b}
 
-    # Scan lifecycle. Only passive mode is enabled until the full active job
-    # implementation is proven to use the same scope gate for every callback.
-    @app.get("/api/orgs/{org_id}/scans")
-    def list_scans(
-        org_id: int, limit: int = Query(default=50, ge=1, le=250),
-        connection=Depends(get_db),
-    ):
-        _org_or_404(connection, org_id)
-        return jobs.list_runs(connection, org_id=org_id, limit=limit)
-
-    @app.post("/api/scans", status_code=202)
-    def create_scan(payload: ScanCreate, connection=Depends(get_db)):
-        _org_or_404(connection, payload.org_id)
-        if payload.mode != "passive" or payload.confirm_active:
-            raise HTTPException(
-                status_code=409,
-                detail="Active/full scans are disabled until the end-to-end active collector path is validated. Use a passive run.",
-            )
-        if payload.brute:
-            raise HTTPException(status_code=409, detail="DNS brute force is an active operation and is disabled here")
-        run_id = jobs.create_run(
-            connection, payload.org_id, mode="passive",
-            source_names=payload.sources, limit=payload.limit,
-            brute=False, wayback=payload.wayback, hours=payload.hours,
-        )
-        connection.commit()
-        jobs.start_run_async(run_id)
-        return jobs.get_run(connection, run_id)
-
     @app.get("/api/scans/{run_id}")
     def get_scan(run_id: int, connection=Depends(get_db)):
         result = jobs.get_run(connection, run_id)
