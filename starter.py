@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Local entry point for AEGIS.
 
-Passive collection is the default. Active collectors run when explicitly
-selected with --active. Scope labels are informational metadata only.
+Passive collection is the default. Active collectors run only when explicitly
+selected with --active and every target has VERIFIED scope.
 """
 from __future__ import annotations
 
