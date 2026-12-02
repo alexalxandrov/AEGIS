@@ -38,6 +38,15 @@ FEEDS = (
         "attribution": "The Spamhaus Project",
     },
     {
+        "name": "FireHOL Level 1",
+        "slug": "firehol_level1",
+        "url": "https://raw.githubusercontent.com/firehol/blocklist-ipsets/master/firehol_level1.netset",
+        "format": "cidr",
+        "ttl": 24 * 60 * 60,
+        "description": "Aggregated basic IP reputation netset; includes upstream feeds and can contain false positives",
+        "attribution": "FireHOL and the respective upstream list maintainers",
+    },
+    {
         "name": "ThreatHive",
         "slug": "threathive",
         "url": "https://threathive.net/hiveblocklist.txt",
@@ -179,7 +188,9 @@ def collect_matches(
     targets = set()
     for value in ip_values or []:
         try:
-            targets.add(str(ipaddress.ip_address(str(value).strip())))
+            address = ipaddress.ip_address(str(value).strip())
+            if address.is_global:
+                targets.add(str(address))
         except ValueError:
             continue
 
