@@ -82,31 +82,32 @@ def extract_links(html, base_url=None):
     return links
 
 
-def navigate(url, depth=1, max_links=5):
-    """
-    Fetch the given URL and optionally follow a limited number of links.
-    ``depth`` controls how many layers of following are performed.
-    """
-    print(f"\n=== Navigating to {url} ===")
-    content = fetch(url)
-    if not content:
-        print("Could not retrieve page.")
-        return
+def crawl_site(url, *, max_pages=100, depth=2, delay=0.5):
+    """Run AEGIS' robots-aware same-origin crawler and return structured evidence."""
+    from aegis.tentacles.crawler import CrawlerTentacle
 
-    # Try to extract a title if present.
-    soup = BeautifulSoup(content, "html.parser")
-    title_tag = soup.find("title")
-    title = title_tag.get_text(strip=True) if title_tag else "(no title)"
-    print(f"Title: {title}")
+    crawler = CrawlerTentacle(None)
+    crawler.config = {
+        "CRAWLER_MAX_PAGES": max(1, min(int(max_pages), 1000)),
+        "CRAWLER_DEPTH": max(0, min(int(depth), 5)),
+        "CRAWLER_DELAY": max(0.25, min(float(delay), 10.0)),
+    }
+    return crawler.run(str(url))
 
-    # If depth > 1, follow a few links.
-    if depth > 1:
-        links = extract_links(content, base_url=url)
-        print(f"Found {len(links)} links; following first {min(len(links), max_links)}...")
-        for i, (link_text, link_href) in enumerate(links[:max_links]):
-            print(f"\n-- Link {i+1}: {link_text} -> {link_href}")
-            # Recursive navigation with depth-1
-            navigate(link_href, depth=depth-1, max_links=max_links)
+
+def navigate(url, depth=1, max_links=100):
+    """Print a compact crawl report using the AEGIS safe crawler."""
+    print(f"\n=== Crawling {url} ===")
+    result = crawl_site(url, max_pages=max_links, depth=depth)
+    count = result.get("crawler_pages_count", 0)
+    print(f"Pages collected: {count}; robots respected: {result.get('crawler_robots_respected', False)}")
+    for index in range(1, count + 1):
+        page_url = result.get(f"crawler_page_{index}_url", "")
+        html = result.get(f"crawler_page_{index}_html", "")
+        soup = BeautifulSoup(html, "html.parser")
+        title_tag = soup.find("title")
+        title = title_tag.get_text(strip=True) if title_tag else "(no title)"
+        print(f"- {title}: {page_url}")
 
 
 
