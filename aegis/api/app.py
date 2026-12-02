@@ -255,7 +255,10 @@ def create_app() -> FastAPI:
         asset_id, _ = db.insert_asset(
             connection, org_id, kind, value, scope.CANDIDATE
         )
-        current_scope = scope.CANDIDATE
+        current = connection.execute(
+            "SELECT scope FROM asset WHERE id=?", (asset_id,)
+        ).fetchone()
+        current_scope = current["scope"] if current else scope.CANDIDATE
         if payload.verified:
             scope.set_scope(
                 connection, asset_id, scope.VERIFIED, actor="operator",
