@@ -47,8 +47,23 @@ class ScanResult:
     service: str = ""
 
 
-def run_network_scan(target: str, timeout: int | None = None) -> List[Dict[str, str]]:
-    """Run a quick port scan against *target*.
+def _require_authorized(
+    target: str, action: str, authorize: Callable[[str, str], bool] | None
+) -> None:
+    """Fail closed unless the caller supplies a central scope authorization callback."""
+    if not callable(authorize):
+        raise PermissionError(
+            f"{action} requires a central scope authorization callback for {target}"
+        )
+    if authorize(target, action) is not True:
+        raise PermissionError(f"{action} denied by scope policy for {target}")
+
+
+def run_network_scan(
+    target: str, timeout: int | None = 30, *,
+    authorize: Callable[[str, str], bool] | None = None,
+) -> List[Dict[str, str]]:
+    """Run a quick port scan against *target* after explicit scope authorization.
 
     Parameters
     ----------
@@ -58,6 +73,7 @@ def run_network_scan(target: str, timeout: int | None = None) -> List[Dict[str, 
         Seconds to wait for the scan command. ``None`` means no timeout.
     """
 
+    _require_authorized(target, "port_scan", authorize)
     # Detect which scanner is available.
     scanner = None
     if _which("naabu"):
@@ -162,13 +178,16 @@ def detect_subnet(cidr: str, max_hosts: int | None = None) -> str:
         return str(network)
 
 
-def _is_loopback(network: "ipaddress.IPv4Network") -> bool:
-    """Return ``True`` if the network overlaps with 127.0.0.0/8."""
+def _is_loopback(network) -> bool:
+    """Return True if the network overlaps the IPv4 loopback block."""
     import ipaddress
-    return any(addr in ipaddress.IPv4Network("127.0.0.0/8") for addr in network.hosts())
+    return network.version == 4 and network.overlaps(ipaddress.ip_network("127.0.0.0/8"))
 
 
-def scan_subnet(subnet: str, max_hosts: int | None = None, timeout: int | None = None) -> List[Dict[str, str]]:
+def scan_subnet(
+    subnet: str, max_hosts: int | None = None, timeout: int | None = 30, *,
+    authorize: Callable[[str, str], bool] | None = None,
+) -> List[Dict[str, str]]:
     """Scan a network or host and return the aggregated results.
 
     Parameters
@@ -192,10 +211,10 @@ def scan_subnet(subnet: str, max_hosts: int | None = None, timeout: int | None =
     truncated_cidr = detect_subnet(subnet, max_hosts)
     truncated = ipaddress.ip_network(truncated_cidr, strict=False)
     if truncated.num_addresses == 1:
-        return run_network_scan(str(truncated.network_address), timeout=timeout)
+        return run_network_scan(str(truncated.network_address), timeout=timeout, authorize=authorize)
     results: List[Dict[str, str]] = []
     for host in truncated.hosts():
-        results.extend(run_network_scan(str(host), timeout=timeout))
+        results.extend(run_network_scan(str(host), timeout=timeout, authorize=authorize))
     return results
 
 
@@ -247,11 +266,15 @@ def subfinder_scan(target: str, timeout: int | None = None) -> list[dict[str, st
     return results
 
 
-def nmap_scan(target: str, timeout: int | None = None) -> list[dict[str, str]]:
+def nmap_scan(
+    target: str, timeout: int | None = 30, *,
+    authorize: Callable[[str, str], bool] | None = None,
+) -> list[dict[str, str]]:
     """Perform a lightweight Nmap service scan.
 
     Parses the XML output into a list of port/service dictionaries.
     """
+    _require_authorized(target, "service_scan", authorize)
     output = _run_tool("nmap", ["-sV", "-oX", "-", target], timeout)
     if not output:
         return []
@@ -280,13 +303,17 @@ def nmap_scan(target: str, timeout: int | None = None) -> list[dict[str, str]]:
     return [s.__dict__ for s in scans]
 
 
-def sslscan_scan(target: str, timeout: int | None = None) -> list[dict[str, str]]:
+def sslscan_scan(
+    target: str, timeout: int | None = 30, *,
+    authorize: Callable[[str, str], bool] | None = None,
+) -> list[dict[str, str]]:
     """Extract SSL/TLS certificate information.
 
     Returns a list with a single dictionary containing the common name,
     issuer and expiry date.  If the tool is missing or the output cannot be
     parsed, an empty list is returned.
     """
+    _require_authorized(target, "tls_scan", authorize)
     output = _run_tool("sslscan", ["--no-failed", target], timeout)
     if not output:
         return []
@@ -305,12 +332,16 @@ def sslscan_scan(target: str, timeout: int | None = None) -> list[dict[str, str]
     return [{"target": target, "common_name": cn, "issuer": issuer, "expires": expires}]
 
 
-def dns_records_scan(target: str, timeout: int | None = None) -> list[dict[str, str]]:
+def dns_records_scan(
+    target: str, timeout: int | None = 30, *,
+    authorize: Callable[[str, str], bool] | None = None,
+) -> list[dict[str, str]]:
     """Retrieve DNS records for *target* via ``dig``.
 
     Parses the answer section and returns a list of dictionaries with the
     record type and value.
     """
+    _require_authorized(target, "dns_query", authorize)
     output = _run_tool("dig", ["+nocmd", "+noall", "+answer", target], timeout)
     if not output:
         return []
@@ -324,11 +355,15 @@ def dns_records_scan(target: str, timeout: int | None = None) -> list[dict[str, 
     return records
 
 
-def traceroute_scan(target: str, timeout: int | None = None) -> list[dict[str, str]]:
+def traceroute_scan(
+    target: str, timeout: int | None = 30, *,
+    authorize: Callable[[str, str], bool] | None = None,
+) -> list[dict[str, str]]:
     """Perform a traceroute and return hop information.
 
     Each hop is represented as a dictionary with the hop number and IP.
     """
+    _require_authorized(target, "traceroute", authorize)
     output = _run_tool("traceroute", ["-n", target], timeout)
     if not output:
         return []
@@ -346,7 +381,10 @@ def traceroute_scan(target: str, timeout: int | None = None) -> list[dict[str, s
     return hops
 
 
-def run_scan(target: str, run_id: int | None = None, timeout: int | None = None) -> list[dict[str, str]]:
+def run_scan(
+    target: str, run_id: int | None = None, timeout: int | None = 30, *,
+    authorize: Callable[[str, str], bool] | None = None,
+) -> list[dict[str, str]]:
     """Orchestrate all advanced network reconnaissance methods.
 
     The function aggregates results from the sub‑tools, annotates each entry
@@ -356,16 +394,16 @@ def run_scan(target: str, run_id: int | None = None, timeout: int | None = None)
     for entry in subfinder_scan(target, timeout):
         entry["source"] = "subfinder"
         all_results.append(entry)
-    for entry in nmap_scan(target, timeout):
+    for entry in nmap_scan(target, timeout, authorize=authorize):
         entry["source"] = "nmap"
         all_results.append(entry)
-    for entry in sslscan_scan(target, timeout):
+    for entry in sslscan_scan(target, timeout, authorize=authorize):
         entry["source"] = "sslscan"
         all_results.append(entry)
-    for entry in dns_records_scan(target, timeout):
+    for entry in dns_records_scan(target, timeout, authorize=authorize):
         entry["source"] = "dig"
         all_results.append(entry)
-    for entry in traceroute_scan(target, timeout):
+    for entry in traceroute_scan(target, timeout, authorize=authorize):
         entry["source"] = "traceroute"
         all_results.append(entry)
     if run_id is not None:
