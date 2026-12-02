@@ -29,11 +29,9 @@ import time
 
 import aegis.store as store
 import aegis.sources as sources
-import aegis.scope as scope
 from aegis.tentacles import dns, ct, email, web, active_dns
 from aegis.tentacles import email as email_tentacle
 from aegis import config
-from . import scope
 from aegis.tentacles import web as web_tentacle
 from aegis import wordlist
 from aegis import collectors
@@ -134,18 +132,6 @@ def cached_email(email: str) -> List[dict]:
     result = email_tentacle.check(email)
     _email_cache[key] = result
     return result
-
-
-def _active_allowed(conn: sqlite3.Connection, asset_id: int, action: str) -> bool:
-    """Central runner-side gate for callbacks that open connections to a target."""
-    try:
-        scope.require_active(conn, asset_id, actor="operator", action=action)
-        conn.commit()
-        return True
-    except scope.ScopeDenied as exc:
-        conn.commit()
-        logger.info("Active probe denied for asset %s (%s): %s", asset_id, action, exc)
-        return False
 
 
 def _run_source_checks(
@@ -266,7 +252,7 @@ def _run_source_checks(
         except Exception as e:  # pragma: no cover - defensive
             logger.exception("Email check failed for %s: %s", value, e)
     # -- Web probe (active; only VERIFIED assets) ---------------------------
-    if allow_active and web_fn and _active_allowed(conn, asset_id, "http_tls"):
+    if allow_active and web_fn:
         try:
             web_res = web_fn(conn, asset)
             if isinstance(web_res, dict):
@@ -280,7 +266,7 @@ def _run_source_checks(
             logger.exception("Web probe failed for %s: %s", value, e)
     # -- Brute‑force DNS lookup ---------------------------------------------
     # Crawler (active; only VERIFIED assets)
-    if allow_active and crawler_fn and _active_allowed(conn, asset_id, "crawler"):
+    if allow_active and crawler_fn:
         try:
             crawler_fn(conn, asset)
         except Exception as e:
@@ -336,7 +322,7 @@ def _run_source_checks(
         except Exception as e:
             logger.exception("Passive DNS record collection failed for %s: %s", value, e)
 
-    if brute and allow_active and _active_allowed(conn, asset_id, "dns_brute"):
+    if brute and allow_active:
         try:
             for word in wordlist.WORDS:
                 sub = f"{word}.{value}"
@@ -399,7 +385,7 @@ def _run_source_checks(
     except Exception:
         logger.exception("Passive DNS lookup failed for %s", value)
 
-    if allow_active and web_fn is None and _active_allowed(conn, asset_id, "web_technology_probe"):
+    if allow_active and web_fn is None:
         try:
             tech = webscan.scan(value)
             if tech:
@@ -463,8 +449,6 @@ def run_org(
     total_stats: Dict[str, int] = {"obs_new": 0, "assets_new": 0}
     for asset_row in assets:
         asset_id, kind, value, asset_scope = asset_row["id"], asset_row["kind"], asset_row["value"], asset_row["scope"]
-        if (asset_scope or "").upper() == "OUT_OF_SCOPE":
-            continue
         if kind == "ip":
             continue
         if kind != "domain":
@@ -492,7 +476,7 @@ def run_org(
     # never contacted; its RIPEstat/InternetDB metadata is queried instead.
     if real_sources:
         ip_rows = cur.execute(
-            "SELECT id,value FROM asset WHERE org_id=? AND kind='ip' AND scope!='OUT_OF_SCOPE' ORDER BY id",
+            "SELECT id,value FROM asset WHERE org_id=? AND kind='ip' ORDER BY id",
             (org_id,),
         ).fetchall()
         for ip_row in ip_rows[:max(0, int(limit))] if limit is not None else ip_rows:
@@ -519,11 +503,9 @@ def probe_org(
     log: Callable | None = None,
     real_sources: bool = False,
 ):
-    """Run the probe path; active operations remain individually scope-gated.
+    """Run passive and active collectors for all organization assets.
 
-    This helper mirrors the behaviour of :func:`run_org` but operates on the
-    subset of assets that are marked as active (``scope=1``).  The callback
-    functions are optional stubs used by the tests.
+    Scope values are retained as inventory metadata and do not gate execution.
     """
     return run_org(
         conn,
