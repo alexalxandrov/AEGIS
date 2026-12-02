@@ -78,3 +78,15 @@ class SourceRegistryHealthTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+
+def test_sslbl_certificate_blacklist_is_registered_without_credentials():
+    from aegis.sources import REGISTRY
+
+    source = next(item for item in REGISTRY if item["name"] == "SSLBL Certificate Blacklist")
+    assert source["mode"] == "passive"
+    assert source["requires_key"] == 0
+    assert source["meta"]["api_key_required"] is False
+    assert source["url"] == "https://sslbl.abuse.ch/blacklist/sslblacklist.csv"
+    assert source["meta"]["cache_ttl_seconds"] >= 5 * 60
