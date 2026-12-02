@@ -361,6 +361,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--sync-local-asn", action="store_true", help="Download/update the local IPv4/IPv6 IPtoASN snapshot")
     parser.add_argument("--sync-local-osv", action="store_true", help="Download/import the complete OSV vulnerability database into local SQLite")
     parser.add_argument("--sync-local-rir", action="store_true", help="Download/update consolidated NRO/RIR IPv4, IPv6 and ASN allocation records")
+    parser.add_argument("--refresh-ct-log-list", action="store_true", help="Refresh the public Certificate Transparency log list")
+    parser.add_argument("--list-ct-logs", action="store_true", help="List available and selected CT logs")
+    parser.add_argument("--sync-ct-log", action="append", default=[], metavar="LOG_NAME", help="Incrementally mirror one CT log; may be repeated")
+    parser.add_argument("--ct-max-entries-per-run", type=int, default=10000, help="CT entries per selected log per invocation; cursor resumes on the next run")
+    parser.add_argument("--ct-batch-size", type=int, default=128, help="Requested entries per CT HTTP batch (the log may return fewer)")
+    parser.add_argument("--ct-delay-seconds", type=float, default=1.0, help="Minimum delay between requests to the same CT log")
     parser.add_argument("--org", default="Local", help="Organization profile name")
     parser.add_argument(
         "--active", action="store_true",
@@ -373,6 +379,28 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 if __name__ == "__main__":
     args = parse_args()
     try:
+        if args.refresh_ct_log_list or args.list_ct_logs or args.sync_ct_log:
+            from aegis.tentacles import ct_mirror
+            refresh = ct_mirror.refresh_log_list(force=args.refresh_ct_log_list)
+            if args.sync_ct_log:
+                results = ct_mirror.sync_all(
+                    args.sync_ct_log,
+                    max_entries_per_run=args.ct_max_entries_per_run,
+                    batch_size=args.ct_batch_size,
+                    delay_seconds=args.ct_delay_seconds,
+                )
+                print(json.dumps({
+                    "log_list": refresh,
+                    "sync": results,
+                    "status": ct_mirror.status(),
+                }, ensure_ascii=False, indent=2))
+                raise SystemExit(0)
+            print(json.dumps({
+                "log_list": refresh,
+                "logs": ct_mirror.list_logs(),
+                "status": ct_mirror.status(),
+            }, ensure_ascii=False, indent=2))
+            raise SystemExit(0)
         if args.sync_local_rir:
             from aegis.tentacles import rir_stats
             result = rir_stats.sync()
