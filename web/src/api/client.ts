@@ -70,7 +70,7 @@ export const api = {
     request<Org>("/api/orgs", { method: "POST", body: JSON.stringify({ name }) }),
   getOrg: (id: number) => request<Org>(`/api/orgs/${id}`),
   listSeeds: (orgId: number) => request<Seed[]>(`/api/orgs/${orgId}/seeds`),
-  addSeed: (orgId: number, body: { kind: string; value: string; verified?: boolean }) =>
+  addSeed: (orgId: number, body: { kind: string; value: string; verified?: boolean; authorization_note?: string }) =>
     request<{ seed_ok: boolean; asset_id: number; scope: string }>(
       `/api/orgs/${orgId}/seeds`,
       { method: "POST", body: JSON.stringify(body) },
