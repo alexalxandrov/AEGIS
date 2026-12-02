@@ -377,7 +377,7 @@ def enrich_archive_urls(c, org_id, source: str, limit: int = 1000, timeout: int 
             with tempfile.TemporaryFile(mode="w+b") as stdout_file:
                 process = subprocess.run(
                     command,
-                    input=None if source == "gau" else domain + "\\n",
+                    input=None if source == "gau" else domain + "\n",
                     stdout=stdout_file,
                     stderr=subprocess.PIPE,
                     text=True,
