@@ -151,6 +151,12 @@ def enrich_amass(c, org_id, org_name=None, limit=300, timeout=135):
             "SELECT id FROM asset WHERE org_id=? AND kind='domain' AND value=?",
             (org_id, domain),
         ).fetchone()
+        if seed_asset is None:
+            seed_asset_id, _ = store.upsert_asset(
+                c, org_id, "domain", domain, existence=1.0,
+                attribution=1.0, scope="CANDIDATE",
+            )
+            seed_asset = {"id": seed_asset_id}
         try:
             with tempfile.TemporaryDirectory(prefix="aegis-amass-") as tmp:
                 output_path = Path(tmp) / "amass.json"
@@ -176,7 +182,9 @@ def enrich_amass(c, org_id, org_name=None, limit=300, timeout=135):
                     payload = process.stdout or ""
                 rows = _amass_records(payload)
 
-            for row in rows[:remaining]:
+            for row in rows:
+                if remaining <= 0:
+                    break
                 discovered = _normalize_amass_name(
                     row.get("name") or row.get("hostname") or row.get("fqdn"),
                     domain,
