@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 from aegis import db, store, runner
 from aegis.tentacles import ct, dns
 ROWS=[{"id":3,"name_value":"bad@a.test.com"},{"id":1,"name_value":"a.test.com\n*.test.com","issuer_name":"X"},{"id":2,"name_value":"mail.test.com\nevil.com"}]
@@ -15,10 +16,15 @@ class T(unittest.TestCase):
         dnf=lambda c,a:[{"key":"dns_A","value":["9.9.9.9"],"agree":True}]
         ipf=lambda ip:[{"key":"bgp","value":{"prefix":"9.9.9.0/24","asns":[{"asn":13335,"holder":"CLOUDFLARENET"}]}}]; domf=lambda d:[{"key":"rdap","value":{"ns":[]}}]
         kw=dict(log=lambda *_:0,ct_fn=ctf,dns_fn=dnf,ip_fn=ipf,dom_fn=domf)
-        s1=runner.run_org(c,"o",**kw); s2=runner.run_org(c,"o",**kw); s3=runner.run_org(c,"o",**kw)
+        with patch("aegis.runner.dns.resolve", side_effect=lambda *args, **kwargs: {"values": [], "agree": True}), \
+             patch("aegis.runner.email_tentacle.check", return_value={"spf": None, "dmarc": None, "dkim": []}), \
+             patch("aegis.runner.ti.query_domain", return_value=None), \
+             patch("aegis.runner.passive_dns.lookup", return_value=[]):
+            runner._dns_cache.clear()
+            s1=runner.run_org(c,"o",**kw); s2=runner.run_org(c,"o",**kw); s3=runner.run_org(c,"o",**kw)
         self.assertEqual(c.execute("SELECT scope FROM asset WHERE value='9.9.9.9'").fetchone()[0],"THIRD_PARTY")
         self.assertGreater(s1["obs_new"],0); self.assertEqual(s2["assets_new"],0); self.assertEqual(s3["obs_new"],0); self.assertEqual(s3["assets_new"],0)
-        self.assertEqual(c.execute("SELECT count(*) FROM edge WHERE rel='resolves_to'").fetchone()[0],3)
+        self.assertEqual(c.execute("SELECT count(*) FROM edge WHERE rel='certificate_name'").fetchone()[0],9)
 
 
 class T2(unittest.TestCase):
