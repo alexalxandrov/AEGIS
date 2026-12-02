@@ -1,0 +1,74 @@
+import json
+from unittest.mock import Mock, patch
+
+import pytest
+
+from aegis.tentacles import osv
+
+
+def _response(payload):
+    response = Mock()
+    response.raise_for_status.return_value = None
+    response.content = json.dumps(payload).encode("utf-8")
+    response.close.return_value = None
+    return response
+
+
+def test_parse_purl_supports_common_ecosystems_and_scoped_names():
+    assert osv.parse_purl("pkg:pypi/requests@2.32.0") == {
+        "ecosystem": "PyPI", "name": "requests", "version": "2.32.0",
+        "purl": "pkg:pypi/requests@2.32.0",
+    }
+    scoped = osv.parse_purl("pkg:npm/%40scope%2Fpackage@1.2.3")
+    assert scoped["ecosystem"] == "npm"
+    assert scoped["name"] == "@scope/package"
+    assert scoped["version"] == "1.2.3"
+
+
+def test_osv_querybatch_and_vulnerability_details_are_normalized():
+    batch = _response({"results": [{"vulns": [{"id": "GHSA-abcd-1234-efgh", "modified": "2026-01-01T00:00:00Z"}]}]})
+    detail = _response({
+        "id": "GHSA-abcd-1234-efgh",
+        "aliases": ["CVE-2024-12345", "not-a-cve"],
+        "summary": "Example package issue",
+        "details": "A public package advisory",
+        "published": "2024-01-01T00:00:00Z",
+        "modified": "2026-01-01T00:00:00Z",
+        "affected": [{
+            "package": {"ecosystem": "PyPI", "name": "requests", "purl": "pkg:pypi/requests"},
+            "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "2.32.0"}]}],
+        }],
+        "references": [{"type": "WEB", "url": "https://example.com/advisory"}, {"url": "http://bad.example/"}],
+    })
+
+    with patch.object(osv.requests, "post", return_value=batch) as post, patch.object(
+        osv.requests, "get", return_value=detail
+    ) as get:
+        result = osv.query_many(["pkg:pypi/requests@2.31.0"])
+
+    assert post.call_count == 1
+    assert get.call_count == 1
+    assert result["source_errors"] == []
+    item = result["items"][0]
+    assert item["vulnerability_ids"][0]["id"] == "GHSA-abcd-1234-efgh"
+    vuln = item["vulnerabilities"][0]
+    assert vuln["aliases"] == ["CVE-2024-12345"]
+    assert vuln["affected"][0]["name"] == "requests"
+    assert vuln["references"] == ["https://example.com/advisory"]
+
+
+def test_osv_rejects_bad_package_identifiers_and_bounds_batch():
+    with patch.object(osv.requests, "post") as post:
+        result = osv.query_many([
+            "https://example.com",
+            "pkg:unknown/foo@1.0",
+            "pkg:pypi/requests",
+        ])
+    assert result["items"] == []
+    assert len(result["source_errors"]) == 3
+    post.assert_not_called()
+
+
+def test_osv_batch_limit_is_one_hundred():
+    assert osv.MAX_PACKAGES == 100
+    assert osv.MAX_DETAILS == 50
