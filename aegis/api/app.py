@@ -1,8 +1,8 @@
-"""Local FastAPI application for the AEGIS operator UI.
+"""Local FastAPI backend for the AEGIS operator service.
 
-All routes use the local SQLite store. Active scan requests are deliberately
-rejected until the active collector pipeline is completely implemented and
-scope-gated end-to-end.
+Routes operate on the local SQLite store. Active collection is selected
+explicitly by the caller's scan mode; ownership, permission and scope
+enforcement are intentionally deferred and scope labels are metadata only.
 """
 from __future__ import annotations
 
@@ -644,7 +644,9 @@ def create_app() -> FastAPI:
     @app.post("/api/scans", status_code=202)
     def create_scan(payload: ScanCreate, connection=Depends(get_db)):
         _org_or_404(connection, payload.org_id)
-        mode = payload.mode if payload.mode in {"passive", "active", "full"} else "active"
+        if payload.mode not in {"passive", "active", "full"}:
+            raise HTTPException(status_code=422, detail="mode must be passive, active or full")
+        mode = payload.mode
         run_id = jobs.create_run(
             connection, payload.org_id, mode=mode,
             source_names=payload.sources, limit=payload.limit,
