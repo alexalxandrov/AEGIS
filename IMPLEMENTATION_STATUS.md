@@ -181,10 +181,12 @@ per-IP or domain-registration branches.
 
 - Official bulk endpoints remain necessary for refreshes: NVD, FIRST EPSS,
   OSV, IPtoASN, NRO/RIR and selected CT logs.
-- Previously cached crt.sh rows are a local-only fallback while the selected CT mirror is incomplete; live per-domain crt.sh requests are disabled;
-  when the selected logs are fully mirrored to their current reported tree sizes,
+- Previously cached crt.sh rows are a local-only fallback while the selected CT mirror is incomplete; live per-domain crt.sh requests are disabled.
+  When the selected logs are fully mirrored to their current reported tree sizes,
   CT name lookup is local. Fullness applies only to selected logs, not every
-  CT log worldwide. The current parser does not yet validate signed tree-head\n  signatures or Merkle inclusion proofs; treat indexed rows as source-attributed\n  discovery evidence, not as cryptographically verified consistency proofs.
+  CT log worldwide. The current parser does not yet validate signed tree-head
+  signatures or Merkle inclusion proofs; treat indexed rows as source-attributed
+  discovery evidence, not as cryptographically verified consistency proofs.
 - Public feed publishers may change formats, update schedules, availability
   and licence terms. AEGIS caches responses and observes known refresh intervals
   and Retry-After/backoff; it does not bypass provider policy.
