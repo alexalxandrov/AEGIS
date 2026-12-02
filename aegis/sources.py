@@ -54,6 +54,13 @@ REGISTRY: List[Dict[str, Any]] = [
         "meta": {"fixture": "example.com"},
     },
     {
+        "name": "Team Cymru IP-to-ASN mapping", "category": "routing",
+        "mode": "passive", "requires_key": 0, "url": "https://www.team-cymru.com/ip-asn-mapping",
+        "license_note": "Free Team Cymru community service; bulk WHOIS TCP/43 or DNS interface, no account/API key; group bulk queries and avoid excessive load",
+        "capabilities": ["origin-asn", "bgp-prefix", "registry", "allocation-date", "asn-description"],
+        "meta": {"collector": "team_cymru", "api_key_required": False, "cache_ttl_seconds": 14400, "max_addresses_per_query": 250},
+    },
+    {
         "name": "InternetDB", "category": "exposure-intelligence", "mode": "passive",
         "requires_key": 0, "url": "https://internetdb.shodan.io/1.1.1.1",
         "license_note": "Public InternetDB dataset lookup; this is not an active scan",
@@ -314,6 +321,18 @@ def _http_check(url: str, timeout: float) -> tuple[bool, str]:
 def check_source(source: Dict[str, Any], timeout: float = 8.0) -> tuple[bool, str]:
     """Check a source with a fixed public fixture, never an operator target."""
     name = str(source.get("name") or "")
+    if name == "Team Cymru IP-to-ASN mapping":
+        try:
+            from .tentacles.team_cymru import lookup_many
+            result = lookup_many(["8.8.8.8"], timeout=min(timeout, 8.0))
+            if result.get("items"):
+                return True, "public WHOIS TCP/43 responded; no account or API key"
+            if result.get("source_errors"):
+                item = result["source_errors"][0]
+                return False, f"{item.get('error')}: {item.get('message', '')[:140]}"
+            return False, "service returned no mapping for fixed public fixture 8.8.8.8"
+        except Exception as exc:
+            return False, f"{type(exc).__name__}: {str(exc)[:160]}"
     if name == "OSV.dev":
         # Doctor does not fabricate a package target just to test this source.
         return True, "public no-auth API configured; a package/version is required for a meaningful query"
