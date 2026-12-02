@@ -188,43 +188,7 @@ def _expand_ip_intelligence_graph(
         return
     evidence_id = int(observation["id"])
 
-    if source_key == "bgp":
-        prefix = payload.get("prefix")
-        if isinstance(prefix, str) and "/" in prefix:
-            try:
-                network = ipaddress.ip_network(prefix.strip(), strict=False)
-                prefix_value = str(network)
-                prefix_id, created = _insert_asset(
-                    conn, org_id, "cidr", prefix_value, scope="THIRD_PARTY"
-                )
-                if created:
-                    stats["assets_new"] += 1
-                store.edge(
-                    conn, ip_asset_id, prefix_id, "announced_prefix",
-                    confidence=0.9, obs_ids=[evidence_id],
-                )
-            except ValueError:
-                pass
-        for item in (payload.get("asns") or [])[:32]:
-            if not isinstance(item, dict):
-                continue
-            try:
-                asn = int(item.get("asn"))
-            except (TypeError, ValueError):
-                continue
-            if not 1 <= asn <= 4294967295:
-                continue
-            asn_id, created = _insert_asset(
-                conn, org_id, "asn", f"AS{asn}", scope="THIRD_PARTY"
-            )
-            if created:
-                stats["assets_new"] += 1
-            store.edge(
-                conn, ip_asset_id, asn_id, "origin_asn",
-                confidence=0.9, obs_ids=[evidence_id],
-            )
-
-    elif source_key == "team_cymru":
+    if source_key == "team_cymru":
         asn = payload.get("asn")
         try:
             asn_number = int(asn)
@@ -328,34 +292,6 @@ def _run_source_checks(
     org_row = cursor.fetchone()
     org_id = org_row["org_id"] if org_row else None
     asset = conn.execute("SELECT * FROM asset WHERE id=?", (asset_id,)).fetchone()
-    if ip_fn and _source_enabled(enabled_sources, "ripestat"):
-        try:
-            ip_res = ip_fn(value)
-            for item in ip_res:
-                if item.get("key") == "bgp" and isinstance(item.get("value"), dict):
-                    prefix = item["value"].get("prefix")
-                    if prefix:
-                        # For tests we only use the first IP in the prefix
-                        ip_addr = prefix.split("/")[0]
-                        aid, is_new = _insert_asset(conn, org_id, "ip", ip_addr, scope="THIRD_PARTY")
-                        if is_new:
-                            stats["assets_new"] += 1
-                        if _observe(conn, asset_id, "bgp", ip_addr, ip_addr):
-                            stats["obs_new"] += 1
-        except Exception as e:  # pragma: no cover - defensive
-            source_failed("ripestat", e, "IP callback failed")
-    # -- DOM callback (RDAP) -------------------------------------------------
-    if dom_fn and _source_enabled(enabled_sources, "rdap"):
-        try:
-            dom_res = dom_fn(value)
-            record_collector_errors(dom_res, "rdap")
-            for item in dom_res:
-                if item.get("key") == "rdap" and isinstance(item.get("value"), dict):
-                    if _observe(conn, asset_id, "rdap", item["key"], item["value"]):
-                        stats["obs_new"] += 1
-        except Exception as e:
-            source_failed("rdap", e, f"DOM probe failed for {value}")
-
     # -- Certificate Transparency (passive) ---------------------------------
     if ct_fn and _source_enabled(enabled_sources, "crt.sh"):
         try:
@@ -726,39 +662,6 @@ def run_org(
             (org_id,),
         ).fetchall()
         for ip_row in ip_rows[:max(0, int(limit))] if limit is not None else ip_rows:
-            requested_ip_sources = (
-                set() if enabled_sources is None
-                else set(enabled_sources) & {"ripestat", "internetdb", "ipinfo"}
-            )
-            if real_sources and requested_ip_sources:
-                try:
-                    items = (
-                        collectors.ip_intelligence(ip_row["value"], sources=requested_ip_sources)
-                    )
-                    for item in items:
-                        key = str(item.get("key") or "intel")
-                        if _observe(conn, ip_row["id"], "intel", key, item.get("value")):
-                            total_stats["obs_new"] += 1
-                        _expand_ip_intelligence_graph(
-                            conn, org_id, ip_row["id"], key, item.get("value"), total_stats
-                        )
-                    for item in getattr(items, "source_errors", []) or []:
-                        if not isinstance(item, dict):
-                            continue
-                        total_stats["source_errors"].append({
-                            "source": str(item.get("source") or "ip_intelligence"),
-                            "error": str(item.get("error") or "SourceError"),
-                            "message": str(item.get("message") or "collector reported a source error")[:240],
-                            "asset": ip_row["value"],
-                        })
-                except Exception as e:
-                    total_stats["source_errors"].append({
-                        "source": "ip_intelligence",
-                        "error": type(e).__name__,
-                        "message": str(e)[:240],
-                        "asset": ip_row["value"],
-                    })
-                    logger.exception("IP intelligence failed for %s", ip_row["value"])
             if allow_active and _source_enabled(enabled_sources, "network_scan"):
                 try:
                     from .tentacles import network_scan
