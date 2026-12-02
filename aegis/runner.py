@@ -127,14 +127,14 @@ def cached_dns(name: str, rtype: str, resolvers: Tuple[str, ...]) -> dict:
     return result
 
 
-_CVE_HINT_RE = re.compile(r"^CVE-\\d{4}-\\d{4,}$", re.IGNORECASE)
+_CVE_HINT_RE = re.compile(r"^CVE-[0-9]{4}-[0-9]{4,}$", re.IGNORECASE)
 _HOST_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 
 
 def _normalize_intel_hostname(value: object) -> str | None:
     """Normalize a public-dataset hostname without accepting URLs or IPs."""
     raw = str(value or "").strip().rstrip(".")
-    if not raw or len(raw) > 253 or any(ch in raw for ch in "/\\\\:@"):
+    if not raw or len(raw) > 253 or any(ch in raw for ch in ("/", chr(92), ":", "@")):
         return None
     try:
         ipaddress.ip_address(raw)
