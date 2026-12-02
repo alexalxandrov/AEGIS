@@ -123,7 +123,7 @@ def _compare_versions(left: str, right: str) -> int:
 
 
 def _range_contains(version: str, range_record: dict) -> bool:
-    if str(range_record.get("type") or "").upper() != "ECOSYSTEM":
+    if str(range_record.get("type") or "").upper() not in {"ECOSYSTEM", "SEMVER"}:
         return False
     events = range_record.get("events") or []
     introduced = None
@@ -260,7 +260,6 @@ def import_zip(
     package_rows = 0
     batch_vulns = []
     batch_packages = []
-    seen_ids = set()
     try:
         connection.execute("BEGIN IMMEDIATE")
         connection.execute("DROP TABLE IF EXISTS osv_vulnerability_stage")
@@ -296,9 +295,6 @@ def import_zip(
                 if not record:
                     continue
                 vuln_id = str(record["id"])
-                if vuln_id in seen_ids:
-                    continue
-                seen_ids.add(vuln_id)
                 raw_json = json.dumps(record, ensure_ascii=False, separators=(",", ":"))
                 batch_vulns.append((
                     vuln_id,
@@ -326,7 +322,7 @@ def import_zip(
                     batch_vulns.clear()
                 if len(batch_packages) >= BATCH_SIZE * 4:
                     connection.executemany(
-                        "INSERT INTO osv_affected_package_stage VALUES(?,?,?,?,?,?,?)",
+                        "INSERT OR IGNORE INTO osv_affected_package_stage VALUES(?,?,?,?,?,?,?)",
                         batch_packages,
                     )
                     package_rows += len(batch_packages)
