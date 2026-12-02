@@ -143,6 +143,15 @@ class PassiveCollectorPipelineTests(unittest.TestCase):
         self.assertEqual(result[0]["value"]["ports"], [443])
         self.assertEqual([item["source"] for item in result.source_errors], ["ripestat"])
 
+    def test_dns_record_collector_uses_configured_resolver_list(self):
+        resolvers = ("1.1.1.1", "8.8.8.8")
+        with patch("aegis.collectors.config.DNS_RESOLVERS", resolvers), patch(
+            "aegis.collectors.dns_tentacle.resolve",
+            return_value={"values": ["192.0.2.20"], "errors": {}},
+        ) as resolve:
+            collectors.dns_records("example.com")
+        self.assertEqual(resolve.call_args_list[0].args, ("example.com", "A", resolvers))
+
     def test_dns_records_distinguishes_no_answer_from_transport_failure(self):
         with patch("aegis.collectors.dns_tentacle.resolve", return_value={
             "values": [], "errors": {"system": "no_answer"}
