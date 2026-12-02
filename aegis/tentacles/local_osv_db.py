@@ -391,6 +391,14 @@ def import_zip(
         connection.close()
 
 
+def _file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def sync(
     *,
     path: str | Path | None = None,
@@ -398,25 +406,76 @@ def sync(
     timeout: float = 600.0,
     force: bool = False,
 ) -> dict[str, Any]:
-    """Download the official complete OSV database and update the local mirror."""
+    """Download the complete OSV snapshot; skip the transfer when ETag is unchanged."""
     target = database_path(path)
     connection = _connect(path)
     try:
-        current = connection.execute(
+        current_sha = connection.execute(
             "SELECT value FROM osv_meta WHERE key='sha256'"
+        ).fetchone()
+        current_etag = connection.execute(
+            "SELECT value FROM osv_meta WHERE key='etag'"
         ).fetchone()
     finally:
         connection.close()
+
+    remote_etag = None
+    head_response = None
+    try:
+        head_response = requests.head(
+            url,
+            timeout=(10, min(float(timeout), 30.0)),
+            allow_redirects=True,
+            headers={"User-Agent": getattr(config, "USER_AGENT", "AEGIS-local-recon/1.0")},
+        )
+        if head_response.status_code < 400:
+            remote_etag = head_response.headers.get("ETag")
+    except requests.RequestException:
+        remote_etag = None
+    finally:
+        if head_response is not None:
+            head_response.close()
+
+    if (
+        not force and remote_etag and current_etag
+        and current_etag["value"] == remote_etag and current_sha
+    ):
+        return {
+            "status": "unchanged",
+            "sha256": current_sha["value"],
+            "etag": remote_etag,
+            "compressed_bytes": 0,
+            "snapshot": status(path),
+        }
+
     archive_path = None
     try:
         archive_path, digest, compressed_bytes = _download(url, target.parent, timeout)
-        if current and current["value"] == digest and not force:
+        if not force and current_sha and current_sha["value"] == digest:
+            connection = _connect(path)
+            try:
+                now = time.time()
+                connection.execute(
+                    """INSERT INTO osv_meta(key,value,updated_at) VALUES('etag',?,?)
+                       ON CONFLICT(key) DO UPDATE SET
+                         value=excluded.value,updated_at=excluded.updated_at""",
+                    (remote_etag or "", now),
+                )
+                connection.commit()
+            finally:
+                connection.close()
             return {
-                "status": "unchanged", "sha256": digest,
-                "compressed_bytes": compressed_bytes, "snapshot": status(path),
+                "status": "unchanged",
+                "sha256": digest,
+                "etag": remote_etag,
+                "compressed_bytes": compressed_bytes,
+                "snapshot": status(path),
             }
         result = import_zip(
-            archive_path, path=path, source_sha256=digest
+            archive_path,
+            path=path,
+            source_sha256=digest,
+            source_etag=remote_etag,
         )
         result["compressed_bytes"] = compressed_bytes
         result["snapshot"] = status(path)
