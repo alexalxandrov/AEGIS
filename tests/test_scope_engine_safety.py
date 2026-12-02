@@ -90,6 +90,46 @@ class ScopeEngineSafetyTests(unittest.TestCase):
         self.assertFalse(ActiveProbe.called)
 
 
+class LegacyOrganizationSchemaTests(unittest.TestCase):
+    def test_migration_adds_created_to_legacy_organization_table(self):
+        fd, path = tempfile.mkstemp(suffix=".sqlite3")
+        os.close(fd)
+        try:
+            legacy = sqlite3.connect(path)
+            legacy.execute("""
+                CREATE TABLE organization (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL UNIQUE
+                )
+            """)
+            legacy.execute("INSERT INTO organization(name) VALUES('legacy-org')")
+            legacy.commit()
+            legacy.close()
+
+            connection = db.connect(path)
+            try:
+                row = connection.execute(
+                    "SELECT id,name,created FROM organization WHERE name='legacy-org'"
+                ).fetchone()
+                self.assertIsNotNone(row["created"])
+                connection.execute("INSERT INTO organization(name) VALUES('new-org')")
+                connection.commit()
+                self.assertEqual(
+                    connection.execute(
+                        "SELECT COUNT(*) FROM organization"
+                    ).fetchone()[0],
+                    2,
+                )
+            finally:
+                connection.close()
+        finally:
+            for suffix in ("", "-wal", "-shm", ".pre-v1.bak"):
+                try:
+                    os.unlink(path + suffix)
+                except FileNotFoundError:
+                    pass
+
+
 class LegacyDatabaseMigrationTests(unittest.TestCase):
     def test_legacy_unique_observation_and_finding_rows_are_preserved(self):
         fd, path = tempfile.mkstemp(suffix=".sqlite3")
