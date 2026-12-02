@@ -433,6 +433,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--sync-local-all-full", action="store_true", help="Refresh all local bulk snapshots and build the full NVD yearly history")
     parser.add_argument("--refresh-ct-log-list", action="store_true", help="Refresh the public Certificate Transparency log list")
     parser.add_argument("--list-ct-logs", action="store_true", help="List available and selected CT logs")
+    parser.add_argument("--sync-ct-selected", action="store_true", help="Resume every CT log previously selected by --sync-ct-log")
     parser.add_argument("--sync-ct-log", action="append", default=[], metavar="LOG_NAME", help="Incrementally mirror one CT log; may be repeated")
     parser.add_argument("--ct-max-entries-per-run", type=int, default=10000, help="CT entries per selected log per invocation; cursor resumes on the next run")
     parser.add_argument("--ct-batch-size", type=int, default=128, help="Requested entries per CT HTTP batch (the log may return fewer)")
@@ -449,7 +450,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 if __name__ == "__main__":
     args = parse_args()
     try:
-        if args.refresh_ct_log_list or args.list_ct_logs or args.sync_ct_log:
+        if args.refresh_ct_log_list or args.list_ct_logs or args.sync_ct_log or args.sync_ct_selected:
             from aegis.tentacles import ct_mirror
             refresh = ct_mirror.refresh_log_list(force=args.refresh_ct_log_list)
             if args.sync_ct_log:
@@ -461,6 +462,26 @@ if __name__ == "__main__":
                 )
                 print(json.dumps({
                     "log_list": refresh,
+                    "sync": results,
+                    "status": ct_mirror.status(),
+                }, ensure_ascii=False, indent=2))
+                raise SystemExit(0)
+            if args.sync_ct_selected:
+                selected = ct_mirror.list_logs(selected_only=True)
+                names = [str(item["name"]) for item in selected]
+                if not names:
+                    raise RuntimeError(
+                        "No CT logs selected yet; choose a log first with --sync-ct-log LOG_NAME"
+                    )
+                results = ct_mirror.sync_all(
+                    names,
+                    max_entries_per_run=args.ct_max_entries_per_run,
+                    batch_size=args.ct_batch_size,
+                    delay_seconds=args.ct_delay_seconds,
+                )
+                print(json.dumps({
+                    "log_list": refresh,
+                    "selected_logs": names,
                     "sync": results,
                     "status": ct_mirror.status(),
                 }, ensure_ascii=False, indent=2))
