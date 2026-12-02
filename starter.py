@@ -263,6 +263,23 @@ def doctor(*, network: bool = True) -> dict[str, Any]:
         add("local_intel:datasets", False, f"{type(exc).__name__}: {exc}", "warning")
 
     try:
+        from aegis.tentacles import local_geoip
+        geoip_status = local_geoip.status()
+        report["local_geoip"] = geoip_status
+        add(
+            "local_geoip:snapshot",
+            bool(geoip_status.get("ready")),
+            (
+                f"ranges={geoip_status.get('ranges', 0)}, "
+                f"release={geoip_status.get('release') or 'unknown'}, "
+                f"attribution={geoip_status.get('attribution', 'DB-IP')}"
+            ),
+            "warning",
+        )
+    except Exception as exc:
+        add("local_geoip:snapshot", False, f"{type(exc).__name__}: {exc}", "warning")
+
+    try:
         from aegis.tentacles import rir_stats
         rir_status = rir_stats.status()
         report["local_rir_stats"] = rir_status
@@ -361,6 +378,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--sync-local-asn", action="store_true", help="Download/update the local IPv4/IPv6 IPtoASN snapshot")
     parser.add_argument("--sync-local-osv", action="store_true", help="Download/import the complete OSV vulnerability database into local SQLite")
     parser.add_argument("--sync-local-rir", action="store_true", help="Download/update consolidated NRO/RIR IPv4, IPv6 and ASN allocation records")
+    parser.add_argument("--sync-local-geoip", action="store_true", help="Download/import the monthly DB-IP City Lite IPv4/IPv6 geolocation database")
     parser.add_argument("--refresh-ct-log-list", action="store_true", help="Refresh the public Certificate Transparency log list")
     parser.add_argument("--list-ct-logs", action="store_true", help="List available and selected CT logs")
     parser.add_argument("--sync-ct-log", action="append", default=[], metavar="LOG_NAME", help="Incrementally mirror one CT log; may be repeated")
@@ -399,6 +417,16 @@ if __name__ == "__main__":
                 "log_list": refresh,
                 "logs": ct_mirror.list_logs(),
                 "status": ct_mirror.status(),
+            }, ensure_ascii=False, indent=2))
+            raise SystemExit(0)
+        if args.sync_local_geoip:
+            from aegis.tentacles import local_geoip
+            result = local_geoip.sync()
+            print(json.dumps({
+                "geoip": result,
+                "status": local_geoip.status(),
+                "attribution": local_geoip.ATTRIBUTION,
+                "attribution_url": local_geoip.ATTRIBUTION_URL,
             }, ensure_ascii=False, indent=2))
             raise SystemExit(0)
         if args.sync_local_rir:
