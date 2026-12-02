@@ -24,15 +24,12 @@ from aegis import config, db, sources
 from aegis.engine import AEGISEngine
 from aegis.tentacles import (
     ActiveDNSBruteTentacle,
-    BGP,
     CrawlerTentacle,
     CTLogsTentacle,
     DNSTentacle,
     HTTPTentacle,
     PortScanTentacle,
-    RDAPTentacle,
     TLSTentacle,
-    WHOISTentacle,
 )
 
 PASSIVE_TENTACLES = (
