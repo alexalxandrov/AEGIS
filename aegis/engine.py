@@ -1,4 +1,4 @@
-"""Scope-first execution engine for passive and active AEGIS collectors."""
+"""Execution engine for operator-selected passive and active AEGIS collectors."""
 from __future__ import annotations
 
 import importlib
@@ -10,7 +10,6 @@ import time
 from pathlib import Path
 from typing import Any
 
-from . import scope
 from .db import connect, init_schema, insert_asset, insert_observation
 from .tentacles import BaseTentacle
 
@@ -20,8 +19,7 @@ log = logging.getLogger("aegis.engine")
 class AEGISEngine:
     """Run registered collectors against persisted assets.
 
-    New discoveries are CANDIDATE by default.  Active collectors are centrally
-    blocked unless the asset is VERIFIED; collectors cannot override this gate.
+    Scope labels are inventory metadata only and never block execution.
     """
 
     def __init__(
@@ -124,25 +122,10 @@ class AEGISEngine:
             raise ValueError("Tentacle target cannot be empty")
         tentacle_cls = self._get_tentacle(name)
         asset_id = self.get_or_create_asset_id(target)
-        asset = self.db.execute(
-            "SELECT scope FROM asset WHERE id=?", (asset_id,)
-        ).fetchone()
-        if asset is None or asset["scope"] == scope.OUT_OF_SCOPE:
-            log.warning("Skipping %s on %s: asset is out of scope", name, target)
-            return False
-
         is_active = (
             getattr(tentacle_cls, "mode", "passive") == "active"
             or bool(getattr(tentacle_cls, "requires_scope", False))
         )
-        if is_active:
-            try:
-                scope.require_active(self.db, asset_id, "engine", name)
-            except scope.ScopeDenied as exc:
-                self.db.commit()
-                log.warning("Blocked active collector %s on %s: %s", name, target, exc)
-                return False
-
         tentacle = tentacle_cls(self)
         log.info("Running %s (%s) on %s", name, "active" if is_active else "passive", target)
         try:
