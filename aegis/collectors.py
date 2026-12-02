@@ -20,6 +20,7 @@ from .tentacles import gov_advisories as gov_advisories_tentacle
 from .tentacles import vulnerability_intel as vulnerability_intel_tentacle
 from .tentacles import open_feeds as open_feeds_tentacle
 from .tentacles import common_crawl as common_crawl_tentacle
+from .tentacles import doh as doh_tentacle
 
 log = logging.getLogger("aegis.collectors")
 
@@ -238,6 +239,16 @@ def public_government_advisories(limit: int = 300) -> CollectorItems:
 
 
 
+def doh_crosscheck(domain: str) -> CollectorItems:
+    """Compare A/AAAA answers from public Cloudflare and Google DoH resolvers."""
+    try:
+        payload = doh_tentacle.lookup(domain)
+        return CollectorItems([{"key": "comparison", "value": payload}], payload.get("source_errors") or [])
+    except Exception as exc:
+        log.warning("DoH cross-check failed for %s: %s", domain, type(exc).__name__)
+        return CollectorItems(source_errors=[_source_error("doh", exc)])
+
+
 def common_crawl_urls(domain: str, limit: int = 200) -> CollectorItems:
     """Discover archived URLs from the latest public Common Crawl index."""
     try:
@@ -330,5 +341,5 @@ __all__ = [
     "CollectorItems", "certificate_names", "dns_records",
     "domain_registration", "domain_whois", "ip_intelligence",
     "cpe_vulnerabilities", "public_government_advisories",
-    "vulnerability_enrichment", "public_feed_matches", "common_crawl_urls",
+    "vulnerability_enrichment", "public_feed_matches", "common_crawl_urls", "doh_crosscheck",
 ]
