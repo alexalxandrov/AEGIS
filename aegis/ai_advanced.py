@@ -386,8 +386,24 @@ def ask_with_tools(
             "error": "empty_question",
         }
 
-    call_llm = llm_fn or ai_analyst.llm.chat_json
     context = extended_context(c, org_id)
+    if not context:
+        return ai_analyst._empty_result(
+            "Недостаточно данных: в этой организации пока нет фактов для анализа."
+        )
+    if llm_fn is None:
+        status = ai_analyst.ollama_status()
+        if not status.get("available"):
+            return ai_analyst._empty_result(
+                "Локальная модель Ollama недоступна.", error=status.get("warning")
+            )
+        if not status.get("preferred_present"):
+            return ai_analyst._empty_result(
+                f"Настроенная модель {status.get('configured_model')} не установлена; "
+                "автоматическое переключение отключено.",
+                model=status.get("configured_model"), error="model_missing"
+            )
+    call_llm = llm_fn or ai_analyst.llm.chat_json
     names = _allowed_tool_names(tools)
     definitions = [
         {"name": name, **READ_ONLY_TOOLS[name]} for name in names
@@ -415,7 +431,7 @@ def ask_with_tools(
 
     raw_calls = plan.get("tool_calls")
     if not isinstance(raw_calls, list) or not raw_calls:
-        return _validated_answer(c, org_id, plan)
+        return _validated_answer(c, org_id, plan, clean_question)
 
     tool_results: list[Dict[str, Any]] = []
     for call in raw_calls[:4]:
