@@ -21,7 +21,6 @@ from .tentacles import vulnerability_intel as vulnerability_intel_tentacle
 from .tentacles import open_feeds as open_feeds_tentacle
 from .tentacles import common_crawl as common_crawl_tentacle
 from .tentacles import doh as doh_tentacle
-from .tentacles import ipinfo as ipinfo_tentacle
 from .tentacles import team_cymru as team_cymru_tentacle
 from .tentacles import sslbl as sslbl_tentacle
 from .tentacles import osv as osv_tentacle
@@ -143,71 +142,21 @@ def domain_registration(domain: str) -> CollectorItems:
 def ip_intelligence(
     ip: str, sources: set[str] | None = None
 ) -> CollectorItems:
-    """Fetch RIPEstat and InternetDB independently, retaining partial success."""
-    address = str(ipaddress.ip_address(str(ip).strip()))
-    requested = {"ripestat", "internetdb"} if sources is None else set(sources)
-    out: list[dict[str, Any]] = []
-    errors: list[dict[str, str]] = []
+    """Legacy compatibility shim; per-IP third-party intelligence APIs are disabled.
 
-    if "ripestat" in requested:
-        try:
-            payload = ct.fetch_json(
-                "https://stat.ripe.net/data/prefix-overview/data.json"
-                f"?resource={quote(address, safe=':.')}"
-            )
-            if not isinstance(payload, dict) or not isinstance(payload.get("data"), dict):
-                raise ValueError("RIPEstat response is missing data object")
-            data = payload["data"]
-            asns = [
-                {"asn": int(item["asn"]), "holder": str(item.get("holder") or "")}
-                for item in (data.get("asns") or [])
-                if isinstance(item, dict) and item.get("asn") is not None
-            ]
-            out.append({
-                "key": "bgp",
-                "value": {
-                    "prefix": (data.get("block") or {}).get("resource") or data.get("resource"),
-                    "asns": sorted(asns, key=lambda item: item["asn"]),
-                },
-            })
-        except Exception as exc:
-            log.warning("RIPEstat lookup failed for %s: %s", address, type(exc).__name__)
-            errors.append(_source_error("ripestat", exc))
-
-    if "ipinfo" in requested:
-        try:
-            payload = ipinfo_tentacle.lookup(address)
-            out.append({"key": "ipinfo", "value": payload})
-        except Exception as exc:
-            log.warning("IPinfo lookup failed for %s: %s", address, type(exc).__name__)
-            errors.append(_source_error("ipinfo", exc))
-
-    if "internetdb" in requested:
-        try:
-            payload = ct.fetch_json(
-                "https://internetdb.shodan.io/" + quote(address, safe=":")
-            )
-            if not isinstance(payload, dict):
-                raise ValueError("InternetDB response must be a JSON object")
-            value = {
-                key: sorted(payload.get(key, []) or [])
-                for key in ("ports", "cpes", "hostnames", "tags", "vulns")
-            }
-            out.append({"key": "internetdb", "value": value})
-        except Exception as exc:
-            # A 404 is a normal "no dataset entry" response for this lookup.
-            response = getattr(exc, "response", None)
-            status_code = getattr(exc, "status_code", None) or getattr(response, "status_code", None)
-            if status_code == 404:
-                out.append({
-                    "key": "internetdb",
-                    "value": {"ports": [], "cpes": [], "hostnames": [], "tags": [], "vulns": []},
-                })
-            else:
-                log.warning("InternetDB lookup failed for %s: %s", address, type(exc).__name__)
-                errors.append(_source_error("internetdb", exc))
-
-    return CollectorItems(out, errors)
+    ASN/prefix enrichment is handled by the batched Team Cymru collector.
+    This function intentionally makes no HTTP request.
+    """
+    ipaddress.ip_address(str(ip).strip())
+    requested = set(sources or ())
+    removed = requested.intersection({"ipinfo", "internetdb", "ripestat"})
+    errors = []
+    for name in sorted(removed):
+        errors.append(_source_error(
+            name,
+            "disabled: per-IP provider API removed; use batched Team Cymru and local scan evidence",
+        ))
+    return CollectorItems([], errors)
 
 
 _WHOIS_FIELDS = (
