@@ -126,6 +126,7 @@ export interface ChangeEvent {
   org_id: number;
   asset_id?: number;
   kind: string;
+  severity?: string;
   text?: string;
   created: number;
   asset_value?: string;
