@@ -158,12 +158,23 @@ def _set_stage(c, run_id, stage, done=None, total=None, message=None, status=Non
 
 
 def _task_status(c, run_id, source, status, message=""):
+    now = time.time()
     c.execute(
         """UPDATE scan_task SET status=?, message=?,
            started=CASE WHEN ?='running' THEN COALESCE(started,?) ELSE started END,
            finished=CASE WHEN ? IN ('done','failed','skipped','partial','cancelled') THEN COALESCE(finished,?) ELSE finished END
            WHERE run_id=? AND source=?""",
-        (status, message, status, time.time(), status, time.time(), run_id, source),
+        (status, message, status, now, status, now, run_id, source),
+    )
+    # Progress is source-task based, not phase based. Every source contributes
+    # once it reaches a terminal state, including skipped and partial results.
+    c.execute(
+        """UPDATE scan_run SET
+             progress_done=(SELECT COUNT(*) FROM scan_task
+                            WHERE run_id=? AND status IN ('done','failed','skipped','partial','cancelled')),
+             progress_total=MAX(1,(SELECT COUNT(*) FROM scan_task WHERE run_id=?))
+           WHERE id=?""",
+        (run_id, run_id, run_id),
     )
     c.commit()
 
@@ -225,8 +236,7 @@ def execute_run(run_id: int):
             return
         c.commit()
 
-        done = 0
-        total = max(1, len(srcs) + 2)
+        total = max(1, len(srcs))
 
         def log(msg):
             _set_stage(c, run_id, msg[:80], message=msg[:240])
@@ -238,7 +248,7 @@ def execute_run(run_id: int):
             # Passive discovery via the exact source selection.
             if any(s in srcs for s in ("crt.sh", "dns", "wayback", "email_policy", "rdap", "ripestat", "internetdb", "subfinder")):
                 _task_status(c, run_id, "crt.sh" if "crt.sh" in srcs else srcs[0], "running")
-                _set_stage(c, run_id, "passive_discovery", done, total, "passive discovery")
+                _set_stage(c, run_id, "passive_discovery", message="passive discovery")
                 try:
                     if "subfinder" in srcs:
                         try:
@@ -284,8 +294,7 @@ def execute_run(run_id: int):
                     for source_name in srcs:
                         if source_name not in ("http_tls", "network_scan", "dns_brute", "crawler"):
                             _task_status(c, run_id, source_name, "failed", type(e).__name__)
-                done += 1
-                _set_stage(c, run_id, "passive_done", done, total)
+                _set_stage(c, run_id, "passive_done")
 
             if _cancelled(run_id):
                 raise InterruptedError("cancelled")
@@ -296,7 +305,7 @@ def execute_run(run_id: int):
             if mode in ("active", "full") and active_sources:
                 for source_name in active_sources:
                     _task_status(c, run_id, source_name, "running")
-                _set_stage(c, run_id, "active_probes", done, total, ", ".join(active_sources))
+                _set_stage(c, run_id, "active_probes", message=", ".join(active_sources))
                 try:
                     st = runner.probe_org(
                         c,
@@ -328,7 +337,6 @@ def execute_run(run_id: int):
                     stats["errors"].append(f"probe:{type(e).__name__}")
                     for source_name in active_sources:
                         _task_status(c, run_id, source_name, "failed", type(e).__name__)
-                done += 1
             else:
                 for source_name in active_sources:
                     _task_status(c, run_id, source_name, "skipped", "active mode not selected")
@@ -345,7 +353,7 @@ def execute_run(run_id: int):
                 if source_name not in integrated:
                     _task_status(c, run_id, source_name, "skipped", "adapter not integrated in scan orchestration")
 
-            _set_stage(c, run_id, "diff_risk", done, total, "computing changes & findings")
+            _set_stage(c, run_id, "diff_risk", message="computing changes & findings")
             events = diff.compute(c, run["org_id"], time.time() - hours * 3600)
             new = diff.save(c, events)
             stats["findings_new"] = len(new)
@@ -359,27 +367,38 @@ def execute_run(run_id: int):
                         run_id, time.time(),
                     ),
                 )
-            done = total
             status = "partial" if stats["partial"] else "done"
             c.execute(
                 """UPDATE scan_run SET status=?, stage=?, progress_done=?, progress_total=?,
                    stats_json=?, finished=?, message=? WHERE id=?""",
                 (
-                    status, "complete", done, total, json.dumps(stats), time.time(),
+                    status, "complete", total, total, json.dumps(stats), time.time(),
                     "completed with source errors" if stats["partial"] else "ok", run_id,
                 ),
             )
             db.finish(c, payload_row["id"])
             c.commit()
         except InterruptedError:
+            cancelled_at = time.time()
             c.execute(
                 """UPDATE scan_run SET status='cancelled', stage='cancelled', finished=?,
                    stats_json=?, message='cancelled by operator' WHERE id=?""",
-                (time.time(), json.dumps(stats), run_id),
+                (cancelled_at, json.dumps(stats), run_id),
+            )
+            c.execute(
+                """UPDATE scan_task SET status='cancelled', message='cancelled by operator',
+                   finished=COALESCE(finished,?) WHERE run_id=? AND status IN ('queued','running')""",
+                (cancelled_at, run_id),
             )
             c.execute(
                 "UPDATE task SET status='cancelled', error='cancelled', finished=? WHERE id=?",
-                (time.time(), payload_row["id"]),
+                (cancelled_at, payload_row["id"]),
+            )
+            c.execute(
+                """UPDATE scan_run SET progress_done=(SELECT COUNT(*) FROM scan_task
+                   WHERE run_id=? AND status IN ('done','failed','skipped','partial','cancelled'))
+                   WHERE id=?""",
+                (run_id, run_id),
             )
             c.commit()
         except Exception as e:
@@ -397,6 +416,11 @@ def execute_run(run_id: int):
                 """UPDATE scan_run SET status='failed', stage='failed', finished=?, error=?,
                    stats_json=? WHERE id=? AND status IN ('queued','running')""",
                 (time.time(), f"{type(e).__name__}: {e}", json.dumps({**stats, "trace": traceback.format_exc()[-800:]}), run_id),
+            )
+            c.execute(
+                """UPDATE scan_task SET status='failed', message='worker failed before completion',
+                   finished=COALESCE(finished,?) WHERE run_id=? AND status IN ('queued','running')""",
+                (time.time(), run_id),
             )
             if payload_row:
                 db.finish(c, payload_row["id"], str(e))
