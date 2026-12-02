@@ -36,7 +36,7 @@ SQLite integrity/schema/foreign keys и доступность публичны�
 - CIA FOIA Reading Room — только публичные declassified-документы, отдельная историческая коллекция, не live cyber threat feed.
 - CIRCL Vulnerability-Lookup — открытый CVE/advisory JSON API без регистрации и API-ключей; вместе с ним CVE enrichment обращается к FIRST EPSS и GitHub GHSA.
 - FIRST EPSS — ежедневная вероятность эксплуатации CVE и percentile; API без регистрации, с атрибуцией FIRST.
-- Feodo Tracker — публичный JSON-фид C2 IP; Spamhaus DROP — CIDR; ThreatHive — IP blocklist CC BY 4.0. AEGIS сопоставляет их с IP инвентаря локально и не обращается к адресам из списков.
+- Feodo Tracker — публичный JSON-фид C2 IP; Spamhaus DROP — CIDR; ThreatHive — IP blocklist CC BY 4.0. AEGIS сопоставляет их с IP инвентаря локально и не обращается к адресам из списков.\n- Blocklist.de — открытый экспорт IP-адресов, сообщённых об атаках за последние 48 часов; список обновляется каждые 30 минут. SANS DShield — публичный Top IP feed; его следует обновлять не чаще раза в час. Оба источника не требуют ключа/аккаунта, но требуют атрибуции/соблюдения условий (DShield запрещает перепродажу данных).
 - FireHOL Level 1 — агрегированный публичный netset; возможны ложные срабатывания, права и условия отдельных upstream-списков различаются.
 - Common Crawl — публичный CDX-индекс архивных URL, без аккаунта/API-ключа; недельный кэш и задержка между запросами. Архивные URL сохраняются как evidence и не загружаются автоматически.
 - DNS-over-HTTPS — параллельная проверка A/AAAA через Cloudflare и Google Public DNS, фиксация расхождений и DNSSEC AD; без аккаунтов/API-ключей, кэш 12 часов.
@@ -44,7 +44,7 @@ SQLite integrity/schema/foreign keys и доступность публичны�
 - OSV.dev — пакетная проверка зависимостей по PURL `pkg:ecosystem/name@version`; до 100 пакетов в одном querybatch, без ключей и аккаунта. Этот адаптер включится, когда в inventory появятся `package` assets; доменные/IP seed автоматически не превращаются в пакеты.
 - WHOIS — регистрационные метаданные без сохранения registrant/contact PII.
 - Amass и Subfinder — optional локальные бинарники в passive режиме; для отдельных провайдеров могут быть необязательные ключи.
-- Assetfinder — отдельный opt-in passive subdomain enumerator: запускает только `assetfinder --subs-only` для доменов seed, фильтрует все результаты до корневого домена и его поддоменов. API-ключи/аккаунт не требуются; бинарник устанавливается отдельно.
+- Assetfinder — отдельный opt-in passive subdomain enumerator: запускает только `assetfinder --subs-only` для доменов seed и фильтрует результаты до корневого домена и его поддоменов. Сам бинарник не требует аккаунта, но его дополнительные встроенные провайдеры Facebook, VirusTotal и Spyse требуют собственные credentials; базовые CT/Wayback-провайдеры остаются отдельными. В AEGIS источники этих провайдеров ограничены их собственными условиями и могут быть недоступны без ключей.
 - Локальный каталог обнаруживает 43 инструмента: Nmap, Naabu, Masscan, RustScan, Nuclei, httpx, dnsx, Subfinder, Amass, Katana, gau, waybackurls, tlsx, testssl.sh, WhatWeb, Nikto, ffuf, Feroxbuster, Gobuster, Dirsearch, Gowitness, Wafw00f, Sherlock, theHarvester, SpiderFoot, Assetfinder, Waymore, DNSRecon, DNSenum, Fierce, MassDNS, GoSpider, Hakrawler, ExifTool, Metagoofil, Unfurl, ASNmap, MapCIDR CDNCheck, Syft, Trivy, Grype и OSV-Scanner.
 
 Краулер соблюдает robots.txt, читает sitemap.xml, ограничивает обход исходным host,
@@ -52,7 +52,7 @@ SQLite integrity/schema/foreign keys и доступность публичны�
 
 ### Реальное значение «без ключей»
 
-Новые встроенные адаптеры CIRCL, FIRST EPSS, Feodo Tracker, Spamhaus DROP и ThreatHive не требуют API-ключей, подписки или пользовательского аккаунта. Публичные сервисы всё равно могут ограничивать частоту/объём запросов и менять условия доступа: это не обходится и не отключается. Кэш AEGIS соблюдает заявленные интервалы обновления; NVD также работает без ключа, но с более строгим интервалом запросов.
+Новые встроенные адаптеры CIRCL, FIRST EPSS, Feodo Tracker, Spamhaus DROP, FireHOL Level 1, ThreatHive, Blocklist.de и DShield не требуют API-ключей, подписки или пользовательского аккаунта. Публичные сервисы всё равно могут ограничивать частоту/объём запросов и менять условия доступа: это не обходится и не отключается. Кэш AEGIS соблюдает заявленные интервалы обновления; NVD также работает без ключа, но с более строгим интервалом запросов.
 
 Полноценный глобальный поиск Shodan и Censys в список бесплатных источников не включён: эти API требуют аутентификации. Shodan InternetDB остаётся открытым lookup по IP, но не заменяет глобальный индекс.
 
