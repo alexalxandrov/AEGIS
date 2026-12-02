@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import patch
 from aegis import db, store, runner
-from aegis.tentacles import ct, dns, email
+from aegis.tentacles import ct, dns, email, cve
 ROWS=[{"id":3,"name_value":"bad@a.test.com"},{"id":1,"name_value":"a.test.com\n*.test.com","issuer_name":"X"},{"id":2,"name_value":"mail.test.com\nevil.com"}]
 class T(unittest.TestCase):
     def test_names(self):
@@ -109,6 +109,73 @@ class PublicJsonFetcherTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "HTTPS"):
                 ct.fetch_json("http://example.com/data.json")
         get.assert_not_called()
+
+
+
+class NvdCveApiV2Tests(unittest.TestCase):
+    CPE = "cpe:2.3:a:apache:http_server:2.4.58:*:*:*:*:*:*:*"
+
+    def test_lookup_cpe_uses_api_v2_and_extracts_cvss(self):
+        payload = {
+            "totalResults": 1,
+            "resultsPerPage": 100,
+            "vulnerabilities": [{
+                "cve": {
+                    "id": "CVE-2024-12345",
+                    "descriptions": [{"lang": "en", "value": "Example vulnerability"}],
+                    "metrics": {
+                        "cvssMetricV31": [{
+                            "cvssData": {
+                                "baseScore": 9.8,
+                                "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+                            },
+                            "baseSeverity": "CRITICAL",
+                        }]
+                    },
+                    "published": "2024-01-01T00:00:00.000",
+                    "lastModified": "2024-01-02T00:00:00.000",
+                    "vulnStatus": "Analyzed",
+                }
+            }],
+        }
+        with patch.dict("os.environ", {"NVD_API_KEY": "test-key"}), patch(
+            "aegis.tentacles.cve.fetch_json", return_value=payload
+        ) as fetch:
+            result = cve.lookup_cpe(self.CPE)
+
+        self.assertEqual(result["total_results"], 1)
+        self.assertFalse(result["truncated"])
+        self.assertEqual(result["items"][0]["id"], "CVE-2024-12345")
+        self.assertEqual(result["items"][0]["cvss_score"], 9.8)
+        self.assertEqual(result["items"][0]["cvss_severity"], "CRITICAL")
+        self.assertIn("/cves/2.0?", fetch.call_args.args[0])
+        self.assertIn("cpeName=", fetch.call_args.args[0])
+        self.assertIn("isVulnerable=true", fetch.call_args.args[0])
+        self.assertEqual(fetch.call_args.kwargs["headers"], {"apiKey": "test-key"})
+
+    def test_lookup_cpe_rejects_wildcard_version_before_request(self):
+        invalid_cpe = "cpe:2.3:a:apache:http_server:*:*:*:*:*:*:*:*"
+        with patch("aegis.tentacles.cve.fetch_json") as fetch:
+            with self.assertRaisesRegex(ValueError, "version"):
+                cve.lookup_cpe(invalid_cpe)
+        fetch.assert_not_called()
+
+    def test_lookup_keyword_uses_v2_endpoint(self):
+        payload = {
+            "totalResults": 1,
+            "vulnerabilities": [{
+                "cve": {
+                    "id": "CVE-2025-7654",
+                    "descriptions": [{"lang": "en", "value": "Keyword match"}],
+                    "metrics": {},
+                }
+            }],
+        }
+        with patch("aegis.tentacles.cve.fetch_json", return_value=payload) as fetch:
+            result = cve.lookup("Apache HTTP Server", "2.4.58")
+        self.assertEqual(result[0]["id"], "CVE-2025-7654")
+        self.assertIn("/cves/2.0?", fetch.call_args.args[0])
+        self.assertIn("keywordSearch=", fetch.call_args.args[0])
 
 
 
