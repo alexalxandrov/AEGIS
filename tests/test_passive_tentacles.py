@@ -34,3 +34,26 @@ def test_wayback_tentacle_returns_sorted_archived_hosts():
     with patch.object(Wayback, "hosts", return_value={"z.example.com", "example.com", "a.example.com"}):
         result = Wayback(None).run("example.com")
     assert result == {"wayback_hosts": ["a.example.com", "example.com", "z.example.com"]}
+
+
+
+def test_wayback_urls_parses_historical_cdx_records_and_filters_foreign_hosts():
+    import json
+    from unittest.mock import MagicMock
+
+    payload = [
+        ["original", "timestamp", "statuscode", "mimetype"],
+        ["https://example.com/admin/login", "20200102030405", "200", "text/html"],
+        ["https://sub.example.com/api/v1", "20210102030405", "302", "text/html"],
+        ["https://evil.example.net/path", "20210102030405", "200", "text/html"],
+    ]
+    response = MagicMock()
+    response.__enter__.return_value = response
+    response.__exit__.return_value = False
+    response.read.return_value = json.dumps(payload).encode()
+    with patch("aegis.tentacles.wayback.urllib.request.urlopen", return_value=response):
+        records = Wayback.urls("example.com")
+
+    assert len(records) == 2
+    assert records[0]["url"] == "https://example.com/admin/login"
+    assert records[1]["mime"] == "text/html"
