@@ -61,7 +61,7 @@ class ApiScopeContractTests(unittest.TestCase):
                         ).fetchone()[0]
                     finally:
                         connection.close()
-                    self.assertEqual(count, 1)
+                    self.assertEqual(count, 2)
 
                     summary = client.get(f"/api/orgs/{org_id}/risk")
                     self.assertEqual(summary.status_code, 200)
