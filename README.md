@@ -8,7 +8,7 @@ AEGIS — локальная agentless EASM-система: пассивное �
 
 1. **Operator-controlled execution.** Активные проверки запускаются только при явном выборе режима оператором. Scope-метки сохраняются как инвентарные данные, но временно не участвуют в разрешении или запрете выполнения; полноценная авторизация будет добавлена отдельным этапом.
 2. **Evidence-first.** Наблюдения хранят источник, время, confidence и ссылку/хэш доказательства. Повтор одинакового значения обновляет last_confirmed; новая запись появляется при изменении значения.
-3. **Passive first.** CT, DNS, RDAP/WHOIS, BGP/ASN, архивы и открытые репутационные источники дают первичную картину. Активные проверки включаются отдельным режимом запуска; scope-метки пока не ограничивают сбор и анализ.
+3. **Passive first.** CT, DNS, локальные IP→ASN/CVE/EPSS snapshots и открытые репутационные feeds дают первичную картину. Сетевые источники с пользовательскими квотами и per-object lookup API удаляются или заменяются локальными выгрузками. Активные проверки включаются отдельным режимом запуска; scope-метки пока не ограничивают сбор и анализ.
 4. **LLM is not the source of truth.** Ollama анализирует нормализованные данные и цитирует реальные asset/observation/finding IDs. LLM не создаёт факты и не запускает сетевые действия.
 5. **Local-first, no Docker.** Python, SQLite, FastAPI, React/Vite и необязательная локальная Ollama. Для работы ядра не требуются Redis, облачная БД или платная подписка.
 
@@ -54,7 +54,7 @@ Starter принимает несколько целей:
 - aegis/db.py — SQLite schema, миграции, observations, очередь.
 - aegis/scope.py — состояния scope, exclusions и журнал активных решений.
 - aegis/engine.py — реестр и исполнитель планов щупалец.
-- aegis/runner.py / aegis/jobs.py — сбор источников, scan runs и фоновые задачи.
+- aegis/runner.py / aegis/jobs.py — сбор источников, scan runs и фоновые задачи.\n- aegis/tentacles/local_vuln_db.py — локальные снимки NVD 2.0 и FIRST EPSS.\n- aegis/tentacles/local_ip_asn.py — локальная IPv4/IPv6 IPtoASN база.
 - aegis/store.py, aegis/graph.py, aegis/diff.py — граф, история, изменения.
 - aegis/ai_analyst.py, aegis/digest.py — локальный аналитик и цитируемые дайджесты.
 - aegis/risk_engine.py — explainable risk scoring.
