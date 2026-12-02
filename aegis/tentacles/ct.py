@@ -26,6 +26,7 @@ def fetch_json(
     timeout: float = 10.0,
     retries: int = 2,
     max_bytes: int = MAX_JSON_BYTES,
+    headers: dict[str, str] | None = None,
 ):
     """Fetch bounded JSON from a public HTTPS intelligence endpoint.
 
@@ -39,10 +40,16 @@ def fetch_json(
     max_bytes = max(1024, min(int(max_bytes), MAX_JSON_BYTES))
     attempts = max(1, min(int(retries) + 1, 4))
     timeout_value = max(1.0, min(float(timeout), 60.0))
-    headers = {
+    request_headers = {
         "User-Agent": getattr(config, "USER_AGENT", "AEGIS/0.2 (local-recon)"),
         "Accept": "application/json",
     }
+    if headers:
+        request_headers.update({
+            str(key): str(value)
+            for key, value in headers.items()
+            if key and value is not None
+        })
 
     for attempt in range(attempts):
         response = None
@@ -50,7 +57,7 @@ def fetch_json(
             response = requests.get(
                 url,
                 timeout=(min(5.0, timeout_value), timeout_value),
-                headers=headers,
+                headers=request_headers,
                 stream=True,
             )
             status = int(response.status_code)
