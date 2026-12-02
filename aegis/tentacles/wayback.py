@@ -1,55 +1,69 @@
-"""Пассивный источник: архивированные хосты из Wayback Machine CDX API."""
-import json, time, urllib.request, urllib.parse
+"""Passive archive discovery through the Internet Archive CDX API."""
+from __future__ import annotations
+
+import json
+import logging
+import time
+import urllib.parse
+import urllib.request
+from typing import Any
+
 from .. import config
-from ..tentacle import Tentacle
+from .base import BaseTentacle
 
-class Wayback(Tentacle):
-    """Passive collection of archived hosts via Wayback Machine CDX API."""
+log = logging.getLogger("aegis.tentacles.wayback")
+
+
+class Wayback(BaseTentacle):
+    """Collect archived hostnames without downloading archived page content."""
+
     name = "wayback"
-    active = False
+    mode = "passive"
 
-    def run(self, target: str):
-        """Return a list containing the set of archived hosts.
-
-        The ``value`` of the asset is expected to be a domain name.
-        """
-        return {}
+    def run(self, target: str) -> dict[str, Any]:
+        return {"wayback_hosts": sorted(self.hosts(target))}
 
     @staticmethod
-    def hosts(domain, retries=2):
-        url = (
-            f"https://web.archive.org/cdx/search/cdx?url={urllib.parse.quote('*.' + domain)}"
-            "&output=json&fl=original&collapse=urlkey&limit=3000"
-        )
-        err = None
-        for i in range(retries):
+    def hosts(domain: str, retries: int = 2, limit: int = 3000) -> set[str]:
+        root = str(domain).strip().lower().rstrip(".")
+        if not root or "/" in root or ":" in root:
+            return set()
+        query = {
+            "url": "*." + root,
+            "output": "json",
+            "fl": "original",
+            "collapse": "urlkey",
+            "limit": str(max(1, min(int(limit), 5000))),
+        }
+        url = "https://web.archive.org/cdx/search/cdx?" + urllib.parse.urlencode(query)
+        for attempt in range(max(1, min(int(retries), 4))):
             try:
-                req = urllib.request.Request(url, headers={"User-Agent": config.USER_AGENT})
-                rows = json.load(urllib.request.urlopen(req, timeout=20))
-                out = set()
-                for r in rows[1:] if rows else []:
-                    try:
-                        h = urllib.parse.urlparse(r[0] if isinstance(r, list) else r).hostname
-                    except Exception:
+                request = urllib.request.Request(
+                    url,
+                    headers={
+                        "User-Agent": config.USER_AGENT,
+                        "Accept": "application/json",
+                    },
+                )
+                with urllib.request.urlopen(request, timeout=20) as response:
+                    rows = json.load(response)
+                hosts: set[str] = set()
+                for row in rows[1:] if isinstance(rows, list) and rows else []:
+                    original = row[0] if isinstance(row, list) and row else row
+                    host = urllib.parse.urlparse(str(original)).hostname
+                    if not host:
                         continue
-                    if h and (h == domain or h.endswith("." + domain)):
-                        out.add(h.lower())
-                return out
-            except Exception as e:
-                err = e
-                print(f"[wayback] hosts error: {e!r}")
-                time.sleep(2 * (i + 1))
-        # If all retries fail, return an empty set to avoid blocking the scan.
+                    host = host.lower().rstrip(".")
+                    if host == root or host.endswith("." + root):
+                        hosts.add(host)
+                return hosts
+            except Exception as exc:
+                log.debug("Wayback CDX request failed for %s: %s", root, type(exc).__name__)
+                if attempt + 1 < max(1, min(int(retries), 4)):
+                    time.sleep(min(2 ** attempt, 4))
         return set()
 
-# Compatibility shim: tests patch ``aegis.tentacles.wayback.hosts``
-def hosts(*args, **kwargs):  # pragma: no cover
-    """Proxy to :class:`Wayback.hosts`.
 
-    The original API exposed ``hosts`` as a module‑level function.  The
-    refactor moved it into the :class:`Wayback` class, but the test suite
-    still patches the old location.  Providing this thin wrapper restores
-    backwards compatibility without changing the public interface of the
-    new implementation.
-    """
+def hosts(*args, **kwargs):
+    """Compatibility wrapper retained for the runner and existing integrations."""
     return Wayback.hosts(*args, **kwargs)
