@@ -561,7 +561,7 @@ def lookup(product: str, version: str = "", *, path: str | Path | None = None) -
     try:
         clauses = " AND ".join("description LIKE ?" for _ in terms)
         rows = connection.execute(
-            f"SELECT * FROM nvd_cve WHERE {clauses} ORDER BY COALESCE(last_modified,published) DESC LIMIT 100",
+            f"SELECT * FROM nvd_cve WHERE {clauses} ORDER BY COALESCE(last_modified,published) DESC",
             tuple("%" + term.replace("%", r"\%").replace("_", r"\_") + "%" for term in terms),
         ).fetchall()
         return [_record_from_row(row) for row in rows]
