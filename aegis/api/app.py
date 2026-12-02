@@ -271,6 +271,91 @@ def create_app() -> FastAPI:
         connection.commit()
         return {"seed_ok": True, "asset_id": asset_id, "scope": current_scope}
 
+    @app.get("/api/orgs/{org_id}/overview")
+    def overview(
+        org_id: int,
+        hours: float = Query(default=168, ge=1, le=8760),
+        connection=Depends(get_db),
+    ):
+        _org_or_404(connection, org_id)
+        scopes = {name: 0 for name in sorted(scope.STATES)}
+        for row in connection.execute(
+            "SELECT scope,COUNT(*) n FROM asset WHERE org_id=? GROUP BY scope", (org_id,)
+        ):
+            scopes[row["scope"]] = row["n"]
+        kinds = {
+            row["kind"]: row["n"] for row in connection.execute(
+                "SELECT kind,COUNT(*) n FROM asset WHERE org_id=? GROUP BY kind", (org_id,)
+            )
+        }
+        score, top = diff.risk(connection, org_id)
+        by_severity = {
+            row["severity"]: row["n"] for row in connection.execute(
+                """SELECT f.severity,COUNT(*) n FROM finding f JOIN asset a ON a.id=f.asset_id
+                   WHERE a.org_id=? AND f.state='open' GROUP BY f.severity""",
+                (org_id,),
+            )
+        }
+        last_scan = jobs.list_runs(connection, org_id=org_id, limit=1)
+        sources.ensure_registry(connection)
+        source_rows = sources.list_sources(connection)
+        since = time.time() - hours * 3600
+        events_count = connection.execute(
+            "SELECT COUNT(*) FROM change_event WHERE org_id=? AND created>=?",
+            (org_id, since),
+        ).fetchone()[0]
+        top_findings = [
+            _finding_dict(connection, row)
+            for row in connection.execute(
+                """SELECT f.*,a.value asset_value,a.kind asset_kind,a.scope asset_scope,a.org_id
+                   FROM finding f JOIN asset a ON a.id=f.asset_id
+                   WHERE a.org_id=? AND f.state='open'
+                   ORDER BY CASE f.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1
+                       WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END,f.id DESC LIMIT 8""",
+                (org_id,),
+            )
+        ]
+        events = [
+            dict(row) for row in connection.execute(
+                """SELECT e.*,a.value asset_value FROM change_event e
+                   LEFT JOIN asset a ON a.id=e.asset_id
+                   WHERE e.org_id=? ORDER BY e.created DESC LIMIT 12""",
+                (org_id,),
+            )
+        ]
+        today = int(time.time() // 86400 * 86400)
+        growth = []
+        for offset in range(13, -1, -1):
+            day_start = today - offset * 86400
+            count = connection.execute(
+                "SELECT COUNT(*) FROM asset WHERE org_id=? AND first_seen>=? AND first_seen<?",
+                (org_id, day_start, day_start + 86400),
+            ).fetchone()[0]
+            growth.append({"t": day_start, "new_assets": count})
+        ollama = ai_analyst.ollama_status()
+        return {
+            "org_id": org_id,
+            "assets_total": sum(scopes.values()),
+            "scopes": scopes,
+            "kinds": kinds,
+            "risk": {
+                "score": score, "level": _run_level(score),
+                "open_findings": sum(by_severity.values()),
+                "by_severity": by_severity,
+                "factors": [{"asset": value, "score": value_score} for value, value_score in top[:10]],
+            },
+            "changes_period": events_count,
+            "last_scan": last_scan[0] if last_scan else None,
+            "top_findings": top_findings,
+            "events": events,
+            "sources": {
+                "available": sum(int(row.get("available") or 0) for row in source_rows),
+                "total": len(source_rows),
+            },
+            "growth": growth,
+            "ollama": ollama,
+        }
+
     # Assets, temporal observations and relationship graph ----------------
     @app.get("/api/orgs/{org_id}/assets")
     def list_assets(
@@ -473,8 +558,6 @@ def create_app() -> FastAPI:
         allowed = {"open", "accepted", "resolved", "false_positive", "baseline"}
         if payload.state not in allowed:
             raise HTTPException(status_code=422, detail="Invalid finding state")
-        if payload.state == "accepted" and not payload.note.strip():
-            raise HTTPException(status_code=422, detail="A note is required when accepting a finding")
         connection.execute(
             "UPDATE finding SET state=?,note=? WHERE id=?",
             (payload.state, payload.note.strip(), finding_id),
@@ -645,7 +728,7 @@ def create_app() -> FastAPI:
                 connection, org_id, payload.kind, payload.pattern, payload.note
             )
             connection.commit()
-        except (ValueError, Exception) as exc:
+        except Exception as exc:
             connection.rollback()
             raise HTTPException(status_code=422, detail=f"Invalid exclusion: {exc}")
         return exclusions.list_exclusions(connection, org_id)
@@ -799,7 +882,7 @@ def create_app() -> FastAPI:
                 "attribution_conf", "first_seen", "last_seen",
             ])
             writer.writeheader()
-            writer.writerows(assets)
+            writer.writerows([{key: item.get(key) for key in writer.fieldnames} for item in assets])
             return PlainTextResponse(output.getvalue(), media_type="text/csv")
         raise HTTPException(status_code=422, detail="Report format must be json, csv or md")
 
