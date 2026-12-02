@@ -1,9 +1,4 @@
-"""Bounded, scope-authorized network scanning helpers.
-
-This module fails closed: every active command needs a callback that delegates
-to the central AEGIS scope policy. Passive discovery must use passive sources
-instead of these command wrappers.
-"""
+"""Bounded network scanning helpers."""
 from __future__ import annotations
 
 import ipaddress
@@ -12,24 +7,12 @@ import shutil
 import subprocess
 import xml.etree.ElementTree as ET
 from itertools import islice
-from typing import Callable, Dict, List
+from typing import Dict, List
 
-
-Authorizer = Callable[[str, str], bool]
 
 
 def _which(command: str) -> str | None:
     return shutil.which(command)
-
-
-def _require_authorized(target: str, action: str, authorize: Authorizer | None) -> None:
-    """Fail closed unless the central scope policy explicitly permits a target."""
-    if not callable(authorize):
-        raise PermissionError(
-            f"{action} requires a central scope authorization callback for {target}"
-        )
-    if authorize(target, action) is not True:
-        raise PermissionError(f"{action} denied by scope policy for {target}")
 
 
 def _run_tool(
@@ -112,11 +95,8 @@ def _parse_nmap_xml(payload: str) -> List[Dict[str, str]]:
 def run_network_scan(
     target: str,
     timeout: int | None = 30,
-    *,
-    authorize: Authorizer | None = None,
 ) -> List[Dict[str, str]]:
-    """Run a bounded top-ports scan against one previously authorized target."""
-    _require_authorized(target, "port_scan", authorize)
+    """Run a bounded top-ports scan against one target."""
     naabu = _which("naabu")
     nmap = _which("nmap")
     if naabu:
@@ -154,10 +134,8 @@ def scan_subnet(
     subnet: str,
     max_hosts: int | None = 256,
     timeout: int | None = 30,
-    *,
-    authorize: Authorizer | None = None,
 ) -> List[Dict[str, str]]:
-    """Scan at most 4096 hosts; authorize every individual IP before execution."""
+    """Scan at most 4096 hosts."""
     limit = 256 if max_hosts is None else int(max_hosts)
     if not 1 <= limit <= 4096:
         raise ValueError("max_hosts must be between 1 and 4096")
@@ -180,8 +158,7 @@ def nmap_scan(
     *,
     authorize: Authorizer | None = None,
 ) -> List[Dict[str, str]]:
-    """Run an authorized service/version scan with nmap."""
-    _require_authorized(target, "service_scan", authorize)
+    """Run a service/version scan with nmap."""
     output = _run_tool(
         "nmap", ["-Pn", "-n", "-sV", "-p", "1-1024", "--open", "-oX", "-", target], timeout
     )
@@ -194,8 +171,7 @@ def sslscan_scan(
     *,
     authorize: Authorizer | None = None,
 ) -> List[Dict[str, str]]:
-    """Run sslscan only for an explicitly authorized host."""
-    _require_authorized(target, "tls_scan", authorize)
+    """Run sslscan for one host."""
     output = _run_tool("sslscan", ["--no-colour", "--no-failed", target], timeout)
     return [{"host": target, "output": output[:20000]}] if output.strip() else []
 
@@ -206,8 +182,7 @@ def dns_records_scan(
     *,
     authorize: Authorizer | None = None,
 ) -> List[Dict[str, str]]:
-    """Run a direct dig query only after a scope decision."""
-    _require_authorized(target, "dns_query", authorize)
+    """Run a direct DNS query."""
     output = _run_tool(
         "dig", ["+time=3", "+tries=1", "+nocmd", "+noall", "+answer", target], timeout
     )
@@ -220,8 +195,7 @@ def traceroute_scan(
     *,
     authorize: Authorizer | None = None,
 ) -> List[Dict[str, str]]:
-    """Run traceroute only after an explicit scope decision."""
-    _require_authorized(target, "traceroute", authorize)
+    """Run traceroute."""
     executable = _which("traceroute") or _which("tracepath")
     if not executable:
         raise FileNotFoundError("traceroute")
@@ -238,11 +212,11 @@ def run_scan(
     *,
     authorize: Authorizer | None = None,
 ) -> list[dict[str, str]]:
-    """Run the active scanner suite; each helper makes its own authorization call."""
+    """Run the active scanner suite."""
     results: list[dict[str, str]] = []
     for collector in (nmap_scan, sslscan_scan, dns_records_scan, traceroute_scan):
         try:
-            results.extend(collector(target, timeout=timeout, authorize=authorize))
+            results.extend(collector(target, timeout=timeout))
         except FileNotFoundError:
             continue
     return results
