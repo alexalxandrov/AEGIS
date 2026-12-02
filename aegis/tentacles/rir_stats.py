@@ -21,6 +21,7 @@ from .. import config
 
 NRO_DELEGATED_URL = "https://ftp.ripe.net/pub/stats/ripencc/nro-stats/latest/nro-delegated-stats"
 MAX_LINE_BYTES = 64 * 1024
+MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024
 
 
 def database_path(path=None) -> Path:
@@ -258,6 +259,10 @@ def sync(*, path=None, url=NRO_DELEGATED_URL, timeout=600.0, force=False) -> dic
                 if not chunk:
                     continue
                 total_bytes += len(chunk)
+                if total_bytes > MAX_DOWNLOAD_BYTES:
+                    raise ValueError("NRO/RIR delegated snapshot exceeds 512 MiB safety ceiling")
+                if __import__("shutil").disk_usage(target.parent).free < 256 * 1024 * 1024:
+                    raise OSError("insufficient free disk space for NRO/RIR snapshot")
                 digest.update(chunk)
                 stream.write(chunk)
         sha = digest.hexdigest()
