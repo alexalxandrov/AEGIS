@@ -9,7 +9,6 @@ from __future__ import annotations
 import ipaddress
 import logging
 from typing import Any
-from urllib.parse import quote, urlencode
 
 from .tentacles import ct, dns as dns_tentacle
 from . import config
@@ -102,39 +101,6 @@ def dns_records(domain: str) -> CollectorItems:
             errors.append(_source_error("dns", f"{record_type}: {type(exc).__name__}: {exc}"))
             log.debug("DNS %s lookup failed for %s: %s", record_type, domain, type(exc).__name__)
     return CollectorItems(result, errors)
-
-
-def domain_registration(domain: str) -> CollectorItems:
-    """Fetch RDAP registration metadata; call only when explicitly enabled."""
-    try:
-        lookup_name = registrable(domain)
-        if not lookup_name:
-            raise ValueError("domain is empty or invalid")
-        payload = ct.fetch_json(
-            "https://rdap.org/domain/" + quote(lookup_name, safe=".-")
-        )
-        if not isinstance(payload, dict):
-            raise ValueError("RDAP response must be a JSON object")
-        events = payload.get("events") or []
-        nameservers = payload.get("nameservers") or []
-        event_map = {
-            event.get("eventAction"): event.get("eventDate")
-            for event in events if isinstance(event, dict)
-        }
-        normalized = {
-            "registered": event_map.get("registration"),
-            "expires": event_map.get("expiration"),
-            "status": sorted(str(value) for value in (payload.get("status") or [])),
-            "ns": sorted(
-                str(item.get("ldhName") or "").lower()
-                for item in nameservers
-                if isinstance(item, dict) and item.get("ldhName")
-            ),
-        }
-        return CollectorItems([{"key": "rdap", "value": normalized}])
-    except Exception as exc:
-        log.warning("RDAP lookup failed for %s: %s", domain, type(exc).__name__)
-        return CollectorItems(source_errors=[_source_error("rdap", exc)])
 
 
 def ip_intelligence(
