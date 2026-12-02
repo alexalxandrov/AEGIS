@@ -23,6 +23,7 @@ AEGIS — локальная agentless EASM-система: пассивное �
     python -m pip install -r requirements.txt
     python starter.py --sync-local-asn
     python starter.py --sync-local-rir
+    python starter.py --sync-local-geoip
     python starter.py --sync-local-osv
     python starter.py --sync-local-intel-full
     python starter.py example.com --no-llm
@@ -62,6 +63,7 @@ Starter принимает несколько целей:
 - aegis/tentacles/local_vuln_db.py — локальные снимки NVD 2.0 и FIRST EPSS.
 - aegis/tentacles/local_ip_asn.py — локальная IPv4/IPv6 IPtoASN база.
 - aegis/tentacles/rir_stats.py — локальный индекс делегирования IPv4/IPv6/ASN по данным NRO/RIR.
+- aegis/tentacles/local_geoip.py — локальная DB-IP City Lite geolocation база (CC BY 4.0, обязательная атрибуция).
 - aegis/tentacles/local_osv_db.py — полная локальная OSV база по экосистемам и пакетам.
 - aegis/tentacles/ct_mirror.py — возобновляемое зеркало выбранных Certificate Transparency logs.
 - aegis/store.py, aegis/graph.py, aegis/diff.py — граф, история, изменения.
