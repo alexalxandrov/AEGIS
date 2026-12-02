@@ -32,8 +32,11 @@ class FakeClient:
         return False
 
     def get(self, url):
-        assert url == "https://example.com/robots.txt"
-        return FakeResponse(url, "User-agent: *\nDisallow: /private\nAllow: /")
+        if url == "https://example.com/robots.txt":
+            return FakeResponse(url, "User-agent: *\nDisallow: /private\nAllow: /")
+        if url == "https://example.com/sitemap.xml":
+            return FakeResponse(url, "", status_code=404, content_type="application/xml")
+        raise AssertionError("crawler requested unexpected URL: " + url)
 
     def stream(self, method, url):
         self.requested.append(url)
