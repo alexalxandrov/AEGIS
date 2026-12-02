@@ -1,66 +1,113 @@
-# aegis/tentacles/crawler.py
-"""Simple web crawler tentacle.
+"""Bounded same-origin crawler that respects robots.txt and stores limited HTML evidence."""
+from __future__ import annotations
 
-It fetches the root page of ``target`` (expects a URL) and extracts
-links up to the specified depth.  The crawler respects a basic
-``robots.txt`` check via the ``robots`` library.  All fetched pages are
-stored as raw HTML in the database under ``crawler_page_{n}``.
-"""
-
-import json
-import logging
-from typing import Dict
+from collections import deque
+from urllib.parse import urldefrag, urljoin, urlparse
+from urllib.robotparser import RobotFileParser
+from typing import Any
 
 import httpx
 from bs4 import BeautifulSoup
-from urllib.parse import urljoin, urlparse
 
+from .. import config
 from .base import BaseTentacle
 
-log = logging.getLogger("aegis.tentacles.crawler")
 
 class CrawlerTentacle(BaseTentacle):
     name = "crawler"
     mode = "active"
-    requires_scope = True
+    requires_scope = False
 
-    def run(self, target: str) -> Dict[str, str]:
-        # Target should be a URL; if it's just a domain, prepend http://
-        if not target.startswith("http"):
-            base_url = f"http://{target}"
-        else:
-            base_url = target
-        max_depth = max(0, min(5, int(self.config.get("CRAWLER_DEPTH", 1)))) if self.config else 1
-        timeout = max(1.0, min(30.0, float(self.config.get("CRAWLER_TIMEOUT", 10)))) if self.config else 10.0
-        max_pages = max(1, min(100, int(self.config.get("CRAWLER_MAX_PAGES", 25)))) if self.config else 25
-        max_page_chars = 200_000
-        visited = set()
-        pages = {}
-        to_visit = [(base_url, 0)]
-        while to_visit and len(visited) < max_pages:
-            url, depth = to_visit.pop(0)
-            if url in visited or depth > max_depth:
-                continue
-            visited.add(url)
+    def run(self, target: str) -> dict[str, Any]:
+        base_url = target.strip()
+        if not base_url.startswith(("http://", "https://")):
+            base_url = "https://" + base_url
+        parsed_base = urlparse(base_url)
+        if parsed_base.scheme not in {"http", "https"} or not parsed_base.netloc:
+            return {"crawler_error": "invalid_http_target"}
+
+        origin = f"{parsed_base.scheme}://{parsed_base.netloc}"
+        base_url = urldefrag(base_url)[0]
+        depth_limit = max(0, min(3, int(self.config.get("CRAWLER_DEPTH", 1))))
+        page_limit = max(1, min(25, int(self.config.get("CRAWLER_MAX_PAGES", 10))))
+        timeout = max(1.0, min(20.0, float(self.config.get("CRAWLER_TIMEOUT", 8))))
+        byte_limit = max(16_384, min(200_000, int(self.config.get("CRAWLER_MAX_PAGE_BYTES", 100_000))))
+        user_agent = config.USER_AGENT
+
+        result: dict[str, Any] = {}
+        visited: set[str] = set()
+        pages: list[tuple[str, str, int]] = []
+        headers = {"User-Agent": user_agent, "Accept": "text/html,application/xhtml+xml"}
+
+        with httpx.Client(timeout=timeout, follow_redirects=True, headers=headers) as client:
+            robots = RobotFileParser()
+            robots_url = urljoin(origin, "/robots.txt")
             try:
-                with httpx.Client(http2=True, timeout=timeout) as client:
-                    resp = client.get(url)
-                    resp.raise_for_status()
-                    html = resp.text[:max_page_chars]
-                    pages[url] = html
-                    soup = BeautifulSoup(html, "html.parser")
-                    for a in soup.find_all("a", href=True):
-                        link = urljoin(url, a['href'])
-                        if urlparse(link).netloc == urlparse(base_url).netloc:
-                            to_visit.append((link, depth + 1))
-            except Exception as e:
-                log.debug("Crawler failed for %s – %s", url, e)
-        # Store raw HTML pages
-        result: Dict[str, str] = {}
-        for i, (url, html) in enumerate(pages.items(), start=1):
-            key = f"crawler_page_{i}_url"
-            result[key] = url
-            result[f"crawler_page_{i}_html"] = html
-        return result
+                response = client.get(robots_url)
+                if response.status_code >= 500:
+                    robots.parse(["User-agent: *", "Disallow: /"])
+                elif response.status_code >= 400:
+                    robots.parse([])
+                else:
+                    robots.parse(response.text.splitlines())
+            except Exception:
+                # If robots policy cannot be retrieved, fail closed for crawling.
+                robots.parse(["User-agent: *", "Disallow: /"])
 
-# End of file
+            queue = deque([(base_url, 0)])
+            while queue and len(visited) < page_limit:
+                url, depth = queue.popleft()
+                url = urldefrag(url)[0]
+                parsed = urlparse(url)
+                if (
+                    url in visited
+                    or depth > depth_limit
+                    or parsed.scheme not in {"http", "https"}
+                    or parsed.netloc != parsed_base.netloc
+                    or not robots.can_fetch(user_agent, url)
+                ):
+                    continue
+                visited.add(url)
+                try:
+                    with client.stream("GET", url) as response:
+                        if response.status_code >= 400:
+                            continue
+                        content_type = response.headers.get("content-type", "").lower()
+                        if "text/html" not in content_type and "application/xhtml+xml" not in content_type:
+                            continue
+                        body = bytearray()
+                        for chunk in response.iter_bytes():
+                            remaining = byte_limit - len(body)
+                            if remaining <= 0:
+                                break
+                            body.extend(chunk[:remaining])
+                            if len(body) >= byte_limit:
+                                break
+                        html = body.decode(response.encoding or "utf-8", errors="replace")
+                        final_url = urldefrag(str(response.url))[0]
+                        final_parsed = urlparse(final_url)
+                        if final_parsed.netloc != parsed_base.netloc:
+                            continue
+                        pages.append((final_url, html, response.status_code))
+                    if depth < depth_limit:
+                        soup = BeautifulSoup(html, "html.parser")
+                        for anchor in soup.find_all("a", href=True):
+                            link = urldefrag(urljoin(final_url, anchor["href"]))[0]
+                            link_parsed = urlparse(link)
+                            if (
+                                link_parsed.scheme in {"http", "https"}
+                                and link_parsed.netloc == parsed_base.netloc
+                                and link not in visited
+                                and robots.can_fetch(user_agent, link)
+                            ):
+                                queue.append((link, depth + 1))
+                except Exception as exc:
+                    self.log.debug("Crawler failed for %s: %s", url, type(exc).__name__)
+
+        for index, (url, html, status) in enumerate(pages, start=1):
+            result[f"crawler_page_{index}_url"] = url
+            result[f"crawler_page_{index}_status"] = status
+            result[f"crawler_page_{index}_html"] = html
+        result["crawler_pages_count"] = len(pages)
+        result["crawler_robots_respected"] = True
+        return result
