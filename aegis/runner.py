@@ -891,6 +891,83 @@ def run_org(
                     })
                     logger.exception("NVD CPE enrichment failed for %s", cpe_row["value"])
 
+    # Public government advisories: CISA KEV + CISA alerts + NSA public
+    # advisory catalogue. This is global source intelligence, not a target scan.
+    if real_sources and _source_enabled(enabled_sources, "gov_advisories"):
+        feed_id, feed_created = _insert_asset(
+            conn, org_id, "intel_feed", "government-advisories", scope="THIRD_PARTY"
+        )
+        if feed_created:
+            total_stats["assets_new"] += 1
+        previous = conn.execute(
+            """SELECT id,last_confirmed FROM observation
+               WHERE asset_id=? AND source='gov_advisories' AND key='public_advisories'
+               ORDER BY id DESC LIMIT 1""",
+            (feed_id,),
+        ).fetchone()
+        now = time.time()
+        if previous is None or previous["last_confirmed"] is None or now - float(previous["last_confirmed"]) >= 12 * 3600:
+            try:
+                result = collectors.public_government_advisories(limit=500)
+                for error in getattr(result, "source_errors", []) or []:
+                    total_stats["source_errors"].append({
+                        "source": str(error.get("source") or "gov_advisories"),
+                        "error": str(error.get("error") or "SourceError"),
+                        "message": str(error.get("message") or "public advisory source failed")[:240],
+                    })
+                for item in result:
+                    key = str(item.get("key") or "public_advisories")
+                    payload = item.get("value")
+                    if not isinstance(payload, dict):
+                        continue
+                    if _observe(conn, feed_id, "gov_advisories", key, payload, allow_empty=True):
+                        total_stats["obs_new"] += 1
+                    evidence = conn.execute(
+                        """SELECT id FROM observation WHERE asset_id=?
+                           AND source='gov_advisories' AND key=?
+                           ORDER BY id DESC LIMIT 1""",
+                        (feed_id, key),
+                    ).fetchone()
+                    evidence_ids = [int(evidence["id"])] if evidence else []
+                    for record in (payload.get("kev") or [])[:500]:
+                        if not isinstance(record, dict):
+                            continue
+                        cve_value = str(record.get("cve") or "").upper()
+                        if not _CVE_HINT_RE.fullmatch(cve_value):
+                            continue
+                        cve_asset_id, created = _insert_asset(
+                            conn, org_id, "cve_hint", cve_value, scope="THIRD_PARTY"
+                        )
+                        if created:
+                            total_stats["assets_new"] += 1
+                        store.edge(
+                            conn, feed_id, cve_asset_id, "cisa_kev_listed",
+                            confidence=0.95, obs_ids=evidence_ids,
+                        )
+                    for record in (payload.get("advisories") or [])[:1000]:
+                        if not isinstance(record, dict):
+                            continue
+                        advisory_url = str(record.get("url") or "").strip()
+                        parsed_url = urllib.parse.urlparse(advisory_url)
+                        if parsed_url.scheme != "https" or not parsed_url.hostname:
+                            continue
+                        advisory_id, created = _insert_asset(
+                            conn, org_id, "advisory", advisory_url, scope="THIRD_PARTY"
+                        )
+                        if created:
+                            total_stats["assets_new"] += 1
+                        store.edge(
+                            conn, feed_id, advisory_id, "publishes_advisory",
+                            confidence=0.9, obs_ids=evidence_ids,
+                        )
+            except Exception as exc:
+                total_stats["source_errors"].append({
+                    "source": "gov_advisories",
+                    "error": type(exc).__name__,
+                    "message": str(exc)[:240],
+                })
+                logger.exception("Public government advisory collection failed")
+
     # Reverse DNS is passive metadata enrichment. Only globally routable
     # IPs are sent to public resolvers; private, loopback, link-local,
     # documentation and other special-purpose ranges are excluded.
