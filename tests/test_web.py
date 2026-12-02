@@ -1,6 +1,6 @@
 import unittest, threading, http.server
 from unittest.mock import patch
-from aegis import db, store, runner, diff
+from aegis import db, store, runner, diff, scope
 from aegis.tentacles import web
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
@@ -11,12 +11,15 @@ class T(unittest.TestCase):
         s = http.server.HTTPServer(("127.0.0.1", 0), H); threading.Thread(target=s.serve_forever, daemon=True).start()
         r = web.probe_http("127.0.0.1", s.server_port, 3); s.shutdown()
         self.assertEqual((r["status"], r["title"], r["server"], r["sec"]["xfo"], r["sec"]["hsts"]), (200, "Hi", "T/1", True, False))
-    def test_scope_is_informational(self):
+    def test_scope_gates_active_probes(self):
         c = db.connect(":memory:"); c.execute("INSERT INTO organization(name) VALUES('o')")
-        store.upsert_asset(c, 1, "domain", "a.test"); store.upsert_asset(c, 1, "domain", "b.test", scope="VERIFIED")
+        store.upsert_asset(c, 1, "domain", "a.test")
+        store.upsert_asset(c, 1, "domain", "b.test", scope="VERIFIED")
         called = []
         runner.probe_org(c, "o", log=lambda *_: 0, web_fn=lambda cn, a: called.append(a["value"]) or [])
-        self.assertEqual(called, ["a.test", "b.test"]); self.assertEqual(c.execute("SELECT count(*) FROM action_log WHERE allowed=0").fetchone()[0], 0)
+        self.assertEqual(called, ["b.test"])
+        self.assertEqual(c.execute("SELECT count(*) FROM action_log WHERE allowed=0").fetchone()[0], 1)
+        self.assertEqual(c.execute("SELECT count(*) FROM action_log WHERE allowed=1").fetchone()[0], 1)
     def test_findings(self):
         c = db.connect(":memory:"); a, _ = store.upsert_asset(c, 1, "domain", "a.test")
         store.observe(c, a, "web", "tls", {"valid": False, "error": "expired"})
@@ -72,7 +75,9 @@ class T(unittest.TestCase):
     def test_active_default_path_persists_http_tls_metadata(self):
         c = db.connect(":memory:")
         c.execute("INSERT INTO organization(name) VALUES('active')")
-        store.upsert_asset(c, 1, "domain", "localhost.test")
+        asset_id, _ = store.upsert_asset(c, 1, "domain", "localhost.test")
+        scope.set_scope(c, asset_id, scope.VERIFIED)
+        c.commit()
         with patch(
             "aegis.tentacles.web.probe_https",
             return_value={
