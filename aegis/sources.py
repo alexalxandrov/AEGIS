@@ -77,6 +77,14 @@ REGISTRY: List[Dict[str, Any]] = [
         "meta": {"collector": "gov_advisories", "api_key_required": False},
     },
     {
+        "name": "Common Crawl", "category": "archive",
+        "mode": "passive", "requires_key": 0,
+        "url": "https://index.commoncrawl.org/collinfo.json",
+        "license_note": "Public web crawl index and data; respect robots, rate guidance and individual page rights",
+        "capabilities": ["historical-url-discovery", "archive-index", "mime-timestamps"],
+        "meta": {"collector": "common_crawl", "api_key_required": False, "cache_ttl_seconds": 604800},
+    },
+    {
         "name": "CIRCL Vulnerability-Lookup", "category": "vulnerability-intelligence",
         "mode": "passive", "requires_key": 0,
         "url": "https://vulnerability.circl.lu/api/cve/CVE-2010-3333",
