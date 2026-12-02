@@ -134,6 +134,11 @@ def cached_email(email: str) -> List[dict]:
     return result
 
 
+def _source_enabled(enabled_sources: set[str] | None, name: str) -> bool:
+    """None keeps legacy all-source behavior; a set is an exact selection."""
+    return enabled_sources is None or name in enabled_sources
+
+
 def _run_source_checks(
     conn: sqlite3.Connection,
     asset_id: int,
@@ -149,6 +154,7 @@ def _run_source_checks(
     wb: bool,
     log: Callable | None,
     allow_active: bool = False,
+    enabled_sources: set[str] | None = None,
 ):
     """Internal helper that performs source checks for a single asset.
 
@@ -164,7 +170,7 @@ def _run_source_checks(
     org_row = cursor.fetchone()
     org_id = org_row["org_id"] if org_row else None
     asset = conn.execute("SELECT * FROM asset WHERE id=?", (asset_id,)).fetchone()
-    if ip_fn:
+    if ip_fn and _source_enabled(enabled_sources, "ripestat"):
         try:
             ip_res = ip_fn(value)
             for item in ip_res:
@@ -181,7 +187,7 @@ def _run_source_checks(
         except Exception as e:  # pragma: no cover - defensive
             logger.exception("IP callback failed: %s", e)
     # -- DOM callback (RDAP) -------------------------------------------------
-    if dom_fn:
+    if dom_fn and _source_enabled(enabled_sources, "rdap"):
         try:
             dom_res = dom_fn(value)
             for item in dom_res:
@@ -192,7 +198,7 @@ def _run_source_checks(
             logger.exception("DOM probe failed for %s: %s", value, e)
 
     # -- Certificate Transparency (passive) ---------------------------------
-    if ct_fn:
+    if ct_fn and _source_enabled(enabled_sources, "crt.sh"):
         try:
             ct_res = ct_fn(conn, asset) or []
             ct_payloads: Dict[str, Any] = {}
@@ -241,9 +247,9 @@ def _run_source_checks(
             logger.exception("CT collection failed for %s: %s", value, e)
 
     # -- Email policy checks (passive TXT lookups) -------------------------
-    if email_fn is None:
+    if _source_enabled(enabled_sources, "email_policy") and email_fn is None:
         email_fn = email_tentacle.check
-    if email_fn:
+    if email_fn and _source_enabled(enabled_sources, "email_policy"):
         try:
             email_res = email_fn(value)
             for k, v in email_res.items():
@@ -251,8 +257,8 @@ def _run_source_checks(
                     stats["obs_new"] += 1
         except Exception as e:  # pragma: no cover - defensive
             logger.exception("Email check failed for %s: %s", value, e)
-    # -- Web probe (active; only VERIFIED assets) ---------------------------
-    if allow_active and web_fn:
+    # -- Operator-selected active web probe ---------------------------------
+    if allow_active and _source_enabled(enabled_sources, "http_tls") and web_fn:
         try:
             web_res = web_fn(conn, asset)
             if isinstance(web_res, dict):
@@ -265,36 +271,37 @@ def _run_source_checks(
         except Exception as e:
             logger.exception("Web probe failed for %s: %s", value, e)
     # -- Brute‑force DNS lookup ---------------------------------------------
-    # Crawler (active; only VERIFIED assets)
-    if allow_active and crawler_fn:
+    # Crawler (active; operator-selected)
+    if allow_active and _source_enabled(enabled_sources, "crawler") and crawler_fn:
         try:
             crawler_fn(conn, asset)
         except Exception as e:
             logger.exception("Crawler failed for %s: %s", value, e)
     # DNS A lookup is passive inventory enrichment, not a port/service probe.
     # It runs for every domain seed even when no custom DNS callback is supplied.
-    try:
-        dns_result = cached_dns(
-            value, "A", tuple(getattr(config, "DNS_RESOLVERS", ()))
-        )
-        for ip in dns_result.get("values", []):
-            ip_asset_id, is_new = _insert_asset(
-                conn, org_id, "ip", ip, scope="THIRD_PARTY"
+    if _source_enabled(enabled_sources, "dns"):
+        try:
+            dns_result = cached_dns(
+                value, "A", tuple(getattr(config, "DNS_RESOLVERS", ()))
             )
-            if is_new:
-                stats["assets_new"] += 1
-            if _observe(conn, asset_id, "dns_A", ip, ip):
-                stats["obs_new"] += 1
-            cursor.execute(
-                "INSERT OR IGNORE INTO edge(src,dst,rel,first_seen,last_seen) VALUES(?,?,?,?,?)",
-                (asset_id, ip_asset_id, "resolves_to", time.time(), time.time()),
-            )
-    except Exception:
-        logger.exception("Passive DNS resolution failed for %s", value)
+            for ip in dns_result.get("values", []):
+                ip_asset_id, is_new = _insert_asset(
+                    conn, org_id, "ip", ip, scope="THIRD_PARTY"
+                )
+                if is_new:
+                    stats["assets_new"] += 1
+                if _observe(conn, asset_id, "dns_A", ip, ip):
+                    stats["obs_new"] += 1
+                cursor.execute(
+                    "INSERT OR IGNORE INTO edge(src,dst,rel,first_seen,last_seen) VALUES(?,?,?,?,?)",
+                    (asset_id, ip_asset_id, "resolves_to", time.time(), time.time()),
+                )
+        except Exception:
+            logger.exception("Passive DNS resolution failed for %s", value)
 
     # Optional passive DNS record collection. A/AAAA values become IP assets;
     # all other record types remain observations on the queried domain.
-    if dns_fn:
+    if dns_fn and _source_enabled(enabled_sources, "dns"):
         try:
             dns_res = dns_fn(conn, asset) or []
             for item in dns_res:
@@ -322,7 +329,7 @@ def _run_source_checks(
         except Exception as e:
             logger.exception("Passive DNS record collection failed for %s: %s", value, e)
 
-    if brute and allow_active:
+    if brute and allow_active and _source_enabled(enabled_sources, "dns"):
         try:
             for word in wordlist.WORDS:
                 sub = f"{word}.{value}"
@@ -341,7 +348,7 @@ def _run_source_checks(
         except Exception as e:
             logger.exception("Brute DNS failed for %s: %s", value, e)
 
-    if wb:
+    if wb and _source_enabled(enabled_sources, "wayback"):
         try:
             hosts = wayback.hosts(value)
             for host in hosts:
@@ -368,7 +375,7 @@ def _run_source_checks(
     # ------------------------------------------------------------------
     try:
         # Threat‑intelligence lookup – domain level
-        ti_data = ti.query_domain(value)
+        ti_data = ti.query_domain(value) if _source_enabled(enabled_sources, "threat_intel") else None
         if ti_data:
             if _observe(conn, asset_id, "ti_domain", "data", ti_data):
                 stats["obs_new"] += 1
@@ -377,7 +384,7 @@ def _run_source_checks(
 
     try:
         # Passive DNS – resolve domain to IPs
-        ips = passive_dns.lookup(value)
+        ips = passive_dns.lookup(value) if _source_enabled(enabled_sources, "passive_dns") else []
         if ips:
             for ip in ips:
                 if _observe(conn, asset_id, "dns_passive", "ip", ip):
@@ -385,7 +392,7 @@ def _run_source_checks(
     except Exception:
         logger.exception("Passive DNS lookup failed for %s", value)
 
-    if allow_active and web_fn is None:
+    if allow_active and _source_enabled(enabled_sources, "http_tls") and web_fn is None:
         try:
             tech = webscan.scan(value)
             if tech:
@@ -413,6 +420,7 @@ def run_org(
     log: Callable | None = None,
     allow_active: bool = False,
     real_sources: bool = False,
+    enabled_sources: set[str] | None = None,
 ):
     """Collect data for assets belonging to *org_name*. Active probes are opt-in.
 
@@ -428,11 +436,11 @@ def run_org(
         return {"obs_new": 0, "assets_new": 0}
     org_id = org_row["id"]
     if real_sources:
-        if ct_fn is None:
+        if _source_enabled(enabled_sources, "crt.sh") and ct_fn is None:
             ct_fn = lambda _conn, asset: collectors.certificate_names(asset["value"])
-        if dns_fn is None:
+        if _source_enabled(enabled_sources, "dns") and dns_fn is None:
             dns_fn = lambda _conn, asset: collectors.dns_records(asset["value"])
-        if dom_fn is None:
+        if _source_enabled(enabled_sources, "rdap") and dom_fn is None:
             dom_fn = collectors.domain_registration
     # Seeds are the operator's inventory entry point. Materialize them before
     # collection, without promoting unverified seeds into active scope.
@@ -468,6 +476,7 @@ def run_org(
             wb,
             log,
             allow_active=allow_active,
+            enabled_sources=enabled_sources,
         )
         total_stats["obs_new"] += stats["obs_new"]
         total_stats["assets_new"] += stats["assets_new"]
@@ -480,7 +489,15 @@ def run_org(
             (org_id,),
         ).fetchall()
         for ip_row in ip_rows[:max(0, int(limit))] if limit is not None else ip_rows:
-            for item in collectors.ip_intelligence(ip_row["value"]):
+            requested_ip_sources = None if enabled_sources is None else set(enabled_sources) & {"ripestat", "internetdb"}
+            if requested_ip_sources is not None and not requested_ip_sources:
+                continue
+            items = (
+                collectors.ip_intelligence(ip_row["value"])
+                if requested_ip_sources is None
+                else collectors.ip_intelligence(ip_row["value"], sources=requested_ip_sources)
+            )
+            for item in items:
                 key = str(item.get("key") or "intel")
                 if _observe(conn, ip_row["id"], "intel", key, item.get("value")):
                     total_stats["obs_new"] += 1
@@ -502,6 +519,7 @@ def probe_org(
     limit: int | None = None,
     log: Callable | None = None,
     real_sources: bool = False,
+    enabled_sources: set[str] | None = None,
 ):
     """Run passive and active collectors for all organization assets.
 
@@ -523,4 +541,5 @@ def probe_org(
         log=log,
         allow_active=True,
         real_sources=real_sources,
+        enabled_sources=enabled_sources,
     )
