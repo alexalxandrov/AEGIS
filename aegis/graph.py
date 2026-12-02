@@ -1,13 +1,10 @@
-"""Graph storage and history utilities.
+"""Temporal graph storage and as-of reconstruction utilities."""
+from __future__ import annotations
 
-The module defines a small helper class that manages an SQLite connection and
-creates a table for storing edge history.  It is intentionally lightweight –
-the project can grow the graph logic later without refactoring this file.
-"""
-
+import json
 import sqlite3
 import time
-from typing import Tuple
+from typing import Any
 
 
 class Graph:
@@ -16,7 +13,6 @@ class Graph:
         self._create_tables()
 
     def _create_tables(self) -> None:
-        """Create the graph edge history table if it does not exist."""
         self.conn.executescript(
             """
             CREATE TABLE IF NOT EXISTS graph_edge_history (
@@ -28,34 +24,86 @@ class Graph:
                 last_seen REAL NOT NULL,
                 UNIQUE(src, dst, rel)
             );
+            CREATE TABLE IF NOT EXISTS graph_edge_event (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                src INTEGER NOT NULL,
+                dst INTEGER NOT NULL,
+                rel TEXT NOT NULL,
+                observed_at REAL NOT NULL,
+                active INTEGER NOT NULL CHECK(active IN (0,1)),
+                confidence REAL NOT NULL DEFAULT 0.5,
+                obs_ids TEXT NOT NULL DEFAULT '[]'
+            );
+            CREATE INDEX IF NOT EXISTS ix_graph_edge_event_lookup
+                ON graph_edge_event(src,dst,rel,observed_at,id);
             """
         )
 
-    def add_edge(self, src: int, dst: int, rel: str) -> None:
-        """Insert or update an edge in the history table.
-
-        Parameters
-        ----------
-        src : int
-            Source asset ID.
-        dst : int
-            Destination asset ID.
-        rel : str
-            Relationship type.
-        """
-        t = time.time()
+    def add_edge(
+        self, src: int, dst: int, rel: str, *, confidence: float = 0.5,
+        obs_ids: list[int] | None = None, observed_at: float | None = None,
+    ) -> None:
+        """Record an edge sighting and update its latest-known timestamp."""
+        timestamp = time.time() if observed_at is None else float(observed_at)
+        confidence = max(0.0, min(1.0, float(confidence)))
+        evidence = json.dumps(sorted({int(value) for value in (obs_ids or [])}), separators=(",", ":"))
         self.conn.execute(
-            """
-            INSERT OR IGNORE INTO graph_edge_history (src, dst, rel, first_seen, last_seen)
-            VALUES (?, ?, ?, ?, ?)
-            """,
-            (src, dst, rel, t, t),
+            """INSERT INTO graph_edge_history(src,dst,rel,first_seen,last_seen)
+               VALUES(?,?,?,?,?)
+               ON CONFLICT(src,dst,rel) DO UPDATE SET last_seen=MAX(last_seen,excluded.last_seen)""",
+            (src, dst, rel, timestamp, timestamp),
         )
         self.conn.execute(
-            """
-            UPDATE graph_edge_history SET last_seen = ?
-            WHERE src = ? AND dst = ? AND rel = ?
-            """,
-            (t, src, dst, rel),
+            """INSERT INTO graph_edge_event(src,dst,rel,observed_at,active,confidence,obs_ids)
+               VALUES(?,?,?,?,1,?,?)""",
+            (src, dst, rel, timestamp, confidence, evidence),
         )
         self.conn.commit()
+
+    def remove_edge(self, src: int, dst: int, rel: str, *, observed_at: float | None = None) -> None:
+        """Record that a previously observed relation is no longer present."""
+        timestamp = time.time() if observed_at is None else float(observed_at)
+        current = self.conn.execute(
+            "SELECT 1 FROM edge WHERE src=? AND dst=? AND rel=?", (src, dst, rel)
+        ).fetchone()
+        historical = self.conn.execute(
+            "SELECT 1 FROM graph_edge_event WHERE src=? AND dst=? AND rel=? AND active=1 LIMIT 1",
+            (src, dst, rel),
+        ).fetchone()
+        if not current and not historical:
+            return
+        self.conn.execute(
+            """INSERT INTO graph_edge_event(src,dst,rel,observed_at,active)
+               VALUES(?,?,?,?,0)""",
+            (src, dst, rel, timestamp),
+        )
+        self.conn.execute("DELETE FROM edge WHERE src=? AND dst=? AND rel=?", (src, dst, rel))
+        self.conn.commit()
+
+    def edges_at(self, timestamp: float) -> list[dict[str, Any]]:
+        """Reconstruct the set of active edges at a Unix timestamp."""
+        rows = self.conn.execute(
+            """SELECT event.src,event.dst,event.rel,event.observed_at,
+                      event.confidence,event.obs_ids
+               FROM graph_edge_event AS event
+               WHERE event.id=(
+                   SELECT latest.id FROM graph_edge_event AS latest
+                   WHERE latest.src=event.src AND latest.dst=event.dst
+                     AND latest.rel=event.rel AND latest.observed_at<=?
+                   ORDER BY latest.observed_at DESC,latest.id DESC LIMIT 1
+               ) AND event.active=1
+               ORDER BY event.src,event.rel,event.dst""",
+            (float(timestamp),),
+        ).fetchall()
+        result = []
+        for row in rows:
+            item = dict(row)
+            try:
+                item["obs_ids"] = json.loads(item.get("obs_ids") or "[]")
+            except (TypeError, ValueError):
+                item["obs_ids"] = []
+            result.append(item)
+        return result
+
+
+__all__ = ["Graph"]
