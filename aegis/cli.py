@@ -39,8 +39,6 @@ def cmd_seed(a):
         value = a.value.strip().lower().rstrip(".")
         if not value:
             raise SystemExit("seed cannot be empty")
-        if a.verified and not a.authorization_note.strip():
-            raise SystemExit("--verified requires --authorization-note")
         asset_id, _ = db.insert_asset(connection, org_id, kind, value, scope.CANDIDATE)
         verified = False
         if a.verified:
@@ -262,8 +260,8 @@ def do_scan(org, hours=48, use_llm=True, limit=300, brute=False, active=False):
             connection, org, limit=limit, brute=brute,
             allow_active=active, wb=True, real_sources=True,
         )
-        # A regular scan is passive. Active probes are opt-in and still require
-        # the scope gate for every target immediately before network access.
+        # A regular scan is passive. Active probes are explicitly operator-selected;
+        # scope labels are informational and do not gate the collection.
         if active:
             result["active"] = runner.probe_org(connection, org)
         org_id = _org_id(connection, org)
@@ -397,7 +395,6 @@ def main():
     command.add_argument("kind", choices=["domain", "ip", "asn", "cidr"])
     command.add_argument("value")
     command.add_argument("--verified", action="store_true")
-    command.add_argument("--authorization-note", default="")
     command.set_defaults(f=cmd_seed)
 
     command = subparsers.add_parser("probe")
