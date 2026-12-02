@@ -60,6 +60,10 @@ class T(unittest.TestCase):
         events = [
             {"asset_id": second, "kind": "FORGED", "severity": "high",
              "text": "foreign evidence", "obs": [foreign_id]},
+            {"asset_id": first, "kind": "BOOL_ID", "severity": "high",
+             "text": "boolean is not an observation ID", "obs": [True]},
+            {"asset_id": first, "kind": "FLOAT_ID", "severity": "high",
+             "text": "float is not an observation ID", "obs": [float(foreign_id)]},
             {"asset_id": first, "kind": "UNBACKED", "severity": "info",
              "text": "no evidence", "obs": []},
         ]
