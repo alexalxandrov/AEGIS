@@ -53,7 +53,7 @@ class EngineTest(unittest.TestCase):
             first_asset,
             "TEST",
             "evidence validation",
-            json.dumps([first_observation, foreign_observation, 999999, "bad"]),
+            json.dumps([first_observation, foreign_observation, 999999, "bad", True, float(first_observation)]),
         )
         stored = self.engine.db.execute(
             "SELECT obs_ids FROM finding WHERE id=?", (finding_id,)
