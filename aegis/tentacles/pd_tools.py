@@ -66,16 +66,23 @@ def enrich_subfinder(c, org_id, org_name, limit=300):
     return new_total
 
 
-def probe_httpx(hosts, timeout=60):
-    """Активный httpx — вызывающий код обязан проверить scope."""
+def probe_httpx(hosts, timeout=60, *, authorize=None):
+    """Run active httpx probes only after per-host scope authorization."""
+    if not callable(authorize):
+        raise PermissionError("httpx requires a central scope authorization callback")
+    authorized_hosts = []
+    for host in hosts or []:
+        if authorize(str(host), "httpx") is not True:
+            raise PermissionError(f"httpx denied by scope policy for {host}")
+        authorized_hosts.append(str(host))
+    if not authorized_hosts:
+        return []
     if not available("httpx"):
         raise FileNotFoundError("httpx")
-    if not hosts:
-        return []
     # stdin list, JSON output
     p = subprocess.run(
         ["httpx", "-silent", "-json", "-timeout", "5", "-retries", "1"],
-        input="\n".join(hosts),
+        input="\n".join(authorized_hosts),
         capture_output=True,
         text=True,
         timeout=timeout,
