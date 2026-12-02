@@ -7,15 +7,20 @@ selected with --active. Scope labels are informational metadata only.
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
+import platform
+import shutil
+import socket
+import sqlite3
 import sys
 import time
 from pathlib import Path
 from tempfile import mkstemp
 from typing import Any
 
-from aegis import config, db
+from aegis import config, db, sources
 from aegis.engine import AEGISEngine
 from aegis.tentacles import (
     ActiveDNSBruteTentacle,
@@ -157,11 +162,140 @@ def main(
         engine.db.close()
 
 
+def doctor(*, network: bool = True) -> dict[str, Any]:
+    """Diagnose local runtime, dependencies, storage, binaries and public sources.
+
+    This command never imports or calls the AI/LLM subsystem and never probes
+    operator-supplied targets. Network checks use only fixed public fixtures
+    declared in the source registry.
+    """
+    started = time.time()
+    report: dict[str, Any] = {
+        "status": "ok",
+        "timestamp": started,
+        "python": {
+            "version": sys.version.split()[0],
+            "implementation": platform.python_implementation(),
+            "platform": platform.platform(),
+            "executable": sys.executable,
+        },
+        "checks": [],
+        "sources": [],
+        "database": {},
+        "summary": {"ok": 0, "warning": 0, "failed": 0},
+    }
+
+    def add(name: str, ok: bool, detail: str, severity: str = "failed") -> None:
+        level = "ok" if ok else severity
+        report["checks"].append({
+            "name": name, "status": level, "detail": str(detail)[:500],
+        })
+        report["summary"][level] += 1
+
+    # Python dependencies: import availability only; do not import AI modules.
+    modules = (
+        "fastapi", "uvicorn", "pydantic", "httpx", "requests", "bs4",
+        "dns", "whois", "yaml", "pytest",
+    )
+    for module in modules:
+        try:
+            available = importlib.util.find_spec(module) is not None
+        except (ImportError, ValueError):
+            available = False
+        add(f"python:{module}", available, "installed" if available else "not installed", "warning")
+
+    # Optional reconnaissance binaries; missing tools do not invalidate passive mode.
+    binaries = ("nmap", "naabu", "subfinder", "amass", "httpx", "nuclei", "katana", "gau", "waybackurls", "tlsx")
+    for binary in binaries:
+        path = shutil.which(binary)
+        add(f"binary:{binary}", bool(path), path or "not installed (optional)", "warning")
+
+    # Runtime configuration and filesystem checks.
+    try:
+        db_path = _data_path()
+        parent = db_path.parent
+        free_bytes = shutil.disk_usage(parent).free
+        add("storage:directory", parent.is_dir(), str(parent))
+        add("storage:writable", os.access(parent, os.W_OK), "data directory writable")
+        add("storage:free_space", free_bytes > 64 * 1024 * 1024, f"{free_bytes} bytes free", "warning")
+        report["database"]["path"] = str(db_path)
+        report["database"]["size_bytes"] = db_path.stat().st_size if db_path.exists() else 0
+        connection = db.connect(db_path)
+        try:
+            integrity = connection.execute("PRAGMA integrity_check").fetchone()[0]
+            add("database:integrity", integrity == "ok", str(integrity))
+            tables = {
+                row["name"] for row in connection.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                ).fetchall()
+            }
+            required = {
+                "organization", "seed", "asset", "observation", "edge",
+                "finding", "task", "scan_run", "scan_task", "source_registry",
+                "source_health", "risk_assessment",
+            }
+            missing = sorted(required - tables)
+            add("database:schema", not missing, "all core tables present" if not missing else "missing: " + ", ".join(missing))
+            report["database"]["tables"] = len(tables)
+            report["database"]["missing_core_tables"] = missing
+            report["database"]["journal_mode"] = connection.execute("PRAGMA journal_mode").fetchone()[0]
+            add("database:foreign_keys", bool(connection.execute("PRAGMA foreign_keys").fetchone()[0]), "SQLite foreign-key enforcement")
+        finally:
+            connection.close()
+    except Exception as exc:
+        add("database:open", False, f"{type(exc).__name__}: {exc}")
+
+    # Basic network stack diagnostics.
+    try:
+        socket.getaddrinfo("example.com", 443, type=socket.SOCK_STREAM)
+        add("network:dns", True, "system resolver resolved example.com")
+    except Exception as exc:
+        add("network:dns", False, f"{type(exc).__name__}: {exc}", "warning")
+    try:
+        import ssl
+        add("network:tls", bool(ssl.create_default_context()), "default TLS context available")
+    except Exception as exc:
+        add("network:tls", False, f"{type(exc).__name__}: {exc}")
+
+    # Public source diagnostics. Every check uses a fixed source fixture,
+    # never a user's seed or an arbitrary host.
+    if network:
+        for source in sources.REGISTRY:
+            try:
+                ok, note = sources.check_source(source, timeout=8.0)
+            except Exception as exc:
+                ok, note = False, f"{type(exc).__name__}: {exc}"
+            level = "ok" if ok else "warning"
+            report["sources"].append({
+                "name": source.get("name"),
+                "mode": source.get("mode", "passive"),
+                "status": level,
+                "detail": str(note)[:500],
+            })
+            report["summary"][level] += 1
+    else:
+        report["checks"].append({
+            "name": "sources:network",
+            "status": "warning",
+            "detail": "skipped by --doctor-no-network",
+        })
+        report["summary"]["warning"] += 1
+
+    failed = report["summary"]["failed"]
+    warnings = report["summary"]["warning"]
+    report["status"] = "failed" if failed else ("degraded" if warnings else "ok")
+    report["duration_seconds"] = round(time.time() - started, 3)
+    return report
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Run passive discovery, optionally including active collectors."
     )
-    parser.add_argument("targets", nargs="+", help="IP addresses or domain names")
+    parser.add_argument("targets", nargs="*", help="IP addresses or domain names")
+    parser.add_argument("--doctor", action="store_true", help="Run comprehensive local and public-source diagnostics")
+    parser.add_argument("--doctor-no-network", action="store_true", help="Skip external public-source health checks")
+    parser.add_argument("--doctor-json", action="store_true", help="Emit machine-readable doctor JSON only")
     parser.add_argument("--org", default="Local", help="Organization profile name")
     parser.add_argument(
         "--active", action="store_true",
@@ -174,6 +308,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 if __name__ == "__main__":
     args = parse_args()
     try:
+        if args.doctor:
+            result = doctor(network=not args.doctor_no_network)
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            raise SystemExit(0 if result["status"] != "failed" else 2)
+        if not args.targets:
+            raise SystemExit("Provide at least one target, or use --doctor")
         main(args.targets, active=args.active, no_llm=args.no_llm, organization=args.org)
     except KeyboardInterrupt:
         print("\nInterrupted", file=sys.stderr)
