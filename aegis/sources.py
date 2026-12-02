@@ -61,6 +61,14 @@ REGISTRY: List[Dict[str, Any]] = [
         "meta": {"fixture": "1.1.1.1"},
     },
     {
+        "name": "NVD", "category": "vulnerability-intelligence", "mode": "passive",
+        "requires_key": 0,
+        "url": "https://services.nvd.nist.gov/rest/json/cves/2.0?cpeName=cpe%3A2.3%3Aa%3Aapache%3Ahttp_server%3A2.4.58%3A%2A%3A%2A%3A%2A%3A%2A%3A%2A%3A%2A&isVulnerable=true&resultsPerPage=1",
+        "license_note": "NVD public CVE/CPE data; respect documented request limits",
+        "capabilities": ["CPE-applicability", "CVE", "CVSS-v2-v3-v4"],
+        "meta": {"collector": "nvd", "optional_api_key_env": "NVD_API_KEY"},
+    },
+    {
         "name": "WHOIS", "category": "registration", "mode": "passive", "requires_key": 0,
         "url": "", "license_note": "WHOIS server policies and registrar terms apply",
         "capabilities": ["registration"], "meta": {"dependency": "python-whois"},
