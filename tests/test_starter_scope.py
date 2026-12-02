@@ -33,7 +33,7 @@ class FakeActive(BaseTentacle):
 
 
 class StarterScopeTests(unittest.TestCase):
-    def test_loopback_verified_public_resolvers_candidate_and_active_gated(self):
+    def test_multiple_targets_are_not_gated_by_scope(self):
         old_data_dir, old_db_path = starter.config.DATA_DIR, starter.config.DB_PATH
         FakeActive.called_targets.clear()
         try:
@@ -63,25 +63,26 @@ class StarterScopeTests(unittest.TestCase):
 
                     with contextlib.redirect_stdout(io.StringIO()):
                         active = starter.main(targets, active=True, no_llm=True)
-                    self.assertEqual(FakeActive.called_targets, ["127.0.0.1"])
-                    self.assertEqual(active["active_succeeded"], 1)
-                    self.assertEqual(active["active_denied_or_failed"], 2)
+                    self.assertEqual(
+                        FakeActive.called_targets,
+                        ["127.0.0.1", "1.1.1.1", "8.8.8.8"],
+                    )
+                    self.assertEqual(active["active_succeeded"], 3)
+                    self.assertEqual(active["active_denied_or_failed"], 0)
 
                     connection = db.connect(os.path.join(tmp, "aegis.db"))
                     try:
                         rows = {
                             row["value"]: row["scope"]
-                            for row in connection.execute(
-                                "SELECT value,scope FROM asset"
-                            )
+                            for row in connection.execute("SELECT value,scope FROM asset")
                         }
-                        self.assertEqual(rows["127.0.0.1"], scope.VERIFIED)
+                        self.assertEqual(rows["127.0.0.1"], scope.CANDIDATE)
                         self.assertEqual(rows["1.1.1.1"], scope.CANDIDATE)
                         self.assertEqual(rows["8.8.8.8"], scope.CANDIDATE)
-                        denied = connection.execute(
-                            "SELECT COUNT(*) FROM action_log WHERE allowed=0"
-                        ).fetchone()[0]
-                        self.assertGreaterEqual(denied, 2)
+                        self.assertEqual(
+                            connection.execute("SELECT COUNT(*) FROM action_log WHERE allowed=0").fetchone()[0],
+                            0,
+                        )
                     finally:
                         connection.close()
         finally:
