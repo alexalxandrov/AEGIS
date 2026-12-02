@@ -531,7 +531,14 @@ class UnifiedOllamaAgent:
             if not isinstance(message, dict):
                 raise AgentError("Ollama вернула некорректное сообщение.")
             tool_calls = message.get("tool_calls") or []
-            messages.append(message)
+            if tool_calls:
+                messages.append({
+                    "role": "assistant",
+                    "content": str(message.get("content") or ""),
+                    "tool_calls": tool_calls,
+                })
+            else:
+                messages.append({"role": "assistant", "content": str(message.get("content") or "")})
             if not tool_calls:
                 final_text = str(message.get("content") or "").strip()
                 break
