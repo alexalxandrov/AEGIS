@@ -247,7 +247,7 @@ def check_source(source: Dict[str, Any], timeout: float = 8.0) -> tuple[bool, st
                 f"selected CT logs={snapshot.get('logs_selected', 0)}, "
                 f"certificates={snapshot.get('certificates', 0)}, "
                 f"names={snapshot.get('names', 0)}, "
-                f"caught up={snapshot.get('complete_to_last_tree_head', False)}"
+                f"caught up={snapshot.get('complete_to_reported_tree_size', False)}"
             )
         except Exception as exc:
             return False, f"{type(exc).__name__}: {str(exc)[:160]}"
