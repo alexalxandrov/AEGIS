@@ -71,31 +71,13 @@ def cmd_seed(a):
 
 
 
-def cmd_archives(a):
-    from .tentacles import pd_tools
-    connection = db.connect()
-    results = {}
-    try:
-        org_id = _org_id(connection, a.org)
-        for source in a.sources:
-            try:
-                results[source] = pd_tools.enrich_archive_urls(
-                    connection, org_id, source,
-                    limit=a.limit, timeout=a.timeout,
-                )
-            except FileNotFoundError:
-                results[source] = {
-                    "assets_new": 0, "urls_seen": 0,
-                    "source_errors": [{
-                        "source": source,
-                        "error": "FileNotFoundError",
-                        "message": f"{source} binary is not installed",
-                    }],
-                }
-        connection.commit()
-        print(json.dumps(results, ensure_ascii=False, indent=2))
-    finally:
-        connection.close()
+def cmd_ct(a):
+    """Search locally mirrored Certificate Transparency names."""
+    from .tentacles import ct_mirror
+    result = ct_mirror.names_for_domain(a.domain)
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+
+
 
 
 def cmd_sbom_import(a):
@@ -179,40 +161,35 @@ def cmd_check(a):
     try:
         connection = db.connect()
         connection.close()
-        print("[ok] БД")
+        print("[ok] SQLite")
     except Exception as exc:
-        print("[!!] БД:", exc)
+        print("[!!] SQLite:", type(exc).__name__)
+
     try:
         response = urllib.request.urlopen(config.OLLAMA_URL + "/api/tags", timeout=3)
         names = [model["name"] for model in json.load(response).get("models", [])]
-        print("[ok] Ollama, модели:", ", ".join(names) or "нет (ollama pull ...)")
+        print("[ok] Ollama, models:", ", ".join(names) or "none (ollama pull ...)")
     except Exception as exc:
-        print("[--] Ollama недоступна:", type(exc).__name__)
-    checks = {
-        "crt.sh": "https://crt.sh/?q=example.com&output=json",
-        "RDAP": "https://rdap.org/domain/example.com",
-        "RIPEstat": "https://stat.ripe.net/data/as-overview/data.json?resource=AS3333",
-        "InternetDB": "https://internetdb.shodan.io/1.1.1.1",
-        "Wayback": "https://web.archive.org/cdx/search/cdx?url=example.com&limit=1",
-    }
+        print("[--] Ollama unavailable:", type(exc).__name__)
+
+    from . import sources
     connection = db.connect()
     try:
-        for name, url in checks.items():
+        sources.ensure_registry(connection)
+        for source in sources.REGISTRY:
+            name = str(source.get("name") or "unknown")
             try:
-                urllib.request.urlopen(
-                    urllib.request.Request(url, headers={"User-Agent": config.USER_AGENT}),
-                    timeout=config.HTTP_TIMEOUT,
-                )
-                ok, note = 1, ""
+                ok, note = sources.check_source(source, timeout=config.HTTP_TIMEOUT)
             except Exception as exc:
-                ok, note = 0, type(exc).__name__
+                ok, note = False, f"{type(exc).__name__}: {str(exc)[:180]}"
+            checked = __import__("time").time()
             connection.execute(
                 """INSERT INTO source_health(source,ok,checked,note) VALUES(?,?,?,?)
                    ON CONFLICT(source) DO UPDATE SET ok=excluded.ok,
                    checked=excluded.checked,note=excluded.note""",
-                (name, ok, __import__("time").time(), note),
+                (name, int(bool(ok)), checked, str(note)[:500]),
             )
-            print(f"[{'ok' if ok else '!!'}] {name} {note}")
+            print(f"[{'ok' if ok else '--'}] {name}: {note}")
         connection.commit()
     finally:
         connection.close()
@@ -225,7 +202,7 @@ def cmd_run(a):
     try:
         result = runner.run_org(
             connection, a.org, limit=a.limit,
-            brute=a.brute, wb=not a.no_wayback, allow_active=a.active,
+            brute=a.brute, wb=False, allow_active=a.active,
             real_sources=True,
         )
         connection.commit()
@@ -482,12 +459,9 @@ def main():
     command.add_argument("--verified", action="store_true")
     command.set_defaults(f=cmd_seed)
 
-    command = subparsers.add_parser("archives")
-    command.add_argument("org")
-    command.add_argument("--source", dest="sources", choices=["gau", "waybackurls"], action="append", required=True)
-    command.add_argument("--limit", type=int, default=1000)
-    command.add_argument("--timeout", type=int, default=75)
-    command.set_defaults(f=cmd_archives)
+    command = subparsers.add_parser("ct", help="Search the local Certificate Transparency mirror")
+    command.add_argument("domain", help="Root domain, e.g. example.com")
+    command.set_defaults(f=cmd_ct)
 
     command = subparsers.add_parser("sbom")
     sbom_subparsers = command.add_subparsers(dest="sbom_command", required=True)
@@ -514,7 +488,6 @@ def main():
     command.add_argument("--limit", type=int, default=300)
     command.add_argument("--brute", action="store_true")
     command.add_argument("--active", action="store_true")
-    command.add_argument("--no-wayback", action="store_true")
     command.set_defaults(f=cmd_run)
 
     subparsers.add_parser("assets").set_defaults(f=cmd_assets)
