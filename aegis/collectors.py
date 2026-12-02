@@ -17,7 +17,7 @@ from .tentacles import whois as whois_tentacle
 from .tentacles import gov_advisories as gov_advisories_tentacle
 from .tentacles import vulnerability_intel as vulnerability_intel_tentacle
 from .tentacles import open_feeds as open_feeds_tentacle
-from .tentacles import team_cymru as team_cymru_tentacle
+from .tentacles import local_ip_asn as local_ip_asn_tentacle
 from .tentacles import sslbl as sslbl_tentacle
 from .tentacles import osv as osv_tentacle
 
@@ -202,30 +202,30 @@ def public_feed_matches(ip_values, cache_dir=None) -> CollectorItems:
         log.warning("Public IOC feed collection failed: %s", type(exc).__name__)
         return CollectorItems(source_errors=[_source_error("public_feeds", exc)])
 
-def team_cymru_ip_mappings(ip_values) -> CollectorItems:
-    """Map a bounded IP inventory to public origin ASN/prefix metadata."""
+def local_ip_asn_mappings(ip_values) -> CollectorItems:
+    """Resolve a complete IP inventory against the local IPtoASN snapshot."""
     try:
-        payload = team_cymru_tentacle.lookup_many(ip_values, limit=250)
+        payload = local_ip_asn_tentacle.lookup_many(ip_values)
         items = [
-            {"key": "team_cymru", "asset_value": row["ip"], "value": row}
+            {"key": "local_ip2asn", "asset_value": row["ip"], "value": row}
             for row in (payload.get("items") or [])
             if isinstance(row, dict) and row.get("ip")
         ]
         for ip_value in (payload.get("unmapped") or []):
             items.append({
-                "key": "team_cymru",
+                "key": "local_ip2asn",
                 "asset_value": str(ip_value),
                 "value": {
                     "ip": str(ip_value),
                     "unmapped": True,
-                    "source": "team_cymru_ip_asn",
-                    "service": "Team Cymru IP-to-ASN Mapping",
+                    "source": "local_ip2asn",
+                    "service": "Local IPtoASN snapshot",
                 },
             })
         return CollectorItems(items, payload.get("source_errors") or [])
     except Exception as exc:
-        log.warning("Team Cymru bulk IP-to-ASN lookup failed: %s", type(exc).__name__)
-        return CollectorItems(source_errors=[_source_error("team_cymru", exc)])
+        log.warning("Local IP-to-ASN lookup failed: %s", type(exc).__name__)
+        return CollectorItems(source_errors=[_source_error("local_ip2asn", exc)])
 
 
 def domain_whois(domain: str) -> CollectorItems:
@@ -277,5 +277,5 @@ __all__ = [
     "CollectorItems", "certificate_names", "dns_records",
     "domain_whois",
     "cpe_vulnerabilities", "public_government_advisories",
-    "vulnerability_enrichment", "public_feed_matches", "osv_package_vulnerabilities", "sslbl_certificate_matches", "team_cymru_ip_mappings",
+    "vulnerability_enrichment", "public_feed_matches", "osv_package_vulnerabilities", "sslbl_certificate_matches", "local_ip_asn_mappings",
 ]
