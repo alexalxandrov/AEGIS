@@ -44,6 +44,7 @@ SQLite integrity/schema/foreign keys и доступность публичны�
 - OSV.dev — пакетная проверка зависимостей по PURL `pkg:ecosystem/name@version`; до 100 пакетов в одном querybatch, без ключей и аккаунта. Этот адаптер включится, когда в inventory появятся `package` assets; доменные/IP seed автоматически не превращаются в пакеты.
 - WHOIS — регистрационные метаданные без сохранения registrant/contact PII.
 - Amass и Subfinder — optional локальные бинарники в passive режиме; для отдельных провайдеров могут быть необязательные ключи.
+- Assetfinder — отдельный opt-in passive subdomain enumerator: запускает только `assetfinder --subs-only` для доменов seed, фильтрует все результаты до корневого домена и его поддоменов. API-ключи/аккаунт не требуются; бинарник устанавливается отдельно.
 - Локальный каталог обнаруживает 43 инструмента: Nmap, Naabu, Masscan, RustScan, Nuclei, httpx, dnsx, Subfinder, Amass, Katana, gau, waybackurls, tlsx, testssl.sh, WhatWeb, Nikto, ffuf, Feroxbuster, Gobuster, Dirsearch, Gowitness, Wafw00f, Sherlock, theHarvester, SpiderFoot, Assetfinder, Waymore, DNSRecon, DNSenum, Fierce, MassDNS, GoSpider, Hakrawler, ExifTool, Metagoofil, Unfurl, ASNmap, MapCIDR CDNCheck, Syft, Trivy, Grype и OSV-Scanner.
 
 Краулер соблюдает robots.txt, читает sitemap.xml, ограничивает обход исходным host,
