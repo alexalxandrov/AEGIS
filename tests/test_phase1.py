@@ -60,6 +60,16 @@ class T(unittest.TestCase):
         self.assertEqual(c.execute("SELECT count(*) FROM edge WHERE rel='certificate_name'").fetchone()[0],9)
 
 
+class ConfiguredDnsResolverTests(unittest.TestCase):
+    def test_cached_dns_uses_configured_resolvers_when_callers_pass_empty(self):
+        runner._dns_cache.clear()
+        with patch("aegis.runner.config.DNS_RESOLVERS", ("1.1.1.1", "8.8.8.8")), patch(
+            "aegis.runner.dns.resolve",
+            return_value={"values": ["192.0.2.7"], "errors": {}},
+        ) as resolve:
+            runner.cached_dns("example.com", "A", tuple())
+        resolve.assert_called_once_with("example.com", "A", ("1.1.1.1", "8.8.8.8"))
+
 class DnsCacheFailureTests(unittest.TestCase):
     def test_transient_resolver_errors_are_not_cached(self):
         runner._dns_cache.clear()
