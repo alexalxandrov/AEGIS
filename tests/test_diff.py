@@ -37,8 +37,8 @@ class T(unittest.TestCase):
         c.execute("INSERT INTO organization(name) VALUES('o')")
         a, _ = store.upsert_asset(c, 1, "domain", "x.com")
         c.execute("INSERT INTO seed(org_id,kind,value,verified) VALUES(1,'domain','x.com',0)")
-        store.observe(c, a, "email", "spf", None, allow_empty=True)
-        store.observe(c, a, "email", "dmarc", None, allow_empty=True)
+        store.observe(c, a, "email", "spf", {"status": "missing"}, allow_empty=True)
+        store.observe(c, a, "email", "dmarc", {"status": "missing"}, allow_empty=True)
         events = {event["kind"]: event for event in diff.static_checks(c, 1)}
         self.assertEqual(set(events), {"NO_SPF", "NO_DMARC"})
         for event in events.values():
