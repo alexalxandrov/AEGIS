@@ -176,9 +176,12 @@ per-IP or domain-registration branches.
 - Added tests for local IPtoASN import, IPv4/IPv6 matching, local-only lookup,
   atomic preservation of the previous database on failed refresh and graph
   provenance.
-- Added tests for persistent CT cache/stale fallback, local NVD/EPSS import and
-  complete OSV/Team-Cymru-replacement batching.
-- Added `.github/workflows/tests.yml` for Python compileall and pytest.
+- Added tests for persistent CT cache/stale fallback, local NVD/EPSS import,
+  complete OSV/IP-to-ASN batching, untruncated 205-result local CPE lookup,
+  untruncated 60-advisory package graph propagation and cache-aware doctor health checks.
+- Added `.github/workflows/tests.yml` for Python compileall and pytest, including
+  a manual `workflow_dispatch` trigger. The workflow is present but has not
+  produced a run visible to the connected GitHub status tools.
 - The GitHub connector returns no workflow runs and no combined status checks
   for the current draft PR head. The cleanup is not claimed CI-green. A clean
   local install and test execution remain required.
