@@ -47,6 +47,24 @@ FEEDS = (
         "attribution": "FireHOL and the respective upstream list maintainers",
     },
     {
+        "name": "Blocklist.de (48h attackers)",
+        "slug": "blocklist_de",
+        "url": "https://lists.blocklist.de/lists/all.txt",
+        "format": "ip",
+        "ttl": 30 * 60,
+        "description": "IPs reported attacking Blocklist.de customers and partners in the past 48 hours; community reports may include false positives",
+        "attribution": "Blocklist.de; list metadata says generated every 30 minutes",
+    },
+    {
+        "name": "SANS DShield Top IPs",
+        "slug": "dshield_topips",
+        "url": "https://feeds.dshield.org/feeds/topips.txt",
+        "format": "ip",
+        "ttl": 60 * 60,
+        "description": "Top 100 IP addresses observed by the DShield Internet Storm Center",
+        "attribution": "SANS Technology Institute / Internet Storm Center; do not resell data",
+    },
+    {
         "name": "ThreatHive",
         "slug": "threathive",
         "url": "https://threathive.net/hiveblocklist.txt",
@@ -165,6 +183,9 @@ def _feed_indicators(spec: dict, body: str) -> tuple[set[str], list[tuple[Any, s
             if not raw or raw.startswith(("#", ";")):
                 continue
             raw = raw.split(";", 1)[0].strip()
+            if spec["format"] == "ip":
+                # Some public IP feeds append reverse-DNS hostnames after tabs.
+                raw = raw.split()[0] if raw.split() else ""
             try:
                 if "/" in raw:
                     networks.append((ipaddress.ip_network(raw, strict=False), raw))
