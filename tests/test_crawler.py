@@ -33,7 +33,7 @@ class FakeClient:
 
     def get(self, url):
         assert url == "https://example.com/robots.txt"
-        return FakeResponse(url, "User-agent: *\nDisallow: /private")
+        return FakeResponse(url, "User-agent: *\nDisallow: /private\nAllow: /")
 
     def stream(self, method, url):
         self.requested.append(url)
