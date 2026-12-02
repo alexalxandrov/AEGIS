@@ -109,3 +109,24 @@ Do not mark AEGIS complete until all of the following pass on a clean machine an
 8. Ollama analysis is read-only, citation-validated and resistant to prompt injection from untrusted evidence.
 9. Main UI workflows, exports, error states and accessibility checks pass end-to-end.
 10. Python tests, static checks and frontend production build pass from a clean checkout.
+
+
+## Reconnaissance expansion (2026-12-02)
+
+- Added `starter.py --doctor`: Python/module and optional binary inventory, storage
+  writability/free space, SQLite integrity/core schema/foreign-key checks, DNS/TLS
+  diagnostics and per-source health checks against fixed public fixtures. It never
+  imports or invokes the AI/LLM subsystem and never scans user targets.
+- Added optional no-key public government intelligence: CISA KEV JSON, CISA Alerts RSS
+  and NSA public advisory catalogue metadata. KEV CVEs and advisory documents are
+  persisted as graph nodes with source-observation provenance and a 12-hour refresh cache.
+- Added optional WHOIS registration enrichment with seven-day cache; registrant and
+  contact PII are deliberately excluded. Nameserver discoveries become graph edges.
+- The browser helper delegates navigation to the AEGIS same-origin crawler. The crawler
+  now discovers sitemap URLs, allows configurable per-run page/depth limits, uses
+  GET-only requests, respects robots.txt, and refuses cross-origin redirects.
+- Shodan-like no-key coverage currently comes from Shodan InternetDB; this is a public
+  dataset lookup, not a replacement for Shodan's paid global scan index. Censys/Shodan
+  authenticated search APIs are not used. Publicly released CIA FOIA documents are a
+  separate historical-document corpus, not a live cyber threat feed.
+- No AI/LLM modules, prompts, model calls or AI API routes were modified in this pass.
