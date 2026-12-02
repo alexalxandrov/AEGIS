@@ -77,6 +77,37 @@ REGISTRY: List[Dict[str, Any]] = [
         "meta": {"collector": "gov_advisories", "api_key_required": False},
     },
     {
+        "name": "CIRCL Vulnerability-Lookup", "category": "vulnerability-intelligence",
+        "mode": "passive", "requires_key": 0,
+        "url": "https://vulnerability.circl.lu/api/cve/CVE-2010-3333",
+        "license_note": "Public lookup endpoints require no authentication; respect service policy",
+        "capabilities": ["CVE-record", "multi-source-advisories", "CWE", "CVSS"],
+        "meta": {"collector": "vuln_intel", "api_key_required": False},
+    },
+    {
+        "name": "FIRST EPSS", "category": "vulnerability-intelligence",
+        "mode": "passive", "requires_key": 0,
+        "url": "https://api.first.org/data/v1/epss?cve=CVE-2010-3333",
+        "license_note": "Public daily EPSS API; attribution requested; use lookup rather than bulk sync",
+        "capabilities": ["EPSS-probability", "EPSS-percentile", "daily-score"],
+        "meta": {"collector": "vuln_intel", "api_key_required": False},
+    },
+    {
+        "name": "Public IP reputation feeds", "category": "threat-intelligence",
+        "mode": "passive", "requires_key": 0,
+        "url": "https://feodotracker.abuse.ch/downloads/ipblocklist_recommended.json",
+        "license_note": "Feodo Tracker, Spamhaus DROP and ThreatHive public feeds; attribution/source terms apply",
+        "capabilities": ["botnet-c2-ip", "malicious-ip", "CIDR-reputation"],
+        "meta": {"collector": "public_feeds", "api_key_required": False},
+    },
+    {
+        "name": "Local OSS reconnaissance tools", "category": "local-tools",
+        "mode": "local", "requires_key": 0, "url": "",
+        "license_note": "Local open-source binaries; optional provider integrations may require credentials",
+        "capabilities": ["port-scanning", "passive-enumeration", "web-crawling", "tls-audit", "content-discovery"],
+        "meta": {"collector": "tool_catalog", "api_key_required": False},
+    },
+    {
         "name": "WHOIS", "category": "registration", "mode": "passive", "requires_key": 0,
         "url": "", "license_note": "WHOIS server policies and registrar terms apply",
         "capabilities": ["registration"], "meta": {"dependency": "python-whois"},
@@ -199,6 +230,13 @@ def _http_check(url: str, timeout: float) -> tuple[bool, str]:
 def check_source(source: Dict[str, Any], timeout: float = 8.0) -> tuple[bool, str]:
     """Check a source with a fixed public fixture, never an operator target."""
     name = str(source.get("name") or "")
+    if name == "Local OSS reconnaissance tools":
+        try:
+            from .tentacles.tool_catalog import installed
+            tools = installed()
+            return (True, f"{len(tools)} local OSS tools available") if tools else (False, "no optional reconnaissance binaries installed locally")
+        except Exception as exc:
+            return False, f"{type(exc).__name__}: {str(exc)[:160]}"
     if str(source.get("mode") or "passive") == "active":
         # Active source health is strictly local capability detection. Never
         # connect to an operator target or send a probe from this code path.
