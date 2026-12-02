@@ -161,9 +161,8 @@ def ask_with_tools(
         llm_fn = ai_analyst.llm.chat_json
     ctx = extended_context(c, org_id)
     system_prompt = _build_tool_system_prompt(tools)
-    user_prompt = "\n".join([
-        f"CONTEXT:\n{ '\n'.join(ctx) }\n\nQUESTION:\n{question[:4000]}"
-    ])
+    context_text = "\n".join(ctx)
+    user_prompt = "CONTEXT:\n" + context_text + "\n\nQUESTION:\n" + question[:4000]
     data = llm_fn(system_prompt, user_prompt)
     # Validate that the model returned the expected structure.
     if not isinstance(data, dict):
