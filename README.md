@@ -42,7 +42,7 @@ Starter принимает несколько целей:
 ## Локальная конфигурация
 
 - AEGIS_DATA — каталог БД и локальных данных (по умолчанию ./data).
-- AEGIS_HOST / AEGIS_PORT — адрес и порт UI/API (по умолчанию 127.0.0.1:8000).
+- AEGIS_HOST / AEGIS_PORT — адрес и порт локального API (по умолчанию 127.0.0.1:8000).
 - OLLAMA_URL — адрес локальной/домашней Ollama (по умолчанию http://127.0.0.1:11434).
 - AEGIS_MODEL — модель Ollama (по умолчанию gpt-oss:20b).
 - AEGIS_UA — честный User-Agent для HTTP-коллекторов.
@@ -58,7 +58,7 @@ Starter принимает несколько целей:
 - aegis/store.py, aegis/graph.py, aegis/diff.py — граф, история, изменения.
 - aegis/ai_analyst.py, aegis/digest.py — локальный аналитик и цитируемые дайджесты.
 - aegis/risk_engine.py — explainable risk scoring.
-- aegis/api/ и web/ — FastAPI и React/Vite UI.
+- aegis/api/ — локальный FastAPI backend; web/ сохранён в репозитории, но разработка UI/сайта отложена.
 
 ## Проверки
 
