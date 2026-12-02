@@ -231,16 +231,22 @@ def _rebuild_legacy_findings(conn: sqlite3.Connection) -> None:
 
 
 def _ensure_organization_created_default(conn: sqlite3.Connection) -> None:
-    """Ensure CLI/tests can create an organization without supplying timestamps."""
+    """Rebuild only when needed so inserts may omit the created timestamp."""
     if not _table_exists(conn, "organization"):
         return
     columns = _columns(conn, "organization")
     created = columns.get("created")
-    if created is None:
-        conn.execute("ALTER TABLE organization ADD COLUMN created REAL DEFAULT (CAST(strftime('%s','now') AS REAL))")
+    if created is not None and created["dflt_value"] is not None:
         return
-    if created["dflt_value"] is not None or not created["notnull"]:
-        return
+
+    # SQLite cannot ADD COLUMN with a non-constant default expression. Rebuild
+    # and copy rows instead; this also fixes nullable legacy created columns.
+    id_expr = "id" if "id" in columns else "NULL"
+    name_expr = "name" if "name" in columns else "''"
+    if "created" in columns:
+        created_expr = "COALESCE(created,CAST(strftime('%s','now') AS REAL))"
+    else:
+        created_expr = "CAST(strftime('%s','now') AS REAL)"
     conn.execute("ALTER TABLE organization RENAME TO organization_legacy_migration")
     conn.execute("""
         CREATE TABLE organization (
@@ -248,11 +254,10 @@ def _ensure_organization_created_default(conn: sqlite3.Connection) -> None:
             created REAL NOT NULL DEFAULT (CAST(strftime('%s','now') AS REAL))
         )
     """)
-    conn.execute("""
-        INSERT INTO organization(id,name,created)
-        SELECT id,name,COALESCE(created,CAST(strftime('%s','now') AS REAL))
-        FROM organization_legacy_migration
-    """)
+    conn.execute(
+        "INSERT INTO organization(id,name,created) "
+        f"SELECT {id_expr},{name_expr},{created_expr} FROM organization_legacy_migration"
+    )
     conn.execute("DROP TABLE organization_legacy_migration")
 
 
