@@ -96,6 +96,13 @@ REGISTRY: List[Dict[str, Any]] = [
         "license_note": "Operator-selected DNS wordlist enumeration",
         "capabilities": ["dns-wordlist"], "meta": {"check": "operator-selected"},
     },
+    {
+        "name": "Crawler", "category": "web-discovery", "mode": "active",
+        "requires_key": 0, "url": "",
+        "license_note": "Operator-selected same-origin crawl; robots.txt is enforced",
+        "capabilities": ["same-origin-links", "bounded-html-evidence"],
+        "meta": {"check": "operator-selected"},
+    },
 ]
 
 
