@@ -397,7 +397,7 @@ def sync_epss(*, path: str | Path | None = None, timeout: float = 120.0) -> dict
             first_line = text_stream.readline().strip()
             if first_line.startswith("#"):
                 date_match = re.search(r"score_date:([^,\s]+)", first_line)
-                model_match = re.search(r"model_version:([^,\\s]+)", first_line)
+                model_match = re.search(r"model_version:([^,\s]+)", first_line)
                 score_date = date_match.group(1) if date_match else ""
                 model_version = model_match.group(1) if model_match else ""
             else:
