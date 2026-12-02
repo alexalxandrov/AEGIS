@@ -44,6 +44,34 @@ def _connect(path=None):
             updated_at REAL NOT NULL
         )
     """)
+    # Convert development snapshots created with unpadded decimal text
+    # keys to the fixed-width sortable representation used by the current index.
+    has_ranges = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='rir_resource'"
+    ).fetchone()
+    key_format = conn.execute(
+        "SELECT value FROM rir_meta WHERE key='index_key_format'"
+    ).fetchone()
+    if has_ranges and (key_format is None or key_format["value"] != "fixed-width-decimal-v1"):
+        conn.execute("BEGIN IMMEDIATE")
+        for row in conn.execute(
+            "SELECT rowid,family,start_num,end_num FROM rir_resource"
+        ).fetchall():
+            width = 39 if int(row["family"]) in (4, 6) else 10
+            conn.execute(
+                "UPDATE rir_resource SET start_num=?,end_num=? WHERE rowid=?",
+                (
+                    str(int(row["start_num"])).zfill(width),
+                    str(int(row["end_num"])).zfill(width),
+                    row["rowid"],
+                ),
+            )
+        conn.execute(
+            """INSERT INTO rir_meta(key,value,updated_at) VALUES('index_key_format','fixed-width-decimal-v1',?)
+               ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at""",
+            (time.time(),),
+        )
+        conn.commit()
     conn.commit()
     return conn
 
@@ -202,6 +230,7 @@ def import_file(file_path, *, path=None, sha256=None) -> dict[str, Any]:
             "source_url": NRO_DELEGATED_URL,
             "sha256": sha256 or _file_sha256(source),
             "records": str(total),
+            "index_key_format": "fixed-width-decimal-v1",
             "ipv4": str(counts["ipv4"]),
             "ipv6": str(counts["ipv6"]),
             "asn": str(counts["asn"]),
