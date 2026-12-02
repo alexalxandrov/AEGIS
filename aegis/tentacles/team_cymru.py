@@ -1,8 +1,8 @@
 """Team Cymru public IP-to-ASN mapping via unauthenticated WHOIS TCP/43.
 
 The community service is free and requires no account or API key. Bulk
-requests are grouped by IP family and bounded; only globally routable
-inventory IPs are submitted. The result is routing metadata, not geolocation.
+requests are grouped by IP family and split into wire-safe chunks; all globally
+routable inventory IPs are processed. The result is routing metadata, not geolocation.
 """
 from __future__ import annotations
 
@@ -93,15 +93,24 @@ def _query_family(addresses: list[str], *, timeout: float = 12.0) -> list[dict[s
     return [by_ip[value] for value in addresses if value in by_ip]
 
 
-def lookup_many(addresses, *, limit: int = MAX_ADDRESSES, timeout: float = 12.0) -> dict[str, Any]:
-    """Bulk map up to 250 public IPv4/IPv6 addresses to origin ASN and prefix."""
+def lookup_many(addresses, *, limit: int | None = None, timeout: float = 12.0) -> dict[str, Any]:
+    """Map every unique public IP, splitting work into bounded wire batches.
+
+    `limit` is retained as a backwards-compatible batch-size parameter;
+    it never truncates the overall input inventory.
+    """
     normalized = []
+    seen = set()
     for value in addresses or []:
         ip_value = _normalize_ip(value)
-        if ip_value and ip_value not in normalized:
+        if ip_value and ip_value not in seen:
+            seen.add(ip_value)
             normalized.append(ip_value)
-        if len(normalized) >= max(1, min(int(limit), MAX_ADDRESSES)):
-            break
+
+    try:
+        batch_size = max(1, min(int(limit or MAX_ADDRESSES), MAX_ADDRESSES))
+    except (TypeError, ValueError):
+        batch_size = MAX_ADDRESSES
 
     result: dict[str, Any] = {
         "items": [],
@@ -109,24 +118,22 @@ def lookup_many(addresses, *, limit: int = MAX_ADDRESSES, timeout: float = 12.0)
         "source_errors": [],
         "sources": ["Team Cymru IP-to-ASN Mapping"],
     }
-    if not normalized:
-        return result
-
     for family in (4, 6):
         selected = [value for value in normalized if ipaddress.ip_address(value).version == family]
-        if not selected:
-            continue
-        try:
-            found = _query_family(selected, timeout=timeout)
-            result["items"].extend(found)
-            returned = {row["ip"] for row in found}
-            result["unmapped"].extend(value for value in selected if value not in returned)
-        except Exception as exc:
-            result["source_errors"].append({
-                "source": "team_cymru",
-                "error": type(exc).__name__,
-                "message": f"IPv{family} bulk query: {str(exc)[:200]}",
-            })
+        for offset in range(0, len(selected), batch_size):
+            batch = selected[offset:offset + batch_size]
+            try:
+                found = _query_family(batch, timeout=timeout)
+                result["items"].extend(found)
+                returned = {row["ip"] for row in found}
+                result["unmapped"].extend(value for value in batch if value not in returned)
+            except Exception as exc:
+                result["unmapped"].extend(batch)
+                result["source_errors"].append({
+                    "source": "team_cymru",
+                    "error": type(exc).__name__,
+                    "message": f"IPv{family} bulk batch {offset // batch_size + 1}: {str(exc)[:200]}",
+                })
     result["unmapped"].sort()
     return result
 
