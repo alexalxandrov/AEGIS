@@ -160,7 +160,15 @@ def _run_source_checks(
 
     It returns a stats dict with ``obs_new`` and ``assets_new`` counts.
     """
-    stats: Dict[str, int] = {"obs_new": 0, "assets_new": 0}
+    stats: Dict[str, Any] = {"obs_new": 0, "assets_new": 0, "source_errors": []}
+
+    def source_failed(source_name: str, error: Exception, message: str) -> None:
+        stats["source_errors"].append({
+            "source": source_name,
+            "error": type(error).__name__,
+            "message": str(error)[:240],
+        })
+        logger.exception(message)
     # Retrieve the organization ID for the current asset; this is required when
     # inserting new assets such as IPs discovered during the probe.  The asset
     # table contains the ``org_id`` column, but the ``_run_source_checks`` helper
@@ -185,7 +193,7 @@ def _run_source_checks(
                         if _observe(conn, asset_id, "bgp", ip_addr, ip_addr):
                             stats["obs_new"] += 1
         except Exception as e:  # pragma: no cover - defensive
-            logger.exception("IP callback failed: %s", e)
+            source_failed("ripestat", e, "IP callback failed")
     # -- DOM callback (RDAP) -------------------------------------------------
     if dom_fn and _source_enabled(enabled_sources, "rdap"):
         try:
@@ -195,7 +203,7 @@ def _run_source_checks(
                     if _observe(conn, asset_id, "rdap", item["key"], item["value"]):
                         stats["obs_new"] += 1
         except Exception as e:
-            logger.exception("DOM probe failed for %s: %s", value, e)
+            source_failed("rdap", e, f"DOM probe failed for {value}")
 
     # -- Certificate Transparency (passive) ---------------------------------
     if ct_fn and _source_enabled(enabled_sources, "crt.sh"):
@@ -243,7 +251,7 @@ def _run_source_checks(
                 if _observe(conn, asset_id, "ct", key, payload):
                     stats["obs_new"] += 1
         except Exception as e:
-            logger.exception("CT collection failed for %s: %s", value, e)
+            source_failed("crt.sh", e, f"CT collection failed for {value}")
 
     # -- Email policy checks (passive TXT lookups) -------------------------
     if _source_enabled(enabled_sources, "email_policy") and email_fn is None:
@@ -255,7 +263,7 @@ def _run_source_checks(
                 if _observe(conn, asset_id, "email", k, v):
                     stats["obs_new"] += 1
         except Exception as e:  # pragma: no cover - defensive
-            logger.exception("Email check failed for %s: %s", value, e)
+            source_failed("email_policy", e, f"Email check failed for {value}")
     # -- Operator-selected active web probe ---------------------------------
     if allow_active and _source_enabled(enabled_sources, "http_tls") and web_fn:
         try:
@@ -268,14 +276,14 @@ def _run_source_checks(
                 if _observe(conn, asset_id, "web", k, v):
                     stats["obs_new"] += 1
         except Exception as e:
-            logger.exception("Web probe failed for %s: %s", value, e)
+            source_failed("http_tls", e, f"Web probe failed for {value}")
     # -- Brute‑force DNS lookup ---------------------------------------------
     # Crawler (active; operator-selected)
     if allow_active and _source_enabled(enabled_sources, "crawler") and crawler_fn:
         try:
             crawler_fn(conn, asset)
         except Exception as e:
-            logger.exception("Crawler failed for %s: %s", value, e)
+            source_failed("crawler", e, f"Crawler failed for {value}")
     # DNS A lookup is passive inventory enrichment, not a port/service probe.
     # It runs for every domain seed even when no custom DNS callback is supplied.
     if _source_enabled(enabled_sources, "dns"):
@@ -293,7 +301,7 @@ def _run_source_checks(
                     stats["obs_new"] += 1
                 store.edge(conn, asset_id, ip_asset_id, "resolves_to")
         except Exception:
-            logger.exception("Passive DNS resolution failed for %s", value)
+            source_failed("dns", RuntimeError("DNS resolver failure"), f"Passive DNS resolution failed for {value}")
 
     # Optional passive DNS record collection. A/AAAA values become IP assets;
     # all other record types remain observations on the queried domain.
@@ -320,7 +328,7 @@ def _run_source_checks(
                     if _observe(conn, asset_id, "dns", key, value_data):
                         stats["obs_new"] += 1
         except Exception as e:
-            logger.exception("Passive DNS record collection failed for %s: %s", value, e)
+            source_failed("dns", e, f"Passive DNS record collection failed for {value}")
 
     if brute and allow_active and _source_enabled(enabled_sources, "dns"):
         try:
@@ -339,7 +347,7 @@ def _run_source_checks(
                 except Exception:
                     continue
         except Exception as e:
-            logger.exception("Brute DNS failed for %s: %s", value, e)
+            source_failed("dns", e, f"Brute DNS failed for {value}")
 
     if wb and _source_enabled(enabled_sources, "wayback"):
         try:
@@ -351,7 +359,7 @@ def _run_source_checks(
                 if _observe(conn, aid, "wayback", "hosts", host):
                     stats["obs_new"] += 1
         except Exception as e:  # pragma: no cover - defensive
-            logger.exception("Wayback failed for %s: %s", value, e)
+            source_failed("wayback", e, f"Wayback failed for {value}")
 
         # ------------------------------------------------------------------
         # Generic probe – simply record that a probe was attempted.  The
@@ -373,7 +381,7 @@ def _run_source_checks(
             if _observe(conn, asset_id, "ti_domain", "data", ti_data):
                 stats["obs_new"] += 1
     except Exception:
-        logger.exception("TI domain lookup failed for %s", value)
+        source_failed("threat_intel", RuntimeError("threat intelligence lookup failed"), f"TI domain lookup failed for {value}")
 
     try:
         # Passive DNS – resolve domain to IPs
@@ -383,7 +391,7 @@ def _run_source_checks(
                 if _observe(conn, asset_id, "dns_passive", "ip", ip):
                     stats["obs_new"] += 1
     except Exception:
-        logger.exception("Passive DNS lookup failed for %s", value)
+        source_failed("passive_dns", RuntimeError("passive DNS lookup failed"), f"Passive DNS lookup failed for {value}")
 
     if allow_active and _source_enabled(enabled_sources, "http_tls") and web_fn is None:
         try:
@@ -392,7 +400,7 @@ def _run_source_checks(
                 _observe(conn, asset_id, "web_tech", "data", tech)
                 stats["obs_new"] += 1
         except Exception:
-            logger.exception("Web scan failed for %s", value)
+            source_failed("http_tls", RuntimeError("HTTP/TLS scan failed"), f"Web scan failed for {value}")
 
     return stats
 
@@ -426,7 +434,7 @@ def run_org(
     cur.execute("SELECT id FROM organization WHERE name=?", (org_name,))
     org_row = cur.fetchone()
     if not org_row:
-        return {"obs_new": 0, "assets_new": 0}
+        return {"obs_new": 0, "assets_new": 0, "source_errors": []}
     org_id = org_row["id"]
     if real_sources:
         if _source_enabled(enabled_sources, "crt.sh") and ct_fn is None:
@@ -447,7 +455,7 @@ def run_org(
     ).fetchall()
     if limit is not None:
         assets = assets[:max(0, int(limit))]
-    total_stats: Dict[str, int] = {"obs_new": 0, "assets_new": 0}
+    total_stats: Dict[str, Any] = {"obs_new": 0, "assets_new": 0, "source_errors": []}
     for asset_row in assets:
         asset_id, kind, value, asset_scope = asset_row["id"], asset_row["kind"], asset_row["value"], asset_row["scope"]
         if kind == "ip":
@@ -473,6 +481,7 @@ def run_org(
         )
         total_stats["obs_new"] += stats["obs_new"]
         total_stats["assets_new"] += stats["assets_new"]
+        total_stats["source_errors"].extend(stats.get("source_errors", []))
 
     # IP enrichment is passive and uses public datasets only. The IP itself is
     # never contacted; its RIPEstat/InternetDB metadata is queried instead.
