@@ -177,7 +177,32 @@ def check_source(source: Dict[str, Any], timeout: float = 8.0) -> tuple[bool, st
     """Check a source with a fixed public fixture, never an operator target."""
     name = str(source.get("name") or "")
     if str(source.get("mode") or "passive") == "active":
-        return False, "active collectors are not target-probed by source health checks"
+        # Active source health is strictly local capability detection. Never
+        # connect to an operator target or send a probe from this code path.
+        if name == "HTTP/TLS probes":
+            return True, "Python HTTP/TLS probe modules available; no target request sent"
+        if name == "Network scan":
+            available = [tool for tool in ("naabu", "nmap") if shutil.which(tool)]
+            return (
+                (True, "local scanner binaries available: " + ", ".join(available))
+                if available else
+                (False, "neither naabu nor nmap is installed locally")
+            )
+        if name == "DNS brute":
+            if importlib.util.find_spec("dns") is None:
+                return False, "dnspython dependency is not installed locally"
+            return True, "dnspython dependency available; no DNS target query sent"
+        if name == "Crawler":
+            missing = [
+                module for module in ("httpx", "bs4")
+                if importlib.util.find_spec(module) is None
+            ]
+            return (
+                (False, "missing local dependencies: " + ", ".join(missing))
+                if missing else
+                (True, "crawler dependencies available; no target request sent")
+            )
+        return False, "no local capability check is defined; no target request sent"
     if name == "DNS":
         try:
             import dns.resolver
@@ -191,9 +216,6 @@ def check_source(source: Dict[str, Any], timeout: float = 8.0) -> tuple[bool, st
         return True, "python-whois dependency available; no WHOIS query sent"
     if name == "subfinder":
         return (True, "subfinder binary available") if shutil.which("subfinder") else (False, "subfinder binary is not installed")
-    if name == "Network scan":
-        available = [tool for tool in ("naabu", "nmap") if shutil.which(tool)]
-        return (True, "available: " + ", ".join(available)) if available else (False, "neither naabu nor nmap is installed")
     if name == "Email policy":
         try:
             import dns.resolver
@@ -245,10 +267,9 @@ def refresh(
     ensure_registry(conn, entries)
     if network:
         for source in entries:
-            if str(source.get("mode") or "passive") == "active":
-                ok, note = False, "active collector; health probe intentionally not run"
-            else:
-                ok, note = check_source(source, timeout=timeout)
+            # Passive services use fixed public fixtures; active collectors
+            # only inspect local dependencies/binaries and never probe targets.
+            ok, note = check_source(source, timeout=timeout)
             _save_health(conn, source["name"], ok, note, time.time())
         conn.commit()
     return list_sources(conn)
