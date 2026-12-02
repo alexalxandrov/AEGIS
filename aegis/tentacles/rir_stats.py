@@ -273,25 +273,29 @@ def sync(*, path=None, url=NRO_DELEGATED_URL, timeout=600.0, force=False) -> dic
         temporary.unlink(missing_ok=True)
 
 
+def _lookup_conn(conn, resource_type: str, family: int, value: int):
+    exists = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='rir_resource'"
+    ).fetchone()
+    if not exists:
+        raise RuntimeError("local RIR snapshot missing; run --sync-local-rir")
+    row = conn.execute(
+        """SELECT registry,country,resource_type,start_num,end_num,prefix,
+                  allocation_date,status,extensions
+           FROM rir_resource
+           WHERE resource_type=? AND family=? AND start_num<=?
+           ORDER BY length(start_num) DESC,start_num DESC LIMIT 1""",
+        (resource_type, family, str(value)),
+    ).fetchone()
+    if row is None or value > int(row["end_num"]):
+        return None
+    return dict(row)
+
+
 def _lookup(resource_type: str, family: int, value: int, *, path=None):
     conn = _connect(path)
     try:
-        exists = conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='rir_resource'"
-        ).fetchone()
-        if not exists:
-            raise RuntimeError("local RIR snapshot missing; run --sync-local-rir")
-        row = conn.execute(
-            """SELECT registry,country,resource_type,start_num,end_num,prefix,
-                      allocation_date,status,extensions
-               FROM rir_resource
-               WHERE resource_type=? AND family=? AND start_num<=?
-               ORDER BY length(start_num) DESC,start_num DESC LIMIT 1""",
-            (resource_type, family, str(value)),
-        ).fetchone()
-        if row is None or value > int(row["end_num"]):
-            return None
-        return dict(row)
+        return _lookup_conn(conn, resource_type, family, value)
     finally:
         conn.close()
 
@@ -304,7 +308,9 @@ def lookup_ip(value: str, *, path=None) -> dict[str, Any] | None:
 
 
 def lookup_asn(value: int | str, *, path=None) -> dict[str, Any] | None:
-    text = str(value).upper().removeprefix("AS")
+    text = str(value).upper()
+    if text.startswith("AS"):
+        text = text[2:]
     asn = int(text)
     if not 0 <= asn <= 4294967295:
         raise ValueError("ASN is outside the 32-bit range")
@@ -313,19 +319,30 @@ def lookup_asn(value: int | str, *, path=None) -> dict[str, Any] | None:
 
 def lookup_many(ip_values, *, path=None) -> dict[str, Any]:
     items, unmapped, errors = [], [], []
-    for value in ip_values or []:
-        raw = str(value or "").strip()
-        try:
-            row = lookup_ip(raw, path=path)
-            if row is None:
-                unmapped.append(raw)
-            else:
-                items.append({"ip": raw, **row})
-        except Exception as exc:
-            errors.append({
-                "source": "local_rir_stats", "error": type(exc).__name__,
-                "message": str(exc)[:200], "ip": raw,
-            })
+    conn = _connect(path)
+    try:
+        for value in ip_values or []:
+            raw = str(value or "").strip()
+            try:
+                address = ipaddress.ip_address(raw)
+                if not address.is_global:
+                    unmapped.append(raw)
+                    continue
+                row = _lookup_conn(
+                    conn, "ipv4" if address.version == 4 else "ipv6",
+                    address.version, int(address),
+                )
+                if row is None:
+                    unmapped.append(raw)
+                else:
+                    items.append({"ip": raw, **row})
+            except Exception as exc:
+                errors.append({
+                    "source": "local_rir_stats", "error": type(exc).__name__,
+                    "message": str(exc)[:200], "ip": raw,
+                })
+    finally:
+        conn.close()
     return {
         "items": items,
         "unmapped": unmapped,
