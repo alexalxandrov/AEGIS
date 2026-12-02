@@ -231,7 +231,7 @@ class ScanSourceSelectionTests(unittest.TestCase):
         passive = jobs._default_sources("passive")
         self.assertNotIn("network_scan", passive)
         self.assertNotIn("amass", passive)
-        self.assertTrue({"nvd", "gov_advisories", "common_crawl", "doh", "ipinfo", "vuln_intel", "osv_packages", "public_feeds"}.issubset(passive))
+        self.assertTrue({"nvd", "gov_advisories", "common_crawl", "doh", "ipinfo", "sslbl_cert", "vuln_intel", "osv_packages", "public_feeds"}.issubset(passive))
         self.assertIn("network_scan", jobs._default_sources("active"))
         self.assertIn("network_scan", jobs._default_sources("full"))
 
