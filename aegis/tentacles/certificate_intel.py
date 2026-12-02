@@ -20,6 +20,8 @@ from typing import Any, Callable, Iterable
 
 import dns.exception
 import dns.resolver
+import dns.reversename
+import dns.reversename
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes
 from cryptography.x509.oid import AuthorityInformationAccessOID, NameOID
@@ -74,6 +76,7 @@ def _connect(path=None) -> sqlite3.Connection:
             org_id INTEGER NOT NULL,
             certificate_id TEXT NOT NULL,
             fingerprint_sha256 TEXT,
+            fingerprint_sha1 TEXT,
             entry_sha256 TEXT NOT NULL,
             entry_type INTEGER NOT NULL,
             subject_dn TEXT NOT NULL DEFAULT '',
@@ -93,6 +96,9 @@ def _connect(path=None) -> sqlite3.Connection:
         CREATE INDEX IF NOT EXISTS ix_certificate_ct_fingerprint
             ON certificate_ct_inventory(org_id,fingerprint_sha256);
     """)
+    columns = {row["name"] for row in conn.execute("PRAGMA table_info(certificate_ct_inventory)")}
+    if "fingerprint_sha1" not in columns:
+        conn.execute("ALTER TABLE certificate_ct_inventory ADD COLUMN fingerprint_sha1 TEXT")
     conn.commit()
     return conn
 
@@ -354,6 +360,81 @@ def resolve_addresses(
     }
 
 
+def resolve_ptr(
+    ip: str,
+    *,
+    timeout: float = 5.0,
+    resolvers: Iterable[str] | None = None,
+) -> dict[str, Any]:
+    """Perform one reverse-DNS PTR lookup; returned names are graph-only."""
+    address = ipaddress.ip_address(str(ip))
+    resolver = dns.resolver.Resolver(configure=True)
+    nameservers = tuple(
+        str(value).strip()
+        for value in (resolvers if resolvers is not None else config.DNS_RESOLVERS)
+        if str(value).strip()
+    )
+    if nameservers:
+        resolver.nameservers = list(nameservers)
+    try:
+        answer = resolver.resolve(
+            dns.reversename.from_address(str(address)),
+            "PTR",
+            lifetime=float(timeout),
+            search=False,
+            raise_on_no_answer=False,
+        )
+        names = sorted({
+            str(item.to_text()).strip().lower().rstrip(".")
+            for item in (answer or [])
+            if str(item.to_text()).strip()
+        })
+        return {"names": names, "error": None, "resolver": ",".join(nameservers) if nameservers else "system"}
+    except (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer):
+        return {"names": [], "error": None, "resolver": ",".join(nameservers) if nameservers else "system"}
+    except Exception as exc:
+        return {
+            "names": [],
+            "error": f"{type(exc).__name__}: {str(exc)[:240]}",
+            "resolver": ",".join(nameservers) if nameservers else "system",
+        }
+
+
+def resolve_ptr(
+    ip: str,
+    *,
+    timeout: float = 5.0,
+    resolvers: Iterable[str] | None = None,
+) -> dict[str, Any]:
+    """Perform one reverse-DNS PTR lookup; returned names are graph-only."""
+    address = ipaddress.ip_address(str(ip))
+    resolver = dns.resolver.Resolver(configure=True)
+    nameservers = tuple(
+        str(value).strip()
+        for value in (resolvers if resolvers is not None else config.DNS_RESOLVERS)
+        if str(value).strip()
+    )
+    if nameservers:
+        resolver.nameservers = list(nameservers)
+    try:
+        answer = resolver.resolve(
+            dns.reversename.from_address(str(address)), "PTR",
+            lifetime=float(timeout), search=False, raise_on_no_answer=False,
+        )
+        names = sorted({
+            str(item.to_text()).strip().lower().rstrip(".")
+            for item in (answer or []) if str(item.to_text()).strip()
+        })
+        return {"names": names, "error": None,
+                "resolver": ",".join(nameservers) if nameservers else "system"}
+    except (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer):
+        return {"names": [], "error": None,
+                "resolver": ",".join(nameservers) if nameservers else "system"}
+    except Exception as exc:
+        return {"names": [], "error": f"{type(exc).__name__}: {str(exc)[:240]}",
+                "resolver": ",".join(nameservers) if nameservers else "system"}
+
+
 def _org_id(conn: sqlite3.Connection, org_name: str) -> int:
     conn.execute(
         "INSERT OR IGNORE INTO organization(name,created) VALUES(?,?)",
@@ -404,6 +485,23 @@ def _record_certificate_graph(
             conn, cert_asset_id, san_id, "certificate_san_domain",
             confidence=confidence, obs_ids=obs_ids,
         )
+    for organization in details.get("subject_organizations") or []:
+        organization = str(organization).strip()
+        if not organization:
+            continue
+        organization_id = _asset(conn, org_id, "organization_entity", organization)
+        store.edge(
+            conn, cert_asset_id, organization_id,
+            "certificate_subject_organization",
+            confidence=confidence, obs_ids=obs_ids,
+        )
+    issuer_dn = str(details.get("issuer_dn") or "").strip()
+    if issuer_dn:
+        issuer_id = _asset(conn, org_id, "certificate_issuer", issuer_dn)
+        store.edge(
+            conn, cert_asset_id, issuer_id, "certificate_issued_by",
+            confidence=confidence, obs_ids=obs_ids,
+        )
     for san_ip in details.get("san_ips") or []:
         try:
             normalized_ip = str(ipaddress.ip_address(san_ip))
@@ -443,12 +541,11 @@ def _record_certificate_graph(
 
 def _ingest_ct_records(
     conn: sqlite3.Connection, org_id: int, root: str, ct_path=None
-) -> tuple[int, set[str], set[str], set[str]]:
+) -> tuple[int, set[str], set[str]]:
     snapshot = ct_mirror.certificates_for_domain(root, path=ct_path)
     records = snapshot.get("certificates") or []
     in_scope_names: set[str] = {root}
     related_names: set[str] = set()
-    related_ips: set[str] = set()
     for record in records:
         san_names = [
             item["name"] for item in (record.get("names") or [])
@@ -458,7 +555,6 @@ def _ingest_ct_records(
             item["name"] for item in (record.get("names") or [])
             if item.get("name_kind") == "ip"
         ]
-        related_ips.update(san_ips)
         in_scope_names.update(
             value for value in san_names if _under_root(value, root)
         )
@@ -501,15 +597,16 @@ def _ingest_ct_records(
         now = time.time()
         conn.execute(
             """INSERT INTO certificate_ct_inventory(
-                   org_id,certificate_id,fingerprint_sha256,entry_sha256,entry_type,
-                   subject_dn,issuer_dn,serial_number,not_before,not_after,log_name,
+                   org_id,certificate_id,fingerprint_sha256,fingerprint_sha1,
+                   entry_sha256,entry_type,subject_dn,issuer_dn,serial_number,
+                   not_before,not_after,log_name,
                    log_operator,leaf_index,names_json,first_seen,last_seen,evidence_ref
-               ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+               ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                ON CONFLICT(org_id,certificate_id,log_name,leaf_index) DO UPDATE SET
                    names_json=excluded.names_json,last_seen=excluded.last_seen""",
             (
-                org_id, certificate_id, fingerprint, entry_hash,
-                int(record.get("entry_type") or 0), details["subject_dn"],
+                org_id, certificate_id, fingerprint, details.get("fingerprint_sha1"),
+                entry_hash, int(record.get("entry_type") or 0), details["subject_dn"],
                 details["issuer_dn"], details["serial_number"],
                 details["not_before"], details["not_after"],
                 str(record.get("log_name") or ""), str(record.get("operator") or ""),
@@ -532,7 +629,7 @@ def _ingest_ct_records(
                     conn, host_id, cert_id, "ct_certificate_observed",
                     confidence=0.99,
                 )
-    return len(records), in_scope_names, related_names, related_ips
+    return len(records), in_scope_names, related_names
 
 
 def _save_tls_result(
@@ -648,9 +745,65 @@ def _enrich_asn(conn: sqlite3.Connection, org_id: int, ip_values: Iterable[str])
     return edges
 
 
-def _enrich_geoip(
-    conn: sqlite3.Connection, org_id: int, ip_values: Iterable[str]
-) -> int:
+def _match_sslbl(
+    conn: sqlite3.Connection,
+    org_id: int,
+) -> dict[str, Any]:
+    """Match CT/live TLS SHA-1 fingerprints to cached public SSLBL listings."""
+    fingerprint_to_assets: dict[str, set[int]] = {}
+    for row in conn.execute(
+        """SELECT certificate_id,fingerprint_sha1 FROM certificate_ct_inventory
+           WHERE org_id=? AND fingerprint_sha1 IS NOT NULL""",
+        (org_id,),
+    ).fetchall():
+        fingerprint = str(row["fingerprint_sha1"]).lower()
+        asset_id = _asset(conn, org_id, "certificate", str(row["certificate_id"]))
+        fingerprint_to_assets.setdefault(fingerprint, set()).add(asset_id)
+
+    for row in conn.execute(
+        """SELECT details_json FROM certificate_current WHERE org_id=?""",
+        (org_id,),
+    ).fetchall():
+        try:
+            details = json.loads(row["details_json"] or "{}")
+        except (TypeError, ValueError):
+            continue
+        fingerprint = str(details.get("fingerprint_sha1") or "").lower()
+        sha256 = str(details.get("fingerprint_sha256") or "").lower()
+        if not fingerprint or not sha256:
+            continue
+        asset_id = _asset(conn, org_id, "certificate", "sha256:" + sha256)
+        fingerprint_to_assets.setdefault(fingerprint, set()).add(asset_id)
+
+    if not fingerprint_to_assets:
+        return {"matches": [], "feed": None, "source_errors": []}
+
+    from . import sslbl
+    result = sslbl.match_certificates(fingerprint_to_assets.keys())
+    feed_url = sslbl.FEED["url"]
+    for match in result.get("matches") or []:
+        fingerprint = str(match.get("sha1_fingerprint") or "").lower()
+        evidence = {
+            "source": "abuse.ch SSLBL",
+            "classification": "certificate fingerprint listed by SSLBL",
+            "interpretation": (
+                "This is a feed match, not proof that the current endpoint is compromised. "
+                "Check certificate reuse, endpoint ownership and independent evidence."
+            ),
+            **match,
+        }
+        for asset_id in fingerprint_to_assets.get(fingerprint, set()):
+            db.insert_observation(
+                conn, asset_id, "sslbl", "certificate_blacklist_match",
+                evidence, source_class="passive", confidence=0.75,
+                evidence_ref=feed_url,
+            )
+    conn.commit()
+    return result
+
+
+def _enrich_geoip(conn: sqlite3.Connection, org_id: int, ip_values: Iterable[str]) -> int:
+    """Attach offline GeoIP snapshot metadata to all mapped public IP assets."""
     unique_ips = sorted(set(ip_values))
     if not unique_ips:
         return 0
@@ -659,241 +812,70 @@ def _enrich_geoip(
         result = local_geoip.lookup_many(unique_ips)
     except Exception:
         return 0
-    inserted = 0
+    enriched = 0
     for item in result.get("items") or []:
         ip_value = str(item.get("ip") or "")
         if not ip_value:
             continue
         ip_id = _asset(conn, org_id, "ip", ip_value)
-        changed = db.insert_observation(
-            conn, ip_id, "certificate_intel", "geoip",
-            item, source_class="local", confidence=0.85,
-            evidence_ref=item.get("attribution_url") or "https://db-ip.com",
+        db.insert_observation(
+            conn, ip_id, "certificate_intel", "local_geoip",
+            item, source_class="local", confidence=0.8,
+            evidence_ref=item.get("attribution_url") or "https://db-ip.com/",
         )
-        inserted += int(changed)
-    return inserted
+        country = str(item.get("country_code") or "").strip().upper()
+        if country:
+            country_id = _asset(conn, org_id, "geo_country", country)
+            store.edge(conn, ip_id, country_id, "geolocated_in_country", confidence=0.8)
+        enriched += 1
+    return enriched
 
 
-def _correlate_sslbl(
-    conn: sqlite3.Connection,
-    org_id: int,
-    *,
-    enabled: bool = True,
-) -> dict[str, Any]:
-    """Match known leaf SHA-1 fingerprints with the TTL-cached public SSLBL feed."""
-    if not enabled:
-        return {"status": "skipped", "matches": 0, "source_errors": []}
-    fingerprint_map: dict[str, set[str]] = {}
-    rows = conn.execute(
-        """SELECT certificate_id,names_json FROM certificate_ct_inventory
-           WHERE org_id=?""",
-        (org_id,),
-    ).fetchall()
-    for row in rows:
+def _match_sslbl(conn: sqlite3.Connection, org_id: int) -> dict[str, Any]:
+    """Correlate certificate SHA-1 fingerprints to cached public SSLBL listings."""
+    fingerprint_to_assets: dict[str, set[int]] = {}
+    for row in conn.execute(
+        """SELECT certificate_id,fingerprint_sha1 FROM certificate_ct_inventory
+           WHERE org_id=? AND fingerprint_sha1 IS NOT NULL""", (org_id,)
+    ).fetchall():
+        fingerprint = str(row["fingerprint_sha1"]).lower()
+        asset_id = _asset(conn, org_id, "certificate", str(row["certificate_id"]))
+        fingerprint_to_assets.setdefault(fingerprint, set()).add(asset_id)
+    for row in conn.execute(
+        "SELECT details_json FROM certificate_current WHERE org_id=?", (org_id,)
+    ).fetchall():
         try:
-            payload = json.loads(row["names_json"] or "{}")
+            details = json.loads(row["details_json"] or "{}")
         except (TypeError, ValueError):
             continue
-        fingerprint = str(payload.get("fingerprint_sha1") or "").lower()
-        if len(fingerprint) == 40:
-            fingerprint_map.setdefault(fingerprint, set()).add(str(row["certificate_id"]))
-    current = conn.execute(
-        """SELECT fingerprint_sha256,details_json FROM certificate_current
-           WHERE org_id=? AND fingerprint_sha256 IS NOT NULL""",
-        (org_id,),
-    ).fetchall()
-    for row in current:
-        try:
-            payload = json.loads(row["details_json"] or "{}")
-        except (TypeError, ValueError):
-            continue
-        fingerprint = str(payload.get("fingerprint_sha1") or "").lower()
-        sha256 = str(row["fingerprint_sha256"] or "").lower()
-        if len(fingerprint) == 40 and len(sha256) == 64:
-            fingerprint_map.setdefault(fingerprint, set()).add("sha256:" + sha256)
-    if not fingerprint_map:
-        return {"status": "no-certificates", "matches": 0, "source_errors": []}
-    try:
-        from . import sslbl
-        result = sslbl.match_certificates(
-            fingerprint_map.keys(),
-            cache_dir=Path(config.DATA_DIR).expanduser() / "public_feeds",
-        )
-    except Exception as exc:
-        return {
-            "status": "unavailable", "matches": 0,
-            "source_errors": [{
-                "source": "sslbl_certificate_sha1",
-                "error": type(exc).__name__,
-                "message": str(exc)[:300],
-            }],
-        }
-    matches = result.get("matches") or []
-    for match in matches:
+        fingerprint = str(details.get("fingerprint_sha1") or "").lower()
+        sha256 = str(details.get("fingerprint_sha256") or "").lower()
+        if fingerprint and sha256:
+            asset_id = _asset(conn, org_id, "certificate", "sha256:" + sha256)
+            fingerprint_to_assets.setdefault(fingerprint, set()).add(asset_id)
+    if not fingerprint_to_assets:
+        return {"matches": [], "feed": None, "source_errors": []}
+    from . import sslbl
+    result = sslbl.match_certificates(fingerprint_to_assets.keys())
+    for match in result.get("matches") or []:
         fingerprint = str(match.get("sha1_fingerprint") or "").lower()
-        for certificate_id in fingerprint_map.get(fingerprint, set()):
-            cert_asset_id = _asset(conn, org_id, "certificate", certificate_id)
+        evidence = {
+            "source": "abuse.ch SSLBL",
+            "classification": "certificate fingerprint listed by SSLBL",
+            "interpretation": (
+                "A feed match is not proof that the present endpoint is compromised. "
+                "Check certificate reuse, endpoint ownership and independent evidence."
+            ),
+            **match,
+        }
+        for asset_id in fingerprint_to_assets.get(fingerprint, set()):
             db.insert_observation(
-                conn, cert_asset_id, "sslbl", "certificate_blacklist",
-                match, source_class="passive", confidence=0.9,
-                evidence_ref="https://sslbl.abuse.ch/blacklist/",
+                conn, asset_id, "sslbl", "certificate_blacklist_match",
+                evidence, source_class="passive", confidence=0.75,
+                evidence_ref=sslbl.FEED["url"],
             )
-            observation = conn.execute(
-                """SELECT id FROM observation WHERE asset_id=? AND source='sslbl'
-                   AND key='certificate_blacklist' ORDER BY id DESC LIMIT 1""",
-                (cert_asset_id,),
-            ).fetchone()
-            obs_ids = [int(observation["id"])] if observation else []
-            finding_text = (
-                "Certificate SHA-1 fingerprint is listed in abuse.ch SSLBL: "
-                + str(match.get("reason") or "listed certificate")
-            )
-            exists = conn.execute(
-                """SELECT id FROM finding WHERE asset_id=? AND kind='certificate_blacklist'
-                   AND text=? AND state='open' LIMIT 1""",
-                (cert_asset_id, finding_text),
-            ).fetchone()
-            if not exists:
-                conn.execute(
-                    """INSERT INTO finding(
-                           asset_id,kind,type,severity,state,text,description,obs_ids,
-                           created,confidence,evidence,proof_class
-                       ) VALUES(?,?,?,'high','open',?,?,?,?,?,?,?)""",
-                    (
-                        cert_asset_id, "certificate_blacklist",
-                        "tls_certificate_blacklist", finding_text,
-                        "Exact SHA-1 certificate fingerprint match in the cached public SSLBL feed.",
-                        json.dumps(obs_ids), time.time(), 0.9,
-                        json.dumps(match, ensure_ascii=False), "threat-intelligence",
-                    ),
-                )
     conn.commit()
-    return {
-        "status": "partial" if result.get("source_errors") else "checked",
-        "matches": len(matches),
-        "feed": result.get("feed"),
-        "source_errors": result.get("source_errors") or [],
-    }
-
-
-def _add_certificate_finding(
-    conn: sqlite3.Connection,
-    asset_id: int,
-    *,
-    kind: str,
-    severity: str,
-    text: str,
-    description: str,
-    evidence: dict[str, Any],
-    obs_ids: list[int],
-) -> bool:
-    existing = conn.execute(
-        """SELECT id FROM finding
-           WHERE asset_id=? AND kind=? AND text=? AND state='open' LIMIT 1""",
-        (asset_id, kind, text),
-    ).fetchone()
-    if existing:
-        return False
-    conn.execute(
-        """INSERT INTO finding(
-               asset_id,kind,type,severity,state,text,description,obs_ids,
-               created,confidence,evidence,proof_class
-           ) VALUES(?,?,?,?,'open',?,?,?,?,?,?,?)""",
-        (
-            asset_id, kind, kind, severity, text, description,
-            json.dumps(sorted(set(obs_ids))), time.time(), 0.95,
-            json.dumps(evidence, ensure_ascii=False, sort_keys=True, default=str),
-            "certificate-intelligence",
-        ),
-    )
-    return True
-
-
-def _evaluate_tls_findings(
-    conn: sqlite3.Connection,
-    asset_id: int,
-    details: dict[str, Any],
-    obs_ids: list[int],
-) -> int:
-    """Turn objective certificate defects into deduplicated review findings."""
-    count = 0
-    domain = str(details.get("domain") or "")
-    endpoint = str(details.get("endpoint_ip") or "")
-    until = details.get("not_after")
-    evidence = {
-        "domain": domain,
-        "endpoint_ip": endpoint,
-        "port": details.get("port", 443),
-        "fingerprint_sha256": details.get("fingerprint_sha256"),
-        "fingerprint_sha1": details.get("fingerprint_sha1"),
-        "issuer_dn": details.get("issuer_dn"),
-        "not_before": details.get("not_before"),
-        "not_after": until,
-        "verify_error": details.get("verify_error"),
-        "tls_version": details.get("tls_version"),
-        "signature_algorithm": details.get("signature_algorithm"),
-        "public_key_algorithm": details.get("public_key_algorithm"),
-        "public_key_size": details.get("public_key_size"),
-    }
-
-    if not details.get("verified"):
-        message = str(details.get("verify_error") or "system trust or hostname validation failed")
-        count += int(_add_certificate_finding(
-            conn, asset_id, kind="tls_certificate_verification",
-            severity="medium",
-            text=f"TLS certificate validation failed for {domain} ({endpoint})",
-            description=message,
-            evidence=evidence, obs_ids=obs_ids,
-        ))
-
-    remaining = details.get("days_remaining")
-    if isinstance(remaining, (int, float)):
-        if remaining < 0:
-            count += int(_add_certificate_finding(
-                conn, asset_id, kind="tls_certificate_expired",
-                severity="high",
-                text=f"TLS certificate is expired for {domain} ({endpoint})",
-                description=f"Certificate notAfter is {until}",
-                evidence=evidence, obs_ids=obs_ids,
-            ))
-        elif remaining <= 30:
-            count += int(_add_certificate_finding(
-                conn, asset_id, kind="tls_certificate_expiring",
-                severity="medium",
-                text=f"TLS certificate expires within 30 days for {domain} ({endpoint})",
-                description=f"Certificate expires in {remaining:.1f} days ({until})",
-                evidence=evidence, obs_ids=obs_ids,
-            ))
-    not_yet_valid = details.get("days_until_valid")
-    if isinstance(not_yet_valid, (int, float)) and not_yet_valid > 0:
-        count += int(_add_certificate_finding(
-            conn, asset_id, kind="tls_certificate_not_yet_valid",
-            severity="medium",
-            text=f"TLS certificate is not yet valid for {domain} ({endpoint})",
-            description=f"Certificate notBefore is {details.get('not_before')}",
-            evidence=evidence, obs_ids=obs_ids,
-        ))
-
-    key_algorithm = str(details.get("public_key_algorithm") or "").lower()
-    key_size = details.get("public_key_size")
-    if "rsa" in key_algorithm and isinstance(key_size, int) and key_size < 2048:
-        count += int(_add_certificate_finding(
-            conn, asset_id, kind="tls_weak_public_key",
-            severity="high",
-            text=f"TLS certificate uses an RSA key smaller than 2048 bits for {domain}",
-            description=f"Observed RSA key size: {key_size} bits",
-            evidence=evidence, obs_ids=obs_ids,
-        ))
-    signature = str(details.get("signature_algorithm") or "").casefold()
-    if "sha1" in signature or "md5" in signature:
-        count += int(_add_certificate_finding(
-            conn, asset_id, kind="tls_weak_signature_algorithm",
-            severity="medium",
-            text=f"TLS certificate uses a legacy signature algorithm for {domain}",
-            description=f"Observed signature algorithm: {details.get('signature_algorithm')}",
-            evidence=evidence, obs_ids=obs_ids,
-        ))
-    return count
+    return result
 
 
 def collect(
@@ -908,6 +890,7 @@ def collect(
     include_ct: bool = True,
     check_tls: bool = True,
     check_sslbl: bool = True,
+    check_ptr: bool = True,
     resolver_fn: Callable | None = None,
     probe_fn: Callable | None = None,
 ) -> dict[str, Any]:
@@ -928,17 +911,15 @@ def collect(
         names_by_root: dict[str, set[str]] = {root: {root} for root in normalized_roots}
         ct_count = 0
         related_domains: set[str] = set()
-        related_ips: set[str] = set()
         ct_complete: dict[str, bool] = {}
         for root in normalized_roots:
             if include_ct:
-                count, ct_names, related, ct_ip_values = _ingest_ct_records(
+                count, ct_names, related = _ingest_ct_records(
                     conn, org_id, root, ct_path=ct_path
                 )
                 ct_count += count
                 names_by_root[root].update(ct_names)
                 related_domains.update(related)
-                related_ips.update(ct_ip_values)
                 snapshot = ct_mirror.certificates_for_domain(root, path=ct_path)
                 ct_complete[root] = bool(snapshot.get("complete"))
             inventory = conn.execute(
@@ -973,11 +954,11 @@ def collect(
             "related_domains": len(related_domains),
             "related_ips": 0,
             "asn_edges_added": 0,
-            "geoip_observations_added": 0,
-            "sslbl_matches": 0,
-            "sslbl_status": "not_checked",
-            "sslbl_source_errors": [],
-            "findings_added": 0,
+            "geoip_enriched": 0,
+            "ptr_names": 0,
+            "sslbl_matches": [],
+            "sslbl_feed": None,
+            "sslbl_errors": [],
         }
         endpoint_ips: set[str] = set()
         if check_tls:
@@ -1012,14 +993,6 @@ def collect(
                         if not isinstance(details, dict):
                             raise TypeError("TLS probe must return a metadata dictionary")
                         details = dict(details)
-                        related_domains.update(
-                            value for value in (details.get("san_domains") or [])
-                            if isinstance(value, str)
-                        )
-                        related_ips.update(
-                            value for value in (details.get("san_ips") or [])
-                            if isinstance(value, str)
-                        )
                         details.setdefault("domain", domain)
                         details.setdefault("endpoint_ip", ip_value)
                         details.setdefault("port", int(port))
@@ -1029,41 +1002,19 @@ def collect(
                             conn, org_id, domain, ip_value, int(port), details
                         )
                         fingerprint = details.get("fingerprint_sha256")
-                        cert_asset_id = None
                         if fingerprint:
                             cert_id = "sha256:" + str(fingerprint).lower()
-                            cert_asset_id = _record_certificate_graph(
+                            _record_certificate_graph(
                                 conn, org_id, cert_id, details,
                                 source="tls_probe",
                                 evidence_ref=f"tls://{domain}:{port}@{ip_value}",
                                 domain=domain, endpoint_ip=ip_value,
                             )
-                        db.insert_observation(
+                        observation_changed = db.insert_observation(
                             conn, domain_id, "certificate_intel",
                             f"tls:{ip_value}:{port}", details,
                             source_class="active", confidence=0.99,
                             evidence_ref=f"tls://{domain}:{port}@{ip_value}",
-                        )
-                        domain_observation = conn.execute(
-                            """SELECT id FROM observation WHERE asset_id=?
-                               AND source='certificate_intel' AND key=?
-                               ORDER BY id DESC LIMIT 1""",
-                            (domain_id, f"tls:{ip_value}:{port}"),
-                        ).fetchone()
-                        certificate_observation = None
-                        if cert_asset_id is not None:
-                            certificate_observation = conn.execute(
-                                """SELECT id FROM observation WHERE asset_id=?
-                                   AND source='tls_probe' AND key='certificate_metadata'
-                                   ORDER BY id DESC LIMIT 1""",
-                                (cert_asset_id,),
-                            ).fetchone()
-                        evidence_ids = [
-                            int(item["id"]) for item in
-                            (domain_observation, certificate_observation) if item
-                        ]
-                        summary["findings_added"] += _evaluate_tls_findings(
-                            conn, cert_asset_id or domain_id, details, evidence_ids
                         )
                         summary["tls_endpoints_checked"] += 1
                         if details.get("verified"):
@@ -1099,23 +1050,52 @@ def collect(
                     if delay_seconds:
                         time.sleep(delay_seconds)
 
-        all_related_ips = set(endpoint_ips)
-        for raw_ip in related_ips:
-            try:
-                address = ipaddress.ip_address(raw_ip)
-                if address.is_global:
-                    all_related_ips.add(str(address))
-            except ValueError:
-                continue
-        summary["related_ips"] = len(all_related_ips)
-        summary["related_domains"] = len(related_domains)
-        summary["tls_related_ips"] = len(endpoint_ips)
-        summary["asn_edges_added"] = _enrich_asn(conn, org_id, all_related_ips)
-        summary["geoip_observations_added"] = _enrich_geoip(conn, org_id, all_related_ips)
-        sslbl_result = _correlate_sslbl(conn, org_id, enabled=check_sslbl)
-        summary["sslbl_matches"] = int(sslbl_result.get("matches") or 0)
-        summary["sslbl_status"] = sslbl_result.get("status")
-        summary["sslbl_source_errors"] = sslbl_result.get("source_errors") or []
+        ptr_names: set[str] = set()
+        if check_ptr:
+            for ip_value in sorted(endpoint_ips):
+                ptr_result = resolve_ptr(ip_value, timeout=timeout)
+                if ptr_result.get("error"):
+                    summary["dns_errors"].append({
+                        "ip": ip_value, "record_type": "PTR",
+                        "error": ptr_result["error"],
+                    })
+                ip_id = _asset(conn, org_id, "ip", ip_value)
+                for ptr_name in ptr_result.get("names") or []:
+                    try:
+                        ptr_domain = dns_history.normalize_domain(ptr_name)
+                    except ValueError:
+                        continue
+                    ptr_names.add(ptr_domain)
+                    ptr_id = _asset(conn, org_id, "domain", ptr_domain)
+                    changed = db.insert_observation(
+                        conn, ip_id, "certificate_intel", "reverse_dns_ptr",
+                        {"ip": ip_value, "ptr": ptr_domain,
+                         "resolver": ptr_result.get("resolver")},
+                        source_class="passive", confidence=0.9,
+                        evidence_ref=f"dns-ptr://{ip_value}",
+                    )
+                    obs = conn.execute(
+                        """SELECT id FROM observation WHERE asset_id=?
+                           AND source='certificate_intel' AND key='reverse_dns_ptr'
+                           ORDER BY id DESC LIMIT 1""",
+                        (ip_id,),
+                    ).fetchone()
+                    store.edge(
+                        conn, ip_id, ptr_id, "reverse_dns_name",
+                        confidence=0.9, obs_ids=[int(obs["id"])] if obs else [],
+                    )
+                if delay_seconds:
+                    time.sleep(delay_seconds)
+        summary["ptr_names"] = len(ptr_names)
+        summary["related_domains"] = len(related_domains | ptr_names)
+        summary["related_ips"] = len(endpoint_ips)
+        summary["asn_edges_added"] = _enrich_asn(conn, org_id, endpoint_ips)
+        summary["geoip_enriched"] = _enrich_geoip(conn, org_id, endpoint_ips)
+        if check_sslbl:
+            sslbl_result = _match_sslbl(conn, org_id)
+            summary["sslbl_matches"] = sslbl_result.get("matches") or []
+            summary["sslbl_feed"] = sslbl_result.get("feed")
+            summary["sslbl_errors"] = sslbl_result.get("source_errors") or []
         conn.commit()
         summary["certificate_current"] = int(conn.execute(
             "SELECT COUNT(*) FROM certificate_current WHERE org_id=?",
@@ -1129,7 +1109,7 @@ def collect(
             "SELECT COUNT(*) FROM certificate_ct_inventory WHERE org_id=?",
             (org_id,),
         ).fetchone()[0])
-        if summary["dns_errors"] or summary["tls_errors"] or summary["sslbl_source_errors"]:
+        if summary["dns_errors"] or summary["tls_errors"] or summary["sslbl_errors"]:
             summary["status"] = "partial"
         return summary
     finally:
@@ -1172,5 +1152,5 @@ def status(*, org_name: str = "Local", path=None) -> dict[str, Any]:
 
 __all__ = [
     "database_path", "certificate_metadata", "probe_tls_endpoint",
-    "resolve_addresses", "collect", "status",
+    "resolve_addresses", "resolve_ptr", "collect", "status",
 ]

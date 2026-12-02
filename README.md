@@ -63,6 +63,18 @@ relationships. OCSP/CRL endpoints are catalogued but not queried automatically.
 
 Run examples and evidence semantics are documented in RUN.md.
 
+## Certificate intelligence
+
+AEGIS enriches selected CT logs with X.509 metadata and correlates SAN domains
+and IPs into the temporal graph. The scoped --collect-intel bundle combines
+DNS history, CT ingestion, TLS leaf retrieval, system trust-chain and hostname
+verification, expiry analysis, reverse DNS, local ASN/GeoIP enrichment and
+abuse.ch SSLBL SHA-1 correlation. TLS handshakes are restricted to public DNS
+A/AAAA endpoints for names inside explicit root domains; out-of-root SAN names
+are graph-only. OCSP/CRL URLs are catalogued but not queried automatically.
+
+See RUN.md for commands, scope behavior and evidence semantics.
+
 ## Собственная история DNS и BGP
 
 Помимо snapshot-источников AEGIS умеет накапливать временную историю DNS и маршрутизации:

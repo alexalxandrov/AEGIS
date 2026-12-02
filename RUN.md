@@ -238,6 +238,64 @@ certificate_event, ct_certificate и ct_name. Текущие сертифика�
 /api/orgs/{org_id}/certificates/events. Данные также связаны с asset
 observations и temporal graph API.
 
+## Комплексная DNS/CT/TLS-разведка и корреляция
+
+Перед использованием убедитесь, что корневые домены принадлежат вам или
+явно разрешены для проверки. Сначала обновите список CT-журналов и выберите
+журналы по именам, показанным в списке:
+
+~~~bash
+python starter.py --refresh-ct-log-list
+python starter.py --list-ct-logs
+python starter.py --sync-ct-log LOG_NAME --ct-max-entries-per-run 0
+~~~
+
+CT mirror сохраняет CN/SAN, SHA-256/SHA-1 fingerprint для X.509 leaf,
+subject/issuer, serial number, срок действия, алгоритм подписи и тип/размер
+публичного ключа, OCSP/AIA/CRL URL-метаданные, индекс leaf и оператора журнала.
+Precertificate-записи хранятся отдельно по TBS-хэшу: fingerprint готового
+сертификата для них не выдумывается. Полнота относится только к выбранным
+журналам CT, а не ко всему мировому CT ecosystem.
+
+Запустите комбинированный сбор:
+
+~~~bash
+python starter.py --collect-intel --cert-root example.com
+~~~
+
+Команда объединяет DNS A/AAAA/CNAME/NS/MX/TXT/SOA/CAA/SRV/DS/DNSKEY/DMARC
+history, CT-сертификаты, SAN-домены и IP, DNS-адреса для имён внутри корня,
+TLS leaf metadata, проверку hostname и системной CA-цепочки, reverse-DNS PTR,
+локальные ASN/GeoIP snapshots и сопоставление сертификатов с abuse.ch SSLBL.
+Смена сертификата, срока действия или состояния проверки сохраняется в
+append-only certificate_event.
+
+Только пассивная CT-инвентаризация без TLS:
+
+~~~bash
+python starter.py --cert-intel --cert-root example.com --cert-no-tls
+~~~
+
+Можно указать несколько --cert-root. Параметры: --cert-port,
+--cert-timeout, --cert-delay-seconds, --cert-no-sslbl, --cert-no-ptr.
+TLS probing ограничено одним портом и публичными A/AAAA адресами доменов,
+совпадающих с корнем или являющихся его поддоменами. Все SAN-связи, включая
+внешние домены/IP, записываются в граф, но внешние SAN не разрешаются и не
+проверяются автоматически. Не выполняются перебор портов, DNS brute-force
+или проверка всего IP-пространства.
+
+Проверка сертификата разделяет получение предъявленного leaf и успешную
+валидацию системным trust store + hostname. Недоверенный, самоподписанный,
+просроченный или несовпадающий сертификат остаётся в инвентаре как evidence
+с verified=false. OCSP/CRL/AIA URL сохраняются как метаданные; сами статусы
+отзыва автоматически не проверяются. SSLBL match также является индикатором
+для анализа, а не доказательством компрометации текущего endpoint.
+
+Основные таблицы: certificate_ct_inventory, certificate_current,
+certificate_event, ct_certificate, ct_name. Данные также доступны через
+asset observations, temporal graph и paginated certificate API:
+/api/orgs/{org_id}/certificates и /api/orgs/{org_id}/certificates/events.
+
 ## Сканирование
 
 ~~~bash

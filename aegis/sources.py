@@ -36,6 +36,14 @@ REGISTRY: List[Dict[str, Any]] = [
         "meta": {"collector": "certificate_intel", "api_key_required": False, "tls_port_default": 443, "root_scope_required": True, "external_san_probing": False, "revocation_fetch": False},
     },
     {
+        "name": "Certificate inventory and TLS verification",
+        "category": "certificate-intelligence", "mode": "active",
+        "requires_key": 0, "url": "",
+        "license_note": "CT metadata is passive; TLS verification connects only to public A/AAAA addresses of names inside explicit operator-supplied root domains on one selected TLS port. Related out-of-root SAN names are graph-only and are never probed.",
+        "capabilities": ["X.509-subject", "issuer", "serial", "SHA-256", "SHA-1", "SAN-DNS", "SAN-IP", "validity", "hostname-verification", "system-CA-validation", "TLS-version", "cipher", "OCSP-AIA-metadata", "CRL-metadata", "CT-correlation", "DNS-IP-correlation", "reverse-DNS", "local-ASN-correlation", "local-GeoIP", "SSLBL-correlation", "certificate-change-history"],
+        "meta": {"collector": "certificate_intel", "api_key_required": False, "tls_port_default": 443, "root_scope_required": True, "external_san_probing": False, "revocation_fetch": False},
+    },
+    {
         "name": "crt.sh", "category": "certificate-transparency", "mode": "local",
         "requires_key": 0, "url": "",
         "license_note": "Local compatibility cache for previously imported crt.sh rows only; live per-domain queries are disabled; new collection uses the official CT log mirror",
@@ -270,6 +278,17 @@ def _http_check(url: str, timeout: float) -> tuple[bool, str]:
 def check_source(source: Dict[str, Any], timeout: float = 8.0) -> tuple[bool, str]:
     """Check a source with a fixed public fixture, never an operator target."""
     name = str(source.get("name") or "")
+    if name == "Certificate inventory and TLS verification":
+        try:
+            from .tentacles import certificate_intel
+            snapshot = certificate_intel.status()
+            return bool(snapshot.get("certificate_current") or snapshot.get("ct_inventory_records")), (
+                f"TLS endpoints={snapshot.get('certificate_current', 0)}, "
+                f"CT inventory={snapshot.get('ct_inventory_records', 0)}, "
+                f"verification failures={snapshot.get('invalid_current', 0)}"
+            )
+        except Exception as exc:
+            return False, f"{type(exc).__name__}: {str(exc)[:160]}"
     if name == "Certificate inventory and TLS verification":
         try:
             from .tentacles import certificate_intel

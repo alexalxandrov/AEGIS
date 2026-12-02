@@ -633,6 +633,84 @@ def create_app() -> FastAPI:
             items.append(item)
         return {"total": total, "page": page, "page_size": page_size, "items": items}
 
+    @app.get("/api/orgs/{org_id}/certificates")
+    def list_certificates(
+        org_id: int,
+        page: int = Query(default=1, ge=1),
+        page_size: int = Query(default=50, ge=1, le=500),
+        verified: bool | None = None,
+        connection=Depends(get_db),
+    ):
+        """Paginated current TLS certificate observations."""
+        _org_or_404(connection, org_id)
+        exists = connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='certificate_current'"
+        ).fetchone()
+        if not exists:
+            return {"total": 0, "page": page, "page_size": page_size, "items": []}
+        clauses = ["org_id=?"]
+        params: list[Any] = [org_id]
+        if verified is not None:
+            clauses.append("verified=?")
+            params.append(int(verified))
+        where = " AND ".join(clauses)
+        total = int(connection.execute(
+            "SELECT COUNT(*) FROM certificate_current WHERE " + where, params
+        ).fetchone()[0])
+        rows = connection.execute(
+            "SELECT * FROM certificate_current WHERE " + where +
+            " ORDER BY last_seen DESC,domain,endpoint_ip LIMIT ? OFFSET ?",
+            [*params, page_size, (page - 1) * page_size],
+        ).fetchall()
+        items = []
+        for row in rows:
+            item = dict(row)
+            try:
+                item["details"] = json.loads(item.pop("details_json") or "{}")
+            except (TypeError, ValueError):
+                item["details"] = {}
+            items.append(item)
+        return {"total": total, "page": page, "page_size": page_size, "items": items}
+
+    @app.get("/api/orgs/{org_id}/certificates/events")
+    def list_certificate_events(
+        org_id: int,
+        page: int = Query(default=1, ge=1),
+        page_size: int = Query(default=100, ge=1, le=1000),
+        domain: str = "",
+        connection=Depends(get_db),
+    ):
+        """Paginated certificate change and trust-validation history."""
+        _org_or_404(connection, org_id)
+        exists = connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='certificate_event'"
+        ).fetchone()
+        if not exists:
+            return {"total": 0, "page": page, "page_size": page_size, "items": []}
+        clauses = ["org_id=?"]
+        params: list[Any] = [org_id]
+        if domain.strip():
+            clauses.append("domain=?")
+            params.append(domain.strip().lower().rstrip("."))
+        where = " AND ".join(clauses)
+        total = int(connection.execute(
+            "SELECT COUNT(*) FROM certificate_event WHERE " + where, params
+        ).fetchone()[0])
+        rows = connection.execute(
+            "SELECT * FROM certificate_event WHERE " + where +
+            " ORDER BY observed_at DESC,id DESC LIMIT ? OFFSET ?",
+            [*params, page_size, (page - 1) * page_size],
+        ).fetchall()
+        items = []
+        for row in rows:
+            item = dict(row)
+            try:
+                item["details"] = json.loads(item.pop("details_json") or "{}")
+            except (TypeError, ValueError):
+                item["details"] = {}
+            items.append(item)
+        return {"total": total, "page": page, "page_size": page_size, "items": items}
+
     # Findings, risk and change history ------------------------------------
     @app.get("/api/orgs/{org_id}/findings")
     def list_findings(

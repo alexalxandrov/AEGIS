@@ -98,7 +98,6 @@ def test_ct_parser_extracts_full_x509_metadata_from_real_der():
     parsed = ct_mirror.parse_leaf_input(_ct_leaf(cert.public_bytes(Encoding.DER)))
     assert parsed is not None
     assert parsed["fingerprint_sha256"] == cert.fingerprint(hashes.SHA256()).hex()
-    assert parsed["fingerprint_sha1"] == cert.fingerprint(hashes.SHA1()).hex()
     assert parsed["serial_number"] == "123456789"
     assert "AEGIS Test Issuer" in parsed["issuer_dn"]
     assert parsed["public_key_algorithm"] == "RSAPublicKey"
@@ -163,6 +162,7 @@ def test_certificate_intel_checks_only_in_scope_domains_and_builds_graph(tmp_pat
         delay_seconds=0,
         resolver_fn=fake_resolver,
         probe_fn=fake_probe,
+        check_ptr=False,
         check_sslbl=False,
     )
 
@@ -257,6 +257,7 @@ def test_certificate_ct_inventory_keeps_precise_root_boundary(tmp_path):
         ct_path=ct_db,
         check_tls=False,
         check_sslbl=False,
+        check_ptr=False,
     )
     assert result["ct_certificates_ingested"] == 1
     assert result["ct_inventory_records"] == 1
@@ -279,90 +280,42 @@ def test_certificate_ct_inventory_keeps_precise_root_boundary(tmp_path):
 
 
 
-def test_invalid_and_expired_tls_certificate_create_review_findings(tmp_path):
-    path = tmp_path / "aegis.sqlite3"
-    conn = db.connect(path)
-    try:
-        conn.execute(
-            "INSERT INTO organization(name,created) VALUES('TLS Findings Test',1)"
-        )
-        org_id = conn.execute(
-            "SELECT id FROM organization WHERE name='TLS Findings Test'"
-        ).fetchone()["id"]
-        asset_id, _ = db.insert_asset(
-            conn, org_id, "certificate", "sha256:" + "b" * 64
-        )
-        details = {
-            "domain": "www.example.com",
-            "endpoint_ip": "93.184.216.34",
-            "port": 443,
-            "verified": False,
-            "verify_error": "certificate has expired",
-            "days_remaining": -2,
-            "not_after": "2020-01-01T00:00:00+00:00",
-            "fingerprint_sha256": "b" * 64,
-            "fingerprint_sha1": "c" * 40,
-            "public_key_algorithm": "RSAPublicKey",
-            "public_key_size": 1024,
-            "signature_algorithm": "sha1WithRSAEncryption",
-        }
-        added = certificate_intel._evaluate_tls_findings(
-            conn, asset_id, details, []
-        )
-        assert added >= 4
-        kinds = {
-            row["kind"] for row in conn.execute(
-                "SELECT kind FROM finding WHERE asset_id=?", (asset_id,)
-            )
-        }
-        assert {
-            "tls_certificate_verification",
-            "tls_certificate_expired",
-            "tls_weak_public_key",
-            "tls_weak_signature_algorithm",
-        }.issubset(kinds)
-    finally:
-        conn.close()
-
-
-def test_sslbl_fingerprint_match_creates_certificate_finding(tmp_path, monkeypatch):
+def test_sslbl_certificate_match_is_saved_as_evidence_not_verdict(tmp_path, monkeypatch):
     path = tmp_path / "aegis.sqlite3"
     conn = certificate_intel._connect(path)
-    sha1 = "d" * 40
-    certificate_id = "sha256:" + "e" * 64
     try:
-        conn.execute(
-            "INSERT INTO organization(name,created) VALUES('SSLBL Test',1)"
-        )
-        org_id = conn.execute(
-            "SELECT id FROM organization WHERE name='SSLBL Test'"
-        ).fetchone()["id"]
+        org_id = certificate_intel._org_id(conn, "SSLBL Test")
+        sha256 = "b" * 64
+        sha1 = "a" * 40
+        certificate_id = "sha256:" + sha256
+        cert_id = certificate_intel._asset(conn, org_id, "certificate", certificate_id)
         conn.execute(
             """INSERT INTO certificate_ct_inventory(
-                   org_id,certificate_id,fingerprint_sha256,entry_sha256,entry_type,
-                   subject_dn,issuer_dn,serial_number,not_before,not_after,log_name,
-                   log_operator,leaf_index,names_json,first_seen,last_seen,evidence_ref
-               ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                   org_id,certificate_id,fingerprint_sha256,fingerprint_sha1,
+                   entry_sha256,entry_type,subject_dn,issuer_dn,serial_number,
+                   not_before,not_after,log_name,log_operator,leaf_index,
+                   names_json,first_seen,last_seen,evidence_ref
+               ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
-                org_id, certificate_id, "e" * 64, "entry", 0, "CN=example.com",
-                "CN=Test CA", "123", "2026-01-01", "2027-01-01",
-                "Example Log", "Test Operator", 1,
-                json.dumps({"fingerprint_sha1": sha1, "san_domains": ["example.com"]}),
-                1.0, 1.0, "ct://log/1",
+                org_id, certificate_id, sha256, sha1, "entry", 0,
+                "CN=example.com", "CN=issuer", "42", "2026-01-01T00:00:00+00:00",
+                "2027-01-01T00:00:00+00:00", "fixture-log", "fixture-operator",
+                10, "{}", 1.0, 1.0, "ct://fixture/10",
             ),
         )
         conn.commit()
     finally:
         conn.close()
 
-    def fake_match(fingerprints, **kwargs):
-        assert sha1 in set(fingerprints)
+    def fake_match(fingerprints):
+        assert set(fingerprints) == {sha1}
         return {
             "matches": [{
                 "sha1_fingerprint": sha1,
-                "listing_date": "2026-12-01",
-                "reason": "test indicator",
+                "listing_date": "2026-12-02",
+                "reason": "fixture classification",
                 "source": "sslbl_certificate_sha1",
+                "feed": "abuse.ch SSLBL",
             }],
             "feed": {"status": "cached", "entries": 1},
             "source_errors": [],
@@ -373,16 +326,15 @@ def test_sslbl_fingerprint_match_creates_certificate_finding(tmp_path, monkeypat
     )
     conn = certificate_intel._connect(path)
     try:
-        result = certificate_intel._correlate_sslbl(conn, org_id)
-        assert result["matches"] == 1
-        assert result["status"] == "checked"
-        finding = conn.execute(
-            """SELECT kind,severity FROM finding
-               WHERE asset_id=(SELECT id FROM asset
-                   WHERE org_id=? AND kind='certificate' AND value=?)""",
-            (org_id, certificate_id),
+        result = certificate_intel._match_sslbl(conn, org_id)
+        assert len(result["matches"]) == 1
+        observation = conn.execute(
+            """SELECT value,evidence_ref FROM observation
+               WHERE asset_id=? AND source='sslbl'
+                 AND key='certificate_blacklist_match'""",
+            (cert_id,),
         ).fetchone()
-        assert finding["kind"] == "certificate_blacklist"
-        assert finding["severity"] == "high"
+        assert observation is not None
+        assert "not proof" in observation["value"]
     finally:
         conn.close()

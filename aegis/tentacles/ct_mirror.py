@@ -465,22 +465,17 @@ def _valid_domain(value: str) -> bool:
 
 
 def _certificate_metadata(cert_der: bytes) -> dict[str, Any]:
-    """Decode public X.509 metadata without contacting the certificate issuer."""
+    """Decode public X.509 metadata; do not fetch issuer or revocation URLs."""
     cert = x509.load_der_x509_certificate(cert_der)
+    public_key = cert.public_key()
 
-    def _utc(name: str, legacy_name: str) -> str | None:
-        value = getattr(cert, name, None)
+    def _utc(preferred: str, legacy: str) -> str | None:
+        value = getattr(cert, preferred, None)
         if value is None:
-            value = getattr(cert, legacy_name, None)
+            value = getattr(cert, legacy, None)
             if value is not None:
                 value = value.replace(tzinfo=timezone.utc)
         return value.astimezone(timezone.utc).isoformat() if value else None
-
-    public_key = cert.public_key()
-    try:
-        signature_algorithm = cert.signature_algorithm_oid._name or cert.signature_algorithm_oid.dotted_string
-    except Exception:
-        signature_algorithm = None
 
     ocsp_urls, ca_issuer_urls, crl_urls = [], [], []
     try:
@@ -515,6 +510,13 @@ def _certificate_metadata(cert_der: bytes) -> dict[str, Any]:
     except (x509.ExtensionNotFound, UnicodeError, ValueError):
         pass
 
+    try:
+        signature_algorithm = (
+            cert.signature_algorithm_oid._name
+            or cert.signature_algorithm_oid.dotted_string
+        )
+    except Exception:
+        signature_algorithm = None
     return {
         "fingerprint_sha256": cert.fingerprint(hashes.SHA256()).hex(),
         "fingerprint_sha1": cert.fingerprint(hashes.SHA1()).hex(),
@@ -526,8 +528,8 @@ def _certificate_metadata(cert_der: bytes) -> dict[str, Any]:
         "signature_algorithm": signature_algorithm,
         "public_key_algorithm": type(public_key).__name__,
         "public_key_size": getattr(public_key, "key_size", None),
-        "subject_organization": [
-            item.value for item in cert.subject.get_attributes_for_oid(NameOID.ORGANIZATION_NAME)
+        "subject_organizations": [
+            value.value for value in cert.subject.get_attributes_for_oid(NameOID.ORGANIZATION_NAME)
         ],
         "san_domains": san_domains,
         "san_ips": san_ips,

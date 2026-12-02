@@ -166,3 +166,16 @@ def test_certificate_intelligence_source_is_registered_without_credentials():
     assert source["meta"]["api_key_required"] is False
     assert source["meta"]["root_scope_required"] is True
     assert source["meta"]["external_san_probing"] is False
+
+
+
+def test_certificate_intelligence_is_registered_without_api_credentials():
+    entry = next(
+        item for item in sources.REGISTRY
+        if item["name"] == "Certificate inventory and TLS verification"
+    )
+    assert entry["requires_key"] == 0
+    assert entry["meta"]["api_key_required"] is False
+    assert entry["meta"]["root_scope_required"] is True
+    assert entry["meta"]["external_san_probing"] is False
+    assert "hostname-verification" in entry["capabilities"]
