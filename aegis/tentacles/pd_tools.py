@@ -5,6 +5,8 @@ import json
 import shutil
 import subprocess
 import tempfile
+import time
+import urllib.parse
 from pathlib import Path
 from .. import store
 
@@ -305,6 +307,149 @@ def enrich_amass(c, org_id, org_name=None, limit=300, timeout=135):
             })
     c.commit()
     return {"assets_new": new_total, "source_errors": source_errors}
+
+
+
+def _normalize_archive_url(value: str, root: str) -> str | None:
+    raw = str(value or "").strip()
+    if not raw or len(raw) > 4096:
+        return None
+    try:
+        parsed = urllib.parse.urlparse(raw)
+        host = (parsed.hostname or "").encode("idna").decode("ascii").lower().rstrip(".")
+    except (ValueError, UnicodeError):
+        return None
+    if parsed.scheme.lower() not in {"http", "https"} or not host:
+        return None
+    if parsed.username is not None or parsed.password is not None:
+        return None
+    if host != root and not host.endswith("." + root):
+        return None
+    # Fragments are client-side state and do not identify an archived resource.
+    normalized = parsed._replace(scheme=parsed.scheme.lower(), fragment="").geturl()
+    return normalized[:4096]
+
+
+def enrich_archive_urls(c, org_id, source: str, limit: int = 1000, timeout: int = 75):
+    """Run gau or waybackurls for domain seeds and store passive URL evidence.
+
+    The two tools query public historical indexes. Their output is validated
+    against the root domain, size/time/output caps are enforced, and URLs are
+    never fetched or probed by this adapter.
+    """
+    source = str(source or "").strip().lower()
+    if source not in {"gau", "waybackurls"}:
+        raise ValueError("source must be gau or waybackurls")
+    if not available(source):
+        raise FileNotFoundError(source)
+
+    remaining = max(0, min(int(limit), 5000))
+    timeout_value = max(5, min(int(timeout), 120))
+    max_output_bytes = 10 * 1024 * 1024
+    seeds = c.execute(
+        "SELECT value FROM seed WHERE org_id=? AND kind='domain' ORDER BY id",
+        (org_id,),
+    ).fetchall()
+    stats = {"assets_new": 0, "urls_seen": 0, "source_errors": []}
+    for seed in seeds:
+        if remaining <= 0:
+            break
+        domain = str(seed["value"] or "").strip().lower().rstrip(".")
+        if not domain:
+            continue
+        seed_asset = c.execute(
+            "SELECT id FROM asset WHERE org_id=? AND kind='domain' AND value=?",
+            (org_id, domain),
+        ).fetchone()
+        if seed_asset is None:
+            seed_id, _ = store.upsert_asset(
+                c, org_id, "domain", domain,
+                existence=1.0, attribution=1.0, scope="CANDIDATE",
+            )
+            seed_asset = {"id": seed_id}
+
+        command = (
+            ["gau", "--subs", domain]
+            if source == "gau"
+            else ["waybackurls"]
+        )
+        try:
+            with tempfile.TemporaryFile(mode="w+b") as stdout_file:
+                process = subprocess.run(
+                    command,
+                    input=None if source == "gau" else domain + "\\n",
+                    stdout=stdout_file,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    timeout=timeout_value,
+                    check=False,
+                )
+                if process.returncode not in (0, 1):
+                    detail = (process.stderr or f"exit {process.returncode}").strip()
+                    raise RuntimeError(detail[:300])
+                output_size = stdout_file.tell()
+                if output_size > max_output_bytes:
+                    raise ValueError(f"{source} output exceeds 10 MiB")
+                stdout_file.seek(0)
+                output = stdout_file.read().decode("utf-8", errors="replace")
+            seen = set()
+            for line in output.splitlines():
+                if remaining <= 0:
+                    break
+                url = _normalize_archive_url(line, domain)
+                if not url or url in seen:
+                    continue
+                seen.add(url)
+                # Do not let the local asset helper lowercase case-sensitive
+                # URL paths and query values.
+                now = time.time()
+                c.execute(
+                    """INSERT OR IGNORE INTO asset
+                       (org_id,kind,value,scope,existence_conf,attribution_conf,first_seen,last_seen)
+                       VALUES(?, 'url', ?, 'THIRD_PARTY', 0.65, 0.6, ?, ?)""",
+                    (org_id, url, now, now),
+                )
+                created = c.execute(
+                    "SELECT changes() AS changed"
+                ).fetchone()["changed"] == 1
+                asset = c.execute(
+                    "SELECT id FROM asset WHERE org_id=? AND kind='url' AND value=?",
+                    (org_id, url),
+                ).fetchone()
+                if asset is None:
+                    continue
+                url_id = int(asset["id"])
+                stats["assets_new"] += int(created)
+                observation_value = {
+                    "url": url,
+                    "seed": domain,
+                    "provider": source,
+                    "collection_type": "historical_archive",
+                    "fetched": False,
+                }
+                store.observe(c, url_id, source, "historical_url", observation_value)
+                observation = c.execute(
+                    """SELECT id FROM observation
+                       WHERE asset_id=? AND source=? AND key='historical_url'
+                       ORDER BY id DESC LIMIT 1""",
+                    (url_id, source),
+                ).fetchone()
+                store.edge(
+                    c, int(seed_asset["id"]), url_id, "historical_url",
+                    confidence=0.65,
+                    obs_ids=[int(observation["id"])] if observation else [],
+                )
+                stats["urls_seen"] += 1
+                remaining -= 1
+        except Exception as exc:
+            stats["source_errors"].append({
+                "source": source,
+                "error": type(exc).__name__,
+                "message": str(exc)[:240],
+                "asset": domain,
+            })
+    c.commit()
+    return stats
 
 
 def probe_httpx(hosts, timeout=60):
