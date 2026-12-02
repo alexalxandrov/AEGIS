@@ -16,12 +16,12 @@ class SourceRegistryHealthTests(unittest.TestCase):
     def test_metadata_refresh_preserves_health_and_does_not_network(self):
         sources.ensure_registry(self.connection)
         self.connection.execute(
-            "UPDATE source_registry SET available=1,last_ok=123.0,last_error=NULL WHERE name='RDAP'"
+            "UPDATE source_registry SET available=1,last_ok=123.0,last_error=NULL WHERE name='Local NVD 2.0 snapshot'"
         )
         self.connection.commit()
         with patch("aegis.sources.check_source", side_effect=AssertionError("network check called")):
             rows = sources.refresh(self.connection, network=False)
-        rdap = next(row for row in rows if row["name"] == "RDAP")
+        rdap = next(row for row in rows if row["name"] == "Local NVD 2.0 snapshot")
         self.assertEqual(rdap["available"], 1)
         self.assertEqual(rdap["last_ok"], 123.0)
 
@@ -37,7 +37,7 @@ class SourceRegistryHealthTests(unittest.TestCase):
 
     def test_latest_failed_check_preserves_last_success_timestamp(self):
         entry = {
-            "name": "Fixture RDAP",
+            "name": "Fixture Local NVD 2.0 snapshot",
             "category": "registration",
             "mode": "passive",
             "requires_key": 0,
@@ -54,7 +54,7 @@ class SourceRegistryHealthTests(unittest.TestCase):
         ):
             rows = sources.refresh(self.connection, registry=[entry], network=True)
 
-        fixture = next(row for row in rows if row["name"] == "Fixture RDAP")
+        fixture = next(row for row in rows if row["name"] == "Fixture Local NVD 2.0 snapshot")
         self.assertEqual(fixture["health_ok"], 0)
         self.assertEqual(fixture["last_checked"], 200.0)
         self.assertEqual(fixture["last_ok"], 100.0)
