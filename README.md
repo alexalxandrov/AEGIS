@@ -21,6 +21,8 @@ AEGIS — локальная agentless EASM-система: пассивное �
     python3 -m venv .venv
     source .venv/bin/activate
     python -m pip install -r requirements.txt
+    python starter.py --sync-local-asn
+    python starter.py --sync-local-intel-full
     python starter.py example.com --no-llm
 
 На Windows PowerShell активируйте окружение командой .venv\Scripts\Activate.ps1.
