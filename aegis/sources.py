@@ -80,8 +80,8 @@ REGISTRY: List[Dict[str, Any]] = [
         "name": "DNS-over-HTTPS", "category": "dns",
         "mode": "passive", "requires_key": 0,
         "url": "https://dns.google/resolve?name=example.com&type=A",
-        "license_note": "Public Cloudflare and Google DNS resolvers; no account/key; service fair-use and privacy terms apply",
-        "capabilities": ["A", "AAAA", "DNSSEC-AD", "resolver-consensus"],
+        "license_note": "Public Cloudflare, Google and Quad9 DNS-over-HTTPS; no account/key; resolver privacy and fair-use policies apply",
+        "capabilities": ["A", "AAAA", "DNSSEC-AD", "resolver-consensus", "RFC8484-wire-format"],
         "meta": {"collector": "doh", "api_key_required": False, "cache_ttl_seconds": 43200},
     },
     {
