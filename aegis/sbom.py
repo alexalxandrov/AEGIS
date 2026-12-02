@@ -1,0 +1,159 @@
+"""SBOM import helpers for CycloneDX, SPDX and Syft JSON.
+
+Only explicit PURLs are imported as package assets. No package names or
+versions are guessed from banners, filenames or other incomplete metadata.
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+from . import db
+
+MAX_SBOM_BYTES = 50 * 1024 * 1024
+MAX_COMPONENTS = 50000
+
+
+def _clean(value: Any, limit: int = 1000) -> str:
+    return str(value or "").strip()[:limit]
+
+
+def _component_record(row: dict[str, Any], purl: str) -> dict[str, Any]:
+    licenses = []
+    for item in (row.get("licenses") or [])[:20]:
+        if not isinstance(item, dict):
+            continue
+        license_data = item.get("license") or item.get("expression") or {}
+        if isinstance(license_data, str):
+            value = license_data
+        elif isinstance(license_data, dict):
+            value = license_data.get("id") or license_data.get("name") or ""
+        else:
+            value = ""
+        value = _clean(value, 160)
+        if value and value not in licenses:
+            licenses.append(value)
+    supplier = row.get("supplier") or row.get("publisher") or {}
+    if isinstance(supplier, dict):
+        supplier = supplier.get("name") or supplier.get("url") or ""
+    return {
+        "purl": purl,
+        "name": _clean(row.get("name"), 500),
+        "version": _clean(row.get("version"), 200),
+        "type": _clean(row.get("type"), 80),
+        "supplier": _clean(supplier, 300),
+        "licenses": licenses,
+        "bom_ref": _clean(row.get("bom-ref") or row.get("SPDXID"), 200),
+    }
+
+
+def _cyclonedx(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    found = []
+    stack = list(payload.get("components") or [])
+    while stack and len(found) < MAX_COMPONENTS:
+        row = stack.pop()
+        if not isinstance(row, dict):
+            continue
+        stack.extend(reversed(row.get("components") or []))
+        purl = _clean(row.get("purl"), 2048)
+        if purl.startswith("pkg:"):
+            found.append(_component_record(row, purl))
+    return found
+
+
+def _spdx(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    found = []
+    for row in (payload.get("packages") or [])[:MAX_COMPONENTS]:
+        if not isinstance(row, dict):
+            continue
+        purls = []
+        for reference in (row.get("externalRefs") or [])[:100]:
+            if not isinstance(reference, dict):
+                continue
+            locator = _clean(reference.get("referenceLocator"), 2048)
+            if locator.startswith("pkg:"):
+                purls.append(locator)
+        for purl in sorted(set(purls)):
+            found.append(_component_record(row, purl))
+    return found
+
+
+def _syft(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    found = []
+    for row in (payload.get("artifacts") or [])[:MAX_COMPONENTS]:
+        if not isinstance(row, dict):
+            continue
+        purl = _clean(row.get("purl"), 2048)
+        if purl.startswith("pkg:"):
+            found.append(_component_record(row, purl))
+    return found
+
+
+def parse_sbom(payload: dict[str, Any]) -> dict[str, Any]:
+    """Normalize known JSON SBOM formats into deduplicated PURL components."""
+    if not isinstance(payload, dict):
+        raise ValueError("SBOM root must be a JSON object")
+    fmt = _clean(payload.get("bomFormat") or payload.get("spdxVersion"), 80).lower()
+    if fmt == "cyclonedx":
+        components = _cyclonedx(payload)
+        format_name = "CycloneDX"
+    elif fmt.startswith("spdx-") or fmt.startswith("spdx "):
+        components = _spdx(payload)
+        format_name = "SPDX"
+    elif isinstance(payload.get("artifacts"), list) and isinstance(payload.get("descriptor"), dict):
+        components = _syft(payload)
+        format_name = "Syft JSON"
+    else:
+        raise ValueError("unsupported SBOM JSON format (expected CycloneDX, SPDX or Syft)")
+    by_purl = {}
+    for component in components:
+        by_purl.setdefault(component["purl"], component)
+    return {
+        "format": format_name,
+        "serial_number": _clean(payload.get("serialNumber") or payload.get("documentNamespace"), 500),
+        "metadata": payload.get("metadata") or {},
+        "components": [by_purl[key] for key in sorted(by_purl)],
+        "components_seen": len(components),
+    }
+
+
+def import_file(conn, org_id: int, file_path: str | Path) -> dict[str, Any]:
+    """Import explicit PURLs from an SBOM into an organization's package inventory."""
+    path = Path(file_path).expanduser()
+    size = path.stat().st_size
+    if size <= 0 or size > MAX_SBOM_BYTES:
+        raise ValueError(f"SBOM size must be between 1 byte and {MAX_SBOM_BYTES} bytes")
+    payload = json.loads(path.read_text(encoding="utf-8-sig"))
+    report = parse_sbom(payload)
+    components = report["components"]
+    added = 0
+    observations_new = 0
+    for component in components:
+        package_id, created = db.insert_asset(
+            conn, org_id, "package", component["purl"], "CANDIDATE"
+        )
+        if created:
+            added += 1
+        value = {
+            "sbom_format": report["format"],
+            "sbom_serial_number": report["serial_number"],
+            "component": component,
+        }
+        if db.insert_observation(
+            conn, package_id, "sbom_import", "component", value,
+            source_class="software-inventory", confidence=0.9,
+        ):
+            observations_new += 1
+    conn.commit()
+    return {
+        "format": report["format"],
+        "components_seen": report["components_seen"],
+        "packages_imported": len(components),
+        "assets_new": added,
+        "observations_new": observations_new,
+        "source": str(path),
+    }
+
+
+__all__ = ["parse_sbom", "import_file", "MAX_SBOM_BYTES", "MAX_COMPONENTS"]
