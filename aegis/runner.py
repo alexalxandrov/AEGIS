@@ -760,7 +760,7 @@ def run_org(
                 })
                 logger.exception("Public CVE enrichment failed")
 
-    # OSV.dev package checks run only when package inventory is present.
+    # Local OSV snapshot checks run only when package inventory is present.
     # Values must be package URLs (pkg:...) or recognized package identifiers.
     if real_sources and _source_enabled(enabled_sources, "osv_packages"):
         package_rows = conn.execute(
@@ -842,7 +842,7 @@ def run_org(
                     "source": "osv", "error": type(exc).__name__,
                     "message": str(exc)[:240],
                 })
-                logger.exception("OSV package vulnerability check failed")
+                logger.exception("Local OSV package vulnerability check failed")
 
     # No-key IP reputation feeds are matched locally against the inventory.
     # Listed addresses are never contacted and matches remain intelligence hints.
