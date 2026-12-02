@@ -106,7 +106,7 @@ def create_run(c, org_id, mode="passive", source_names=None, limit=300, brute=Fa
 def _default_sources(mode):
     base = ["crt.sh", "dns", "wayback", "email_policy", "rdap", "ripestat", "internetdb"]
     if mode in ("active", "full"):
-        base += ["http_tls"]
+        base += ["http_tls", "network_scan"]
     return base
 
 
@@ -270,43 +270,53 @@ def execute_run(run_id: int):
         if _cancelled(run_id):
             raise InterruptedError("cancelled")
 
-        # Active probes — scope labels are informational and do not gate execution.
-        if mode in ("active", "full") and "http_tls" in srcs:
-            _task_status(c, run_id, "http_tls", "running")
-            _set_stage(c, run_id, "active_probes", done, total, "active HTTP/TLS")
+        # Active probes — explicitly selected; scope labels do not gate execution.
+        active_sources = [name for name in ("http_tls", "network_scan") if name in srcs]
+        if mode in ("active", "full") and active_sources:
+            for source_name in active_sources:
+                _task_status(c, run_id, source_name, "running")
+            _set_stage(c, run_id, "active_probes", done, total, ", ".join(active_sources))
             try:
                 st = runner.probe_org(
                     c,
                     org["name"],
                     real_sources=True,
                     limit=limit,
-                    enabled_sources={"http_tls"},
+                    enabled_sources=set(active_sources),
                 )
                 stats["probe"] = st
                 active_errors = st.get("source_errors", [])
+                errors_by_source = {}
+                for item in active_errors:
+                    errors_by_source.setdefault(item.get("source"), []).append(item)
                 if active_errors:
                     stats["partial"] = True
                     stats["errors"].extend(
                         f"{item.get('source')}:{item.get('error')}"
                         for item in active_errors
                     )
-                    _task_status(c, run_id, "http_tls", "partial", f"errors={len(active_errors)}")
-                else:
-                    _task_status(c, run_id, "http_tls", "done", f"probed={st.get('probed', 0)}")
+                for source_name in active_sources:
+                    failures = errors_by_source.get(source_name, [])
+                    if failures:
+                        _task_status(c, run_id, source_name, "partial", f"errors={len(failures)}")
+                    else:
+                        _task_status(c, run_id, source_name, "done")
             except Exception as e:
                 stats["partial"] = True
                 stats["errors"].append(f"probe:{type(e).__name__}")
-                _task_status(c, run_id, "http_tls", "failed", type(e).__name__)
+                for source_name in active_sources:
+                    _task_status(c, run_id, source_name, "failed", type(e).__name__)
             done += 1
-        elif "http_tls" in srcs:
-            _task_status(c, run_id, "http_tls", "skipped", "active mode not selected")
+        else:
+            for source_name in active_sources:
+                _task_status(c, run_id, source_name, "skipped", "active mode not selected")
 
         if _cancelled(run_id):
             raise InterruptedError("cancelled")
 
         integrated = {
             "crt.sh", "dns", "wayback", "email_policy", "rdap",
-            "ripestat", "internetdb", "subfinder", "http_tls",
+            "ripestat", "internetdb", "subfinder", "http_tls", "network_scan",
         }
         for source_name in srcs:
             if source_name not in integrated:
