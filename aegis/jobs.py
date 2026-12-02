@@ -71,7 +71,7 @@ def _run_dict(r):
     return d
 
 
-def create_run(c, org_id, mode="passive", source_names=None, limit=300, brute=False, wayback=True, hours=48):
+def create_run(c, org_id, mode="passive", source_names=None, limit=300, brute=False, wayback=False, hours=48):
     if mode not in ("passive", "active", "full"):
         raise ValueError("mode must be passive|active|full")
     if brute and mode not in ("active", "full"):
@@ -98,7 +98,6 @@ def create_run(c, org_id, mode="passive", source_names=None, limit=300, brute=Fa
         "mode": mode,
         "limit": limit,
         "brute": brute,
-        "wayback": wayback,
         "hours": hours,
     }
     db.enqueue(c, "scan", payload, run_id=run_id)
@@ -218,7 +217,6 @@ def execute_run(run_id: int):
         mode = run["mode"]
         limit = int(payload.get("limit", 300))
         brute = bool(payload.get("brute", False) or "dns_brute" in srcs)
-        wayback = bool(payload.get("wayback", True))
         hours = float(payload.get("hours", 48))
 
         org = c.execute("SELECT name FROM organization WHERE id=?", (run["org_id"],)).fetchone()
