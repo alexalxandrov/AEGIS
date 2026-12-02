@@ -915,6 +915,117 @@ def run_org(
                     })
                     logger.exception("NVD CPE enrichment failed for %s", cpe_row["value"])
 
+    # Public CVE intelligence is attached only to pre-existing CVE hints.
+    # EPSS is a prioritization probability, not proof of exploitability.
+    if real_sources and _source_enabled(enabled_sources, "vuln_intel"):
+        cve_rows = conn.execute(
+            """SELECT id,value FROM asset
+               WHERE org_id=? AND kind IN ('cve_hint','cve') ORDER BY id LIMIT 20""",
+            (org_id,),
+        ).fetchall()
+        due_rows = []
+        for cve_row in cve_rows:
+            cached = conn.execute(
+                """SELECT last_confirmed FROM observation
+                   WHERE asset_id=? AND source='vuln_intel' AND key='enrichment'
+                   ORDER BY id DESC LIMIT 1""",
+                (cve_row["id"],),
+            ).fetchone()
+            if cached is None or cached["last_confirmed"] is None or time.time() - float(cached["last_confirmed"]) >= 86400:
+                due_rows.append(cve_row)
+            else:
+                total_stats["vuln_intel_cached"] = total_stats.get("vuln_intel_cached", 0) + 1
+        if not cve_rows:
+            total_stats.setdefault("source_skipped", []).append("vuln_intel")
+        elif due_rows:
+            try:
+                result = collectors.vulnerability_enrichment([row["value"] for row in due_rows])
+                for error in getattr(result, "source_errors", []) or []:
+                    if isinstance(error, dict):
+                        total_stats["source_errors"].append({
+                            "source": str(error.get("source") or "vuln_intel"),
+                            "error": str(error.get("error") or "SourceError"),
+                            "message": str(error.get("message") or "vulnerability lookup failed")[:240],
+                            "asset": error.get("cve"),
+                        })
+                id_by_cve = {str(row["value"]).upper(): int(row["id"]) for row in due_rows}
+                for item in result:
+                    cve_value = str(item.get("asset_value") or "").upper()
+                    target_id = id_by_cve.get(cve_value)
+                    if target_id is None:
+                        continue
+                    if _observe(conn, target_id, "vuln_intel", "enrichment", item.get("value"), allow_empty=True):
+                        total_stats["obs_new"] += 1
+                    total_stats["vuln_intel_checked"] = total_stats.get("vuln_intel_checked", 0) + 1
+            except Exception as exc:
+                total_stats["source_errors"].append({
+                    "source": "vuln_intel", "error": type(exc).__name__,
+                    "message": str(exc)[:240],
+                })
+                logger.exception("Public CVE enrichment failed")
+
+    # No-key IP reputation feeds are matched locally against the inventory.
+    # Listed addresses are never contacted and matches remain intelligence hints.
+    if real_sources and _source_enabled(enabled_sources, "public_feeds"):
+        ip_rows = conn.execute(
+            "SELECT id,value FROM asset WHERE org_id=? AND kind='ip' ORDER BY id",
+            (org_id,),
+        ).fetchall()
+        if not ip_rows:
+            total_stats.setdefault("source_skipped", []).append("public_feeds")
+        else:
+            feed_id, feed_created = _insert_asset(
+                conn, org_id, "intel_feed", "public-ip-reputation", scope="THIRD_PARTY"
+            )
+            if feed_created:
+                total_stats["assets_new"] += 1
+            try:
+                result = collectors.public_feed_matches(
+                    [row["value"] for row in ip_rows],
+                    cache_dir=config.DATA_DIR / "public_feeds",
+                )
+                for error in getattr(result, "source_errors", []) or []:
+                    if isinstance(error, dict):
+                        total_stats["source_errors"].append({
+                            "source": str(error.get("source") or "public_feeds"),
+                            "error": str(error.get("error") or "SourceError"),
+                            "message": str(error.get("message") or "public feed failed")[:240],
+                        })
+                for item in result:
+                    report = item.get("value")
+                    if not isinstance(report, dict):
+                        continue
+                    if _observe(conn, feed_id, "public_feeds", "feed_report", report, allow_empty=True):
+                        total_stats["obs_new"] += 1
+                    ip_id_by_value = {str(row["value"]): int(row["id"]) for row in ip_rows}
+                    for match in (report.get("matches") or [])[:5000]:
+                        if not isinstance(match, dict):
+                            continue
+                        target_id = ip_id_by_value.get(str(match.get("ip") or ""))
+                        source_key = str(match.get("source") or "unknown")[:80]
+                        if target_id is None:
+                            continue
+                        if _observe(conn, target_id, "public_feeds", source_key, match, allow_empty=True):
+                            total_stats["obs_new"] += 1
+                        evidence = conn.execute(
+                            """SELECT id FROM observation WHERE asset_id=?
+                               AND source='public_feeds' AND key=?
+                               ORDER BY id DESC LIMIT 1""",
+                            (target_id, source_key),
+                        ).fetchone()
+                        store.edge(
+                            conn, target_id, feed_id, "listed_in_public_feed",
+                            confidence=0.7,
+                            obs_ids=[int(evidence["id"])] if evidence else [],
+                        )
+                    total_stats["public_feed_matches"] = len(report.get("matches") or [])
+            except Exception as exc:
+                total_stats["source_errors"].append({
+                    "source": "public_feeds", "error": type(exc).__name__,
+                    "message": str(exc)[:240],
+                })
+                logger.exception("Public IOC feed correlation failed")
+
     # Public government advisories: CISA KEV + CISA alerts + NSA public
     # advisory catalogue. This is global source intelligence, not a target scan.
     if real_sources and _source_enabled(enabled_sources, "gov_advisories"):
