@@ -1,124 +1,116 @@
 # Запуск AEGIS
 
 AEGIS работает локально, без Docker. Нужны Python 3.10+ и зависимости из
-`requirements.txt`.
+requirements.txt.
 
 ## Первый запуск
 
-```bash
+~~~bash
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
 
 python starter.py --doctor
 python starter.py --sync-local-asn
+python starter.py --sync-local-rir
+python starter.py --sync-local-osv
 python starter.py --sync-local-intel-full
 python starter.py example.com --no-llm
-```
+~~~
 
-Для Windows PowerShell используйте `.venv\\Scripts\\Activate.ps1`.
+Для Windows PowerShell используйте .venv\Scripts\Activate.ps1.
 
-После первичного заполнения ежедневное обновление выполняется так:
+Эти команды создают отдельные локальные SQLite snapshots. Полные базы могут
+занимать заметное место на диске, особенно OSV и CT mirror. Сначала проверьте
+свободное пространство и запускайте синхронизацию отдельно от сканирования.
 
-```bash
-python starter.py --sync-local-intel
-```
+## Локальные базы
 
-Команды синхронизации выполняются отдельно от сканирования. Обычный scan не
-делает NVD/FIRST/IPtoASN lookup по одному запросу на каждый IP или CVE:
-обогащение идёт по локальным SQLite-базам.
-
-## Локальные базы и обновление данных
-
-| Данные | Источник обновления | Хранение и использование |
+| Данные | Исходная выгрузка | Локальная обработка |
 |---|---|---|
-| CVE, CVSS и CPE applicability | Официальные NVD 2.0 yearly/recent/modified bulk feeds | SQLite; CPE lookup локальный |
-| EPSS score/percentile | Полный ежедневный CSV FIRST | SQLite; CVE lookup локальный |
-| IP → ASN / страна / AS name | IPtoASN combined IPv4+IPv6 TSV.GZ | SQLite; диапазонный lookup локальный |
-| Публичные IP reputation feeds | Публичные файлы IPsum, CINS Army, Feodo, Spamhaus, FireHOL, Blocklist.de и DShield | Локальный файловый cache; сопоставление локально |
-| SSLBL certificate blacklist | Публичный CSV abuse.ch | Локальный cache; сопоставление с уже сохранёнными TLS fingerprints |
-| Government advisories | CISA KEV, CISA alerts, публичные NSA advisories и CIA FOIA catalogue | Публичные выгрузки; локальное evidence |
+| NVD CVE/CVSS/CPE | NVD 2.0 yearly/recent/modified bulk feeds | SQLite; offline CPE applicability |
+| EPSS | Полный ежедневный CSV FIRST | SQLite; локальные score/percentile |
+| IP → ASN | IPtoASN combined IPv4+IPv6 TSV.GZ | SQLite range index |
+| RIR allocation | NRO consolidated delegated-extended records | SQLite; реестр, страна, тип ресурса и дата allocation |
+| OSV package advisories | Полный all.zip по всем экосистемам | SQLite; локальное PURL/package/version matching |
+| CT certificates | Выбранные RFC6962 CT logs | SQLite; SAN/CN names, certificate entries, per-log cursor |
+| IP reputation | IPsum, CINS Army, Feodo, Spamhaus, FireHOL, Blocklist.de, DShield, Tor Exit, Emerging Threats и ThreatHive | Дисковый cache; CIDR/IP correlation локально |
+| TLS certificate blacklist | abuse.ch SSLBL CSV | Дисковый cache; локальная сверка fingerprints |
 
-Синхронизация снимков:
+## Синхронизация локальных snapshots
 
-```bash
+Первичное заполнение:
+
+~~~bash
 python starter.py --sync-local-asn
-python starter.py --sync-local-intel
+python starter.py --sync-local-rir
+python starter.py --sync-local-osv
 python starter.py --sync-local-intel-full
-```
+~~~
 
-`--sync-local-intel` проверяет NVD recent/modified feeds и скачивает только
-изменившиеся снимки, затем загружает ежедневный EPSS CSV. NVD публикует .meta
-файлы и рекомендует сначала проверять их, а не скачивать данные без изменений.
-`--sync-local-intel-full` нужен для первичного заполнения или восстановления
-полной локальной базы.
+Ежедневные/повторные обновления:
 
-Для IPtoASN используется открытая combined TSV.GZ база. Она загружается только
-при явной команде sync; во время scan IP-адреса не передаются IPtoASN или другому
-ASN API. Данные опубликованы под PDDL 1.0.
+~~~bash
+python starter.py --sync-local-asn
+python starter.py --sync-local-rir
+python starter.py --sync-local-osv
+python starter.py --sync-local-intel
+~~~
 
-## Внешние источники, которые остаются
+- IPtoASN и NRO/RIR — полные выгрузки с локальным сравнением хеша.
+- OSV — полная multi-ecosystem ZIP база. Если издатель предоставляет ETag,
+  синхронизация проверяет его HEAD-запросом и пропускает неизменившийся архив;
+  если ETag отсутствует, скачивает архив и сверяет SHA-256.
+- NVD — .meta sidecar recent/modified/year feeds, чтобы не скачивать
+  неизменившиеся файлы; FIRST EPSS обновляется полным ежедневным CSV.
+- Неудачный импорт не должен удалять предыдущую зафиксированную SQLite-базу.
 
-- **crt.sh / Certificate Transparency** — публичный CT lookup. Ответ сохраняется
-  в persistent SQLite cache на 24 часа; при временной недоступности до 30 дней
-  используется последний снимок. Это не безлимитный сервис: AEGIS не должен
-  обходить его правила использования или генерировать запросы чаще кеша.
-- **OSV.dev** — пакетная проверка PURL, например
-  `pkg:pypi/requests@2.31.0`. API не требует ключа; актуальная документация OSV
-  указывает, что rate limit сейчас не установлен. Пакеты передаются batches по
-  100 как технический размер одного HTTP-запроса, но весь inventory обрабатывается
-  последовательными batches.
-- **DNS** — обычные DNS-запросы через настроенные системные resolver'ы или
-  `AEGIS_DNS_RESOLVERS`. Здесь нет API token, но остаются стандартные правила
-  использования рекурсивных DNS-серверов.
-- **CISA/NSA/CIA, abuse.ch, IPsum, Spamhaus, FireHOL, Blocklist.de и DShield** —
-  публичные feed-файлы, не per-asset API lookups. AEGIS кэширует их и соблюдает
-  интервалы, указанные издателями. Доступность, лицензии и условия конкретного
-  feed остаются под контролем его владельца.
+## Собственное зеркало Certificate Transparency
 
-Публичные сайты и файловые зеркала нельзя гарантировать как «безлимитные»:
-они могут менять условия, временно блокировать загрузки или становиться
-недоступными. Цель этой архитектуры — убрать API-ключи, платные подписки,
-персональные квоты и запросы к внешним lookup API на каждый объект, а не
-обходить ограничения издателей.
+AEGIS может индексировать сами CT-журналы, а не зависеть только от crt.sh.
 
-## Удалённые интеграции
+Список журналов и их статусы:
 
-Из штатной архитектуры удалены:
+~~~bash
+python starter.py --refresh-ct-log-list
+python starter.py --list-ct-logs
+~~~
 
-- IPinfo и Shodan InternetDB;
-- RIPEstat, RDAP и WHOIS;
-- Team Cymru live WHOIS/DNS lookups;
-- NVD per-CPE API;
-- FIRST per-CVE API;
-- CIRCL Vulnerability-Lookup и GitHub GHSA REST enrichment;
-- Common Crawl и Wayback CDX;
-- DNS-over-HTTPS cross-check;
-- архивные/OSINT CLI-агрегаторы, которые подключают сторонние поисковые
-  провайдеры с отдельными ключами и квотами.
+Выберите конкретный LOG_NAME из списка, например:
 
-Старые IPinfo/InternetDB/RDAP/RIPEstat названия не запускают сетевые запросы.
-Они не должны появляться в новых конфигурациях источников.
+~~~bash
+python starter.py --sync-ct-log LOG_NAME
+~~~
 
-## Диагностика
+Для продолжительного сбора:
 
-```bash
-python starter.py --doctor
-python starter.py --doctor --doctor-no-network
-```
+~~~bash
+python starter.py --sync-ct-log LOG_NAME --ct-max-entries-per-run 10000 --ct-batch-size 128 --ct-delay-seconds 1
+~~~
 
-Doctor проверяет зависимости, SQLite и локальные NVD/EPSS/IPtoASN snapshots.
-При сетевой диагностике публичные file feeds проверяются через те же дисковые
-кеши и TTL, что и сканирование; crt.sh проверяется только по локальному CT cache,
-без отдельного live-запроса. DNS-диагностика использует фиксированный пример
-example.com. Doctor не сканирует цели и не вызывает AI.
+Запускайте ту же команду повторно: индекс сохраняет next_index для каждого
+журнала и продолжает с последней реально полученной записи. 10000 ограничивает
+один запуск, а не общую историю. Если журнал возвращает меньше записей, чем
+запрошено, курсор сдвигается только на фактический размер ответа. При 429/503
+AEGIS применяет backoff и сохраняет причину ошибки.
 
-## Запуск сканирования
+Когда все выбранные журналы догнаны до текущего signed tree head, доменные
+имена ищутся в локальном CT mirror и отдельный запрос к crt.sh не нужен.
+Пока выбранные журналы догоняют историю, collector объединяет локальный индекс
+с crt.sh cache. Полнота mirror относится только к выбранным журналам, а не ко
+всему мировому CT ecosystem. Не выбирайте все журналы без оценки размера,
+скорости и условий их операторов.
 
-```bash
+## Сканирование
+
+~~~bash
 python starter.py example.com --no-llm
 python starter.py example.com --active --no-llm
-```
+~~~
+
+Пассивный scan использует локальные NVD/EPSS/OSV/IP-ASN/RIR базы, локальные
+public-feed snapshots и CT mirror, если он выбран и догнан. Обычный scan не
+делает запрос к OSV/NVD/ASN lookup API для каждого отдельного объекта.
 
 Активные проверки запускайте только для целей, на тестирование которых у вас
 есть разрешение. Scope enforcement пока не завершён; scope-метки не следует
@@ -126,19 +118,41 @@ python starter.py example.com --active --no-llm
 
 Для package vulnerability matching добавляйте package assets с PURL:
 
-```bash
+~~~bash
 python -m aegis seed "My Organization" package 'pkg:pypi/requests@2.31.0'
 python -m aegis sbom import "My Organization" ./bom.json
 python -m aegis scan "My Organization" --no-llm
-```
+~~~
 
-Локальный каталог инструментов:
+## Что остаётся внешним
 
-```bash
-python -m aegis tools
-python -m aegis tools --json
-```
+- DNS и выбранные active probes используют обычные публичные сетевые протоколы.
+- crt.sh остаётся fallback, когда локальный CT mirror ещё не догнан; его cache
+  и backoff не обходят правила сервиса.
+- Файловые feed publishers могут менять TTL, лицензии, URLs и доступность.
+- Синхронизация NVD, EPSS, OSV, IPtoASN, RIR и CT использует официальные
+  выгрузки и публичные endpoint. Это не даёт права игнорировать ограничения,
+  fair-use policy или права издателя.
 
-Ключевые ограничения и текущие несоответствия концепции остаются в
-`IMPLEMENTATION_STATUS.md`; успешный одиночный запуск starter не означает,
-что весь roadmap завершён.
+«Без лимитов» здесь означает отсутствие платных API keys, персональных квот и
+искусственного общего потолка на число импортируемых записей. Это не означает
+бесконечный диск/память или право обходить сетевые ограничения источников.
+Защитные ceilings на размер одного файла/записи предотвращают повреждение
+локальной системы; они не должны обрезать валидный dataset молча.
+
+## Диагностика
+
+~~~bash
+python starter.py --doctor
+python starter.py --doctor --doctor-no-network
+~~~
+
+Doctor проверяет SQLite и готовность локальных NVD/EPSS/IPtoASN/RIR/OSV/CT
+snapshots. Public feed health checks используют те же cache/TTL/backoff, что
+и scan. CT check читает только локальный статус зеркала/crt.sh cache.
+
+## Ограничения и документация
+
+AI Analyst/Ollama, модели, prompts и AI calls в этой ветке не менялись.
+Scope enforcement по-прежнему не завершён. Исторические статусы в
+IMPLEMENTATION_STATUS.md не заменяют фактический тестовый прогон.
