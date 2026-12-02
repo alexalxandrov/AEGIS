@@ -449,7 +449,7 @@ def execute_run(run_id: int):
 
             integrated = {
                 "crt.sh", "dns", "wayback", "common_crawl", "doh", "email_policy", "rdap",
-                "ripestat", "internetdb", "ipinfo", "sslbl_cert", "subfinder", "assetfinder", "amass", "nvd", "whois", "gov_advisories", "vuln_intel", "osv_packages", "public_feeds", "http_tls",
+                "ripestat", "internetdb", "ipinfo", "team_cymru", "sslbl_cert", "subfinder", "assetfinder", "amass", "nvd", "whois", "gov_advisories", "vuln_intel", "osv_packages", "public_feeds", "http_tls",
                 "network_scan", "dns_brute", "crawler", "gau", "waybackurls",
             }
             for source_name in srcs:
