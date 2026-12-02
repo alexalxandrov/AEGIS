@@ -27,9 +27,9 @@ The recovery branch repairs the most dangerous regressions introduced in the Dec
 - Starter accepts multiple targets, runs passive collectors by default and has explicit `--active` opt-in. All supplied targets are treated uniformly; scope labels do not gate execution. Regression tests use fake collectors and do not send scans to public IPs.
 - Runner separates passive DNS/CT/RDAP/mail policy collection from active resolver probing, HTTP/TLS, crawling and brute-force.
 - CLI seed, scan, run, probe and digest commands have been aligned to the scope model; brute force requires explicit active opt-in.
-- Low-level network scan helpers and ProjectDiscovery httpx require a caller-supplied central authorization callback. Subnet expansion is bounded and IPv4/IPv6 aware.
-- Replaced the FastAPI stub with local API routes for organizations, seeds, assets, scope, graph, findings, changes, scans, sources, exclusions, settings, AI and JSON/CSV/Markdown reports. Active API scans remain disabled pending full pipeline validation.
-- Added missing Vite entrypoint and wired Overview, Assets, Graph, Findings, Monitoring, Scan history, Sources, Reports, AI Analyst and Settings pages.
+- Active probes are enabled by explicit operator-selected active/full mode; ownership, permission, scope and exclusion callbacks do not gate execution. Subnet expansion is bounded and IPv4/IPv6 aware.
+- Replaced the FastAPI stub with local API routes for organizations, seeds, assets, scope metadata, graph, findings, changes, scans, sources, exclusions metadata, settings, AI and JSON/CSV/Markdown reports. API active/full modes use explicit operator selection and are not scope-gated.
+- Existing frontend code is retained but is outside the current implementation scope; no UI/site work is being done until the backend is complete.
 - Removed local fake pytest shims, added real development pytest and CI for Python tests/compileall and frontend build.
 
 ## Verified behavior and safety invariants
@@ -53,8 +53,7 @@ The recovery branch repairs the most dangerous regressions introduced in the Dec
 - Complete live health checks and source-specific quotas, backoff, rate limits, legal/source terms metadata and failure isolation.
 - Complete worker leasing/recovery, retries, cancellation semantics, progress accounting, crash recovery and scheduler behavior.
 - Integrate the remaining passive sources (RDAP, RIPEstat/BGP, CT, Wayback, DNS, SPF/DKIM/DMARC and selected public TI feeds) with durable provenance, source health and per-source error reporting.
-- Integrate active collectors into the job path with explicit operator-selected scan mode, timeouts and bounded target expansion.
-- Keep active API jobs disabled until these checks and rate limits are tested end-to-end.
+- Complete active collector integration in the job path with operator-selected scan mode, per-host timeouts/rate limits and bounded target expansion. API active/full mode is already exposed; integration coverage remains incomplete.
 
 ### P2 — graph, findings and risk
 - Complete temporal graph traversal, snapshots/time travel and relationship confidence.
@@ -68,19 +67,17 @@ The recovery branch repairs the most dangerous regressions introduced in the Dec
 - Verify that answers distinguish observed facts, hypotheses and missing evidence.
 - Test optional Ollama behavior with unavailable service/model and configured model; do not silently downgrade.
 
-### P4 — product finish
-- End-to-end validate all screens and operator workflows in a real local browser.
-- Complete source diagnostics, settings, scan details, evidence browsing and error/loading/empty states.
+### P4 — product finish (deferred)
+- Website/UI implementation and browser validation are explicitly deferred by the operator; do not spend the current development pass on frontend work.
+- After backend completion, complete source diagnostics, settings, scan details, evidence browsing and error/loading/empty states.
 - Add PDF exports and scheduled report delivery after deterministic report generation is stable.
 - Add backups/restore UI and operator audit controls.
 - Polish responsive layout, keyboard navigation and accessibility.
 
 ## Latest verified revision
 
-- Recovery HEAD: `3d41885ffe1a812913b214c9e2a3a4dcc2f7b20c`
-- GitHub Actions run: [46871830752](https://github.com/alexalxandrov/AEGIS/actions/runs/46871830752) — completed successfully.
-- `python` job: success (dependency installation, Python compile check and pytest suite).
-- `frontend` job: success (npm install and Vite production build).
+- Earlier recovery HEAD `53a706c974a2135c52dcb58ce26f2259236ff0da` passed both Python and frontend CI jobs.
+- Subsequent backend changes are under CI validation; check the branch's latest Actions runs before treating them as verified.
 - Draft PR: [#1 — Restore AEGIS scope-first core and complete local operator workflows](https://github.com/alexalxandrov/AEGIS/pull/1), base `main`.
 - PR changes: 54 files, 4563 additions, 1667 deletions.
 - The PR remains draft; it has not been merged into `main`.
