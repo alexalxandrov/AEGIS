@@ -548,6 +548,27 @@ def _run_source_checks(
                     stats["assets_new"] += 1
                 if _observe(conn, aid, "wayback", "hosts", host):
                     stats["obs_new"] += 1
+            # Historical URL paths are useful discovery evidence, but are
+            # never fetched or actively tested by this passive collector.
+            records = wayback.Wayback.urls(value, limit=500)
+            for record in records:
+                if not isinstance(record, dict):
+                    continue
+                original = str(record.get("url") or "").strip()
+                parsed = urllib.parse.urlparse(original)
+                host = (parsed.hostname or "").lower().rstrip(".")
+                if parsed.scheme not in {"http", "https"} or not host:
+                    continue
+                if host != value and not host.endswith("." + value):
+                    continue
+                url_id, is_new = _insert_asset(
+                    conn, org_id, "url", original, scope="THIRD_PARTY"
+                )
+                if is_new:
+                    stats["assets_new"] += 1
+                if _observe(conn, url_id, "wayback", "cdx", record, allow_empty=True):
+                    stats["obs_new"] += 1
+                store.edge(conn, asset_id, url_id, "historical_url")
         except Exception as e:  # pragma: no cover - defensive
             source_failed("wayback", e, f"Wayback failed for {value}")
 
