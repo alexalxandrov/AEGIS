@@ -6,7 +6,6 @@ persist useful observations without marking failed sources healthy.
 """
 from __future__ import annotations
 
-import ipaddress
 import logging
 from typing import Any
 
@@ -99,26 +98,6 @@ def dns_records(domain: str) -> CollectorItems:
             errors.append(_source_error("dns", f"{record_type}: {type(exc).__name__}: {exc}"))
             log.debug("DNS %s lookup failed for %s: %s", record_type, domain, type(exc).__name__)
     return CollectorItems(result, errors)
-
-
-def ip_intelligence(
-    ip: str, sources: set[str] | None = None
-) -> CollectorItems:
-    """Legacy compatibility shim; per-IP third-party intelligence APIs are disabled.
-
-    ASN/prefix enrichment is handled by the batched Team Cymru collector.
-    This function intentionally makes no HTTP request.
-    """
-    ipaddress.ip_address(str(ip).strip())
-    requested = set(sources or ())
-    removed = requested.intersection({"ipinfo", "internetdb", "ripestat"})
-    errors = []
-    for name in sorted(removed):
-        errors.append(_source_error(
-            name,
-            "disabled: per-IP provider API removed; use batched Team Cymru and local scan evidence",
-        ))
-    return CollectorItems([], errors)
 
 
 _WHOIS_FIELDS = (
@@ -296,7 +275,7 @@ def cpe_vulnerabilities(cpe: str) -> CollectorItems:
 
 __all__ = [
     "CollectorItems", "certificate_names", "dns_records",
-    "domain_registration", "domain_whois", "ip_intelligence",
+    "domain_whois",
     "cpe_vulnerabilities", "public_government_advisories",
     "vulnerability_enrichment", "public_feed_matches", "osv_package_vulnerabilities", "sslbl_certificate_matches", "team_cymru_ip_mappings",
 ]
