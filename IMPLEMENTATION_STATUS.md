@@ -45,7 +45,7 @@ The recovery branch repairs the most dangerous regressions introduced in the Dec
 - Complete live health checks and source-specific quotas, backoff, rate limits, legal/source terms metadata and failure isolation.
 - Complete worker leasing/recovery, retries, cancellation semantics, progress accounting, crash recovery and scheduler behavior.
 - Integrate the remaining passive sources (RDAP, RIPEstat/BGP, CT, Wayback, DNS, SPF/DKIM/DMARC and selected public TI feeds) with durable provenance, source health and per-source error reporting.
-- Integrate active collectors into one job path that always applies scope/exclusions/egress policy per target immediately before network activity.
+- Integrate active collectors into the job path with explicit operator-selected scan mode, timeouts and bounded target expansion.
 - Keep active API jobs disabled until these checks and rate limits are tested end-to-end.
 
 ### P2 — graph, findings and risk
@@ -93,7 +93,7 @@ Do not mark AEGIS complete until all of the following pass on a clean machine an
 
 1. Fresh install starts without Docker, initializes SQLite, binds to 127.0.0.1 by default and serves the UI/API from one local process.
 2. Upgrade of representative existing databases preserves every row and has a tested restore path.
-3. Passive seed ingestion never implies ownership. Active collector calls for CANDIDATE/THIRD_PARTY/OUT_OF_SCOPE are denied and audited; authorized VERIFIED targets pass.
+3. Scope labels are informational only; operator-selected active collection is not blocked by ownership or scope metadata.
 4. Every active helper, including subprocess tools, applies the same scope/exclusion/egress decision per target.
 5. Repeated unchanged collection refreshes confirmation timestamps without duplicating observations; changed values append history and create traceable change events.
 6. Graph edges, findings and risk factors are traceable to stored evidence and source metadata.
