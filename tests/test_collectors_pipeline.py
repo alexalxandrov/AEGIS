@@ -118,14 +118,13 @@ class PassiveCollectorPipelineTests(unittest.TestCase):
         asset_id, _ = runner._insert_asset(
             self.connection, 1, "domain", "example.com", scope=scope.CANDIDATE
         )
-        with patch("aegis.runner.collectors.dns_records", return_value=aaaa), \
-             patch("aegis.runner.cached_dns", return_value={"values": []}), \
+        with patch("aegis.runner.cached_dns", return_value={"values": []}), \
              patch("aegis.runner.email_tentacle.check", return_value={}), \
              patch("aegis.runner.ti.query_domain", return_value=None), \
              patch("aegis.runner.passive_dns.lookup", return_value=[]):
             runner._run_source_checks(
                 self.connection, asset_id, "example.com",
-                None, None, None, None, None, None, None,
+                None, lambda _conn, _asset: aaaa, None, None, None, None, None,
                 False, False, None, enabled_sources={"dns"},
             )
         ip = self.connection.execute(
