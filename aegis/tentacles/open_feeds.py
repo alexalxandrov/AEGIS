@@ -334,8 +334,6 @@ def _feed_indicators(spec: dict, body: str) -> tuple[set[str], list[tuple[Any, s
                 except (ValueError, TypeError):
                     continue
                 count += 1
-                if count >= 300000:
-                    break
                 continue
             try:
                 if "/" in raw:
@@ -412,28 +410,49 @@ def collect_matches(
             })
         result["feeds"].append(status)
 
+    # Build local prefix indexes once. A naïve target × network loop becomes
+    # quadratic on large public feeds; prefix-length lookup is O(32/128) per IP.
+    exact_index: dict[str, list[tuple[dict, str, dict]]] = {}
+    network_index: dict[int, dict[int, dict[int, list[tuple[dict, str]]]]] = {
+        4: {}, 6: {},
+    }
+    for spec, exact, networks, source_counts in parsed_feeds:
+        for ip_value in exact:
+            exact_index.setdefault(ip_value, []).append((spec, ip_value, source_counts))
+        for network, original in networks:
+            family = network.version
+            prefix = network.prefixlen
+            address = int(network.network_address)
+            family_index = network_index[family]
+            prefix_index = family_index.setdefault(prefix, {})
+            prefix_index.setdefault(address, []).append((spec, original))
+
     for ip_value in sorted(targets):
         address = ipaddress.ip_address(ip_value)
-        for spec, exact, networks, source_counts in parsed_feeds:
-            if ip_value in exact:
-                match = {
+        for spec, indicator, source_counts in exact_index.get(ip_value, []):
+            match = {
+                "ip": ip_value, "source": spec["slug"],
+                "feed": spec["name"], "indicator": indicator,
+                "detail": spec["description"],
+                "attribution": spec["attribution"],
+            }
+            if ip_value in source_counts:
+                match["source_count"] = source_counts[ip_value]
+            result["matches"].append(match)
+
+        bits = address.max_prefixlen
+        value = int(address)
+        for prefix, prefix_index in network_index[address.version].items():
+            host_bits = bits - prefix
+            mask = ((1 << bits) - 1) ^ ((1 << host_bits) - 1) if host_bits else (1 << bits) - 1
+            network_address = value & mask
+            for spec, original in prefix_index.get(network_address, []):
+                result["matches"].append({
                     "ip": ip_value, "source": spec["slug"],
-                    "feed": spec["name"], "indicator": ip_value,
+                    "feed": spec["name"], "indicator": original,
                     "detail": spec["description"],
                     "attribution": spec["attribution"],
-                }
-                if ip_value in source_counts:
-                    # Occurrence count means number of upstream lists, not probability.
-                    match["source_count"] = source_counts[ip_value]
-                result["matches"].append(match)
-            for network, original in networks:
-                if address.version == network.version and address in network:
-                    result["matches"].append({
-                        "ip": ip_value, "source": spec["slug"],
-                        "feed": spec["name"], "indicator": original,
-                        "detail": spec["description"],
-                        "attribution": spec["attribution"],
-                    })
+                })
     result["matches"].sort(key=lambda row: (row["ip"], row["source"], row["indicator"]))
     return result
 
