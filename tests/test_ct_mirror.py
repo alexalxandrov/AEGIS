@@ -176,3 +176,34 @@ def test_ct_log_list_cache_and_state_are_persistent(tmp_path, monkeypatch):
     second = ct_mirror.refresh_log_list(path=database)
     assert second["status"] == "cached"
     assert ct_mirror.list_logs(path=database)[0]["state"] == "readonly"
+
+
+
+def test_empty_ct_log_is_marked_selected_and_caught_up(tmp_path, monkeypatch):
+    database = tmp_path / "ct-empty.sqlite3"
+    log_list = {
+        "log_list_timestamp": "2026-12-02T00:00:00Z",
+        "operators": [{
+            "name": "Fixture Operator",
+            "logs": [{
+                "name": "empty_log",
+                "description": "empty fixture log",
+                "log_id": base64.b64encode(b"empty-log-id").decode("ascii"),
+                "url": "https://ct.example.test/",
+                "state": {"usable": {"timestamp": "2026-01-01T00:00:00Z"}},
+            }],
+        }],
+    }
+    monkeypatch.setattr(ct_mirror, "_request_json", lambda url, **kwargs: log_list)
+    ct_mirror.refresh_log_list(path=database, force=True)
+
+    def sth_only(url, **kwargs):
+        if url.endswith("ct/v1/get-sth"):
+            return {"tree_size": 0}
+        raise AssertionError("zero-sized log must not request entries")
+
+    monkeypatch.setattr(ct_mirror, "_request_json", sth_only)
+    result = ct_mirror.sync_log("empty_log", path=database)
+    assert result["entries_processed"] == 0
+    assert result["caught_up"] is True
+    assert ct_mirror.status(database)["complete_to_last_tree_head"] is True
