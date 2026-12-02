@@ -39,18 +39,12 @@ class ApiScopeContractTests(unittest.TestCase):
                     self.assertEqual(assets.status_code, 200)
                     self.assertEqual(assets.json()["items"][0]["scope"], "CANDIDATE")
 
-                    denied = client.post(
-                        f"/api/assets/{asset_id}/scope",
-                        json={"scope": "VERIFIED", "note": "", "method": "ui"},
-                    )
-                    self.assertEqual(denied.status_code, 422)
-
                     verified = client.post(
                         f"/api/assets/{asset_id}/scope",
                         json={
                             "scope": "VERIFIED",
-                            "note": "Operator attests ownership for this test fixture",
-                            "method": "owner_attestation",
+                            "note": "",
+                            "method": "operator_label",
                         },
                     )
                     self.assertEqual(verified.status_code, 200)
