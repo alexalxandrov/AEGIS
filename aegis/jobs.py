@@ -296,8 +296,8 @@ def execute_run(run_id: int):
             if _cancelled(run_id):
                 raise InterruptedError("cancelled")
 
-            # Active probes run only when explicitly selected by the operator;
-            # scope/ownership labels are not consulted by this execution path.
+            # Active probes run only when explicitly selected by the operator.
+            # runner.probe_org re-checks VERIFIED scope for every target.
             active_sources = [name for name in ("http_tls", "network_scan", "dns_brute", "crawler") if name in srcs]
             if mode in ("active", "full") and active_sources:
                 for source_name in active_sources:
