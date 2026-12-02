@@ -36,6 +36,7 @@ def test_shodan_lookup_returns_list():
 
 
 def test_cached_dns_uses_cache(monkeypatch):
+    runner._dns_cache.clear()
     """Ensure that ``cached_dns`` calls the underlying resolver only once.
     We monkeypatch :func:`aegis.tentacles.dns.resolve` to record its usage.
     """
@@ -56,6 +57,7 @@ def test_cached_dns_uses_cache(monkeypatch):
 
 
 def test_cached_dns_expiration(monkeypatch, capsys):
+    runner._dns_cache.clear()
     """Verify that a cached entry expires after :data:`config.CACHE_TTL` seconds.
 
     The test temporarily overrides ``config.CACHE_TTL`` to a short value, performs a
