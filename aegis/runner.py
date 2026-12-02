@@ -1086,6 +1086,90 @@ def run_org(
                 })
                 logger.exception("Public CVE enrichment failed")
 
+    # OSV.dev package checks run only when package inventory is present.
+    # Values must be package URLs (pkg:...) or recognized package identifiers.
+    if real_sources and _source_enabled(enabled_sources, "osv_packages"):
+        package_rows = conn.execute(
+            """SELECT id,value FROM asset WHERE org_id=? AND kind='package'
+               ORDER BY id LIMIT 100""",
+            (org_id,),
+        ).fetchall()
+        due_packages = []
+        for package_row in package_rows:
+            cached = conn.execute(
+                """SELECT last_confirmed FROM observation
+                   WHERE asset_id=? AND source='osv' AND key='package_vulnerabilities'
+                   ORDER BY id DESC LIMIT 1""",
+                (package_row["id"],),
+            ).fetchone()
+            if (
+                cached is None or cached["last_confirmed"] is None
+                or time.time() - float(cached["last_confirmed"]) >= 86400
+            ):
+                due_packages.append(package_row)
+            else:
+                total_stats["osv_cached"] = total_stats.get("osv_cached", 0) + 1
+        if not package_rows:
+            total_stats.setdefault("source_skipped", []).append("osv_packages")
+        elif due_packages:
+            try:
+                result = collectors.osv_package_vulnerabilities(
+                    [row["value"] for row in due_packages]
+                )
+                for error in getattr(result, "source_errors", []) or []:
+                    if isinstance(error, dict):
+                        total_stats["source_errors"].append({
+                            "source": str(error.get("source") or "osv"),
+                            "error": str(error.get("error") or "SourceError"),
+                            "message": str(error.get("message") or "OSV lookup failed")[:240],
+                        })
+                package_id_by_value = {str(row["value"]): int(row["id"]) for row in due_packages}
+                for item in result:
+                    package_value = str(item.get("asset_value") or "")
+                    package_id = package_id_by_value.get(package_value)
+                    payload = item.get("value")
+                    if package_id is None or not isinstance(payload, dict):
+                        continue
+                    if _observe(
+                        conn, package_id, "osv", "package_vulnerabilities",
+                        payload, allow_empty=True,
+                    ):
+                        total_stats["obs_new"] += 1
+                    evidence = conn.execute(
+                        """SELECT id FROM observation
+                           WHERE asset_id=? AND source='osv' AND key='package_vulnerabilities'
+                           ORDER BY id DESC LIMIT 1""",
+                        (package_id,),
+                    ).fetchone()
+                    evidence_ids = [int(evidence["id"])] if evidence else []
+                    for vulnerability in (payload.get("vulnerabilities") or [])[:50]:
+                        if not isinstance(vulnerability, dict):
+                            continue
+                        aliases = [
+                            str(alias).upper()
+                            for alias in (vulnerability.get("aliases") or [])
+                            if _CVE_HINT_RE.fullmatch(str(alias).upper())
+                        ]
+                        for cve_id_value in aliases:
+                            cve_asset_id, created = _insert_asset(
+                                conn, org_id, "cve_hint", cve_id_value,
+                                scope="THIRD_PARTY",
+                            )
+                            if created:
+                                total_stats["assets_new"] += 1
+                            store.edge(
+                                conn, package_id, cve_asset_id,
+                                "osv_package_vulnerability", confidence=0.8,
+                                obs_ids=evidence_ids,
+                            )
+                total_stats["osv_checked"] = len(due_packages)
+            except Exception as exc:
+                total_stats["source_errors"].append({
+                    "source": "osv", "error": type(exc).__name__,
+                    "message": str(exc)[:240],
+                })
+                logger.exception("OSV package vulnerability check failed")
+
     # No-key IP reputation feeds are matched locally against the inventory.
     # Listed addresses are never contacted and matches remain intelligence hints.
     if real_sources and _source_enabled(enabled_sources, "public_feeds"):
