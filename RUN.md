@@ -107,9 +107,11 @@ python starter.py --doctor
 python starter.py --doctor --doctor-no-network
 ```
 
-Doctor проверяет зависимости, SQLite, локальные NVD/EPSS/IPtoASN snapshots и,
-при разрешённой сетевой диагностике, фиксированные публичные endpoints. Он не
-сканирует цели и не вызывает AI.
+Doctor проверяет зависимости, SQLite и локальные NVD/EPSS/IPtoASN snapshots.
+При сетевой диагностике публичные file feeds проверяются через те же дисковые
+кеши и TTL, что и сканирование; crt.sh проверяется только по локальному CT cache,
+без отдельного live-запроса. DNS-диагностика использует фиксированный пример
+example.com. Doctor не сканирует цели и не вызывает AI.
 
 ## Запуск сканирования
 
