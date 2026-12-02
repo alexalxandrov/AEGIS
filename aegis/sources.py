@@ -172,6 +172,20 @@ REGISTRY: List[Dict[str, Any]] = [
         "meta": {"dependency": "amass", "collector": "amass"},
     },
     {
+        "name": "gau", "category": "archive", "mode": "passive",
+        "requires_key": 0, "url": "",
+        "license_note": "Local archive URL enumerator; no API key/account; archive providers may apply limits",
+        "capabilities": ["historical-url-discovery", "subdomain-urls"],
+        "meta": {"dependency": "gau", "collector": "gau", "api_key_required": False},
+    },
+    {
+        "name": "waybackurls", "category": "archive", "mode": "passive",
+        "requires_key": 0, "url": "",
+        "license_note": "Local Internet Archive CDX URL enumerator; no API key/account; respect archive service policy",
+        "capabilities": ["historical-url-discovery", "subdomain-urls"],
+        "meta": {"dependency": "waybackurls", "collector": "waybackurls", "api_key_required": False},
+    },
+    {
         "name": "HTTP/TLS probes", "category": "probe", "mode": "active", "requires_key": 0,
         "url": "", "license_note": "Operator-selected active metadata probes; no scope gate",
         "capabilities": ["http", "tls"], "meta": {"check": "operator-selected"},
@@ -320,6 +334,10 @@ def check_source(source: Dict[str, Any], timeout: float = 8.0) -> tuple[bool, st
         return (True, "subfinder binary available") if shutil.which("subfinder") else (False, "subfinder binary is not installed")
     if name == "Assetfinder":
         return (True, "Assetfinder binary available; passive enumeration only") if shutil.which("assetfinder") else (False, "Assetfinder binary is not installed")
+    if name == "gau":
+        return (True, "gau binary available; passive archive URLs only") if shutil.which("gau") else (False, "gau binary is not installed")
+    if name == "waybackurls":
+        return (True, "waybackurls binary available; passive archive URLs only") if shutil.which("waybackurls") else (False, "waybackurls binary is not installed")
     if name == "Amass":
         return (True, "Amass binary available") if shutil.which("amass") else (False, "Amass binary is not installed")
     if name == "Email policy":
