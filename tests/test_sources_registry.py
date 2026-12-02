@@ -67,7 +67,7 @@ class SourceRegistryHealthTests(unittest.TestCase):
         engine = AEGISEngine(":memory:")
         try:
             self.assertTrue(
-                {"bgp", "rdap", "wayback"}.isdisjoint(engine.registered.keys())
+                {"bgp", "rdap", "wayback", "team_cymru"}.isdisjoint(engine.registered.keys())
             )
         finally:
             engine.db.close()
