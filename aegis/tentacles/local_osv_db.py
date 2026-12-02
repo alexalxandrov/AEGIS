@@ -14,6 +14,7 @@ import sqlite3
 import tempfile
 import time
 import zipfile
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +26,7 @@ from . import osv
 OSV_ALL_ZIP = "https://storage.googleapis.com/osv-vulnerabilities/all.zip"
 OSV_ECOSYSTEMS = "https://storage.googleapis.com/osv-vulnerabilities/ecosystems.txt"
 MAX_RECORD_BYTES = 32 * 1024 * 1024
+MAX_COMPRESSED_BYTES = 20 * 1024 * 1024 * 1024
 BATCH_SIZE = 1000
 
 
@@ -216,6 +218,11 @@ def _download(url: str, directory: Path, timeout: float = 600.0) -> tuple[Path, 
                 if not chunk:
                     continue
                 total += len(chunk)
+                if total > MAX_COMPRESSED_BYTES:
+                    raise ValueError("OSV full database archive exceeds 20 GiB safety ceiling")
+                free_space = shutil.disk_usage(directory).free
+                if total > free_space - 256 * 1024 * 1024:
+                    raise OSError("insufficient free disk space for OSV snapshot download")
                 digest.update(chunk)
                 stream.write(chunk)
         if total == 0:
@@ -335,10 +342,16 @@ def import_zip(
             imported += len(batch_vulns)
         if batch_packages:
             connection.executemany(
-                "INSERT INTO osv_affected_package_stage VALUES(?,?,?,?,?,?,?)",
+                "INSERT OR IGNORE INTO osv_affected_package_stage VALUES(?,?,?,?,?,?,?)",
                 batch_packages,
             )
             package_rows += len(batch_packages)
+        imported = int(connection.execute(
+            "SELECT COUNT(*) FROM osv_vulnerability_stage"
+        ).fetchone()[0])
+        package_rows = int(connection.execute(
+            "SELECT COUNT(*) FROM osv_affected_package_stage"
+        ).fetchone()[0])
         if imported == 0 or package_rows == 0:
             raise ValueError("OSV archive did not contain usable vulnerability/package records")
 
