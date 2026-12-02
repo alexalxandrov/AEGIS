@@ -85,6 +85,16 @@ class SourceSelectionTests(unittest.TestCase):
                 allow_active=False, enabled_sources={"network_scan"},
             )
             self.assertEqual(scan.call_count, 0)
+            # Active network work is allowed only after an explicit VERIFIED
+            # scope decision for both the seed domain and discovered IP.
+            for kind, value in (("domain", "example.com"), ("ip", "192.0.2.10")):
+                asset = self.connection.execute(
+                    "SELECT id FROM asset WHERE org_id=1 AND kind=? AND value=?",
+                    (kind, value),
+                ).fetchone()
+                self.assertIsNotNone(asset)
+                scope.set_scope(self.connection, asset["id"], scope.VERIFIED)
+            self.connection.commit()
             active = runner.run_org(
                 self.connection, "Source selection",
                 allow_active=True, enabled_sources={"network_scan"},
