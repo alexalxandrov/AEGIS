@@ -708,13 +708,15 @@ def create_app() -> FastAPI:
 
     @app.post("/api/sources/refresh")
     def refresh_sources(network: bool = False, connection=Depends(get_db)):
-        # Registry refresh is metadata-only for now; source health is never
-        # inferred from a configured URL or from a successful HTTP response
-        # to a generic homepage.
-        sources.ensure_registry(connection)
-        connection.commit()
-        return {"results": {"network_checks_performed": False},
-                "sources": list_sources_route(connection)}
+        results = sources.refresh(connection, network=network)
+        return {
+            "results": {
+                "network_checks_performed": network,
+                "checked": len(results) if network else 0,
+                "healthy": sum(int(item.get("available") or 0) for item in results),
+            },
+            "sources": list_sources_route(connection),
+        }
 
     @app.get("/api/orgs/{org_id}/exclusions")
     def list_org_exclusions(org_id: int, connection=Depends(get_db)):
