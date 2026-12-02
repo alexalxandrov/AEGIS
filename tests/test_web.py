@@ -24,4 +24,29 @@ class T(unittest.TestCase):
     def test_header_removed(self):
         r = diff.classify({"value": "a"}, "http_443", {"sec": {"hsts": True}, "status": 200}, {"sec": {"hsts": False}, "status": 200})
         self.assertEqual(r[0], "HEADER_REMOVED")
+
+    def test_active_default_path_persists_http_tls_metadata(self):
+        c = db.connect(":memory:")
+        c.execute("INSERT INTO organization(name) VALUES('active')")
+        store.upsert_asset(c, 1, "domain", "localhost.test")
+        with __import__("unittest").mock.patch(
+            "aegis.tentacles.web.probe_https",
+            return_value={
+                "http": {"status": 200, "title": "test"},
+                "tls": {"valid": True, "not_after": "2030-01-01T00:00:00+00:00"},
+            },
+        ), __import__("unittest").mock.patch(
+            "aegis.tentacles.web.probe_http",
+            return_value={"status": 301, "location": "https://localhost.test"},
+        ):
+            result = runner.probe_org(c, "active", real_sources=False, enabled_sources={"http_tls"})
+        self.assertEqual(result["source_errors"], [])
+        keys = {
+            row["key"] for row in c.execute(
+                "SELECT key FROM observation WHERE source='web'"
+            )
+        }
+        self.assertEqual(keys, {"http_443", "tls", "http_80"})
+        c.close()
+
 if __name__ == "__main__": unittest.main()
