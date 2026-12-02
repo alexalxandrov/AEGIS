@@ -84,6 +84,16 @@ def _connect(path=None):
         CREATE INDEX IF NOT EXISTS idx_ct_name_name ON ct_name(name);
         CREATE INDEX IF NOT EXISTS idx_ct_name_time ON ct_name(timestamp_ms);
     """)
+    # Migration for development databases created before entry_sha256 was
+    # named generically for both X.509 and precertificate CT leaves.
+    for table in ("ct_certificate", "ct_name"):
+        columns = {
+            row["name"] for row in conn.execute(f"PRAGMA table_info({table})")
+        }
+        if "cert_sha256" in columns and "entry_sha256" not in columns:
+            conn.execute(
+                f"ALTER TABLE {table} RENAME COLUMN cert_sha256 TO entry_sha256"
+            )
     conn.commit()
     return conn
 
@@ -389,7 +399,7 @@ def _extract_names_from_tbs(tbs: bytes) -> tuple[str, list[tuple[str, str]]]:
                             pass
         except (ValueError, IndexError):
             continue
-    if not names and subject_cn:
+    if subject_cn:
         candidate = subject_cn.strip().lower().rstrip(".").lstrip("*.")
         try:
             candidate = candidate.encode("idna").decode("ascii")
