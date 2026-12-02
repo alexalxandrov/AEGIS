@@ -321,17 +321,26 @@ def _run_source_checks(
             for item in dns_res:
                 key = str(item.get("key") or "dns")
                 value_data = item.get("value")
-                if key.lower() in {"a", "dns_a"}:
+                if key.lower() in {"a", "dns_a", "aaaa", "dns_aaaa"}:
                     values = value_data if isinstance(value_data, list) else [value_data]
+                    record_key = "dns_AAAA" if "aaaa" in key.lower() else "dns_A"
                     for ip in values:
                         if not ip:
                             continue
+                        try:
+                            import ipaddress
+                            parsed_ip = ipaddress.ip_address(str(ip).strip())
+                        except ValueError:
+                            continue
+                        if (record_key == "dns_AAAA") != (parsed_ip.version == 6):
+                            continue
+                        normalized_ip = str(parsed_ip)
                         ip_asset_id, is_new = _insert_asset(
-                            conn, org_id, "ip", str(ip), scope="THIRD_PARTY"
+                            conn, org_id, "ip", normalized_ip, scope="THIRD_PARTY"
                         )
                         if is_new:
                             stats["assets_new"] += 1
-                        if _observe(conn, asset_id, "dns_A", str(ip), str(ip)):
+                        if _observe(conn, asset_id, record_key, normalized_ip, normalized_ip):
                             stats["obs_new"] += 1
                         store.edge(conn, asset_id, ip_asset_id, "resolves_to")
                 elif value_data not in (None, [], {}, ""):
