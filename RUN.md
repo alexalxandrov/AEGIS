@@ -97,7 +97,8 @@ AEGIS применяет backoff и сохраняет причину ошибк
 Когда все выбранные журналы догнаны до текущего reported tree size, доменные
 имена ищутся в локальном CT mirror и отдельный запрос к crt.sh не нужен.
 Пока выбранные журналы догоняют историю, collector объединяет локальный индекс
-с ранее сохранённым локальным crt.sh cache; новые сетевые запросы к crt.sh отключены. Полнота mirror относится только к выбранным журналам, а не ко
+с ранее сохранённым локальным crt.sh cache; новые сетевые запросы к crt.sh отключены.
+Полнота mirror относится только к выбранным журналам, а не ко
 всему мировому CT ecosystem. Не выбирайте все журналы без оценки размера,
 скорости и условий их операторов.
 
@@ -127,8 +128,8 @@ python -m aegis scan "My Organization" --no-llm
 ## Что остаётся внешним
 
 - DNS и выбранные active probes используют обычные публичные сетевые протоколы.
-- crt.sh остаётся fallback, когда локальный CT mirror ещё не догнан; его cache
-  и backoff не обходят правила сервиса.
+- Previously cached crt.sh rows are read locally only while the selected CT mirror
+  is incomplete. New per-domain crt.sh requests and automatic refreshes are disabled.
 - Файловые feed publishers могут менять TTL, лицензии, URLs и доступность.
 - Синхронизация NVD, EPSS, OSV, IPtoASN, RIR и CT использует официальные
   выгрузки и публичные endpoint. Это не даёт права игнорировать ограничения,
