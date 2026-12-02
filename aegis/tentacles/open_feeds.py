@@ -7,6 +7,7 @@ feed operators are not queried on every scan.
 from __future__ import annotations
 
 import ipaddress
+from email.utils import parsedate_to_datetime
 import json
 import time
 from pathlib import Path
@@ -176,6 +177,23 @@ def _download(url: str, timeout: float = 15.0) -> str:
         response.close()
 
 
+
+def _publisher_retry_after(exc: Exception, fallback_seconds: int) -> int:
+    """Return the publisher's Retry-After interval, preserving HTTP-date values."""
+    response = getattr(exc, "response", None)
+    headers = getattr(response, "headers", {}) or {}
+    value = headers.get("Retry-After")
+    if value is not None:
+        try:
+            return max(1, int(float(value)))
+        except (TypeError, ValueError, OverflowError):
+            try:
+                return max(1, int(parsedate_to_datetime(str(value)).timestamp() - time.time()))
+            except (TypeError, ValueError, OverflowError):
+                pass
+    return max(1, int(fallback_seconds))
+
+
 def _get_feed(spec: dict, cache_dir: Path, timeout: float):
     path = cache_dir / (spec["slug"] + ".json")
     retry_path = cache_dir / (spec["slug"] + ".retry.json")
@@ -241,9 +259,10 @@ def _get_feed(spec: dict, cache_dir: Path, timeout: float):
             "attribution": spec["attribution"],
         }, None
     except Exception as exc:
-        # Persist a shared retry delay so scan runs and doctor checks do not
-        # hammer an unavailable feed. The cooldown is bounded to 5m–1h.
-        retry_seconds = min(max(int(spec["ttl"]) // 4, 300), 3600)
+        # Persist publisher Retry-After when present; do not retry a feed early.
+        retry_seconds = _publisher_retry_after(
+            exc, min(max(int(spec["ttl"]) // 4, 300), 3600)
+        )
         retry_path.parent.mkdir(parents=True, exist_ok=True)
         retry_temporary = retry_path.with_suffix(".tmp")
         retry_temporary.write_text(
