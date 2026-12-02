@@ -18,7 +18,7 @@ from .tentacles import vulnerability_intel as vulnerability_intel_tentacle
 from .tentacles import open_feeds as open_feeds_tentacle
 from .tentacles import local_ip_asn as local_ip_asn_tentacle
 from .tentacles import sslbl as sslbl_tentacle
-from .tentacles import osv as osv_tentacle
+from .tentacles import local_osv_db as local_osv_tentacle
 
 log = logging.getLogger("aegis.collectors")
 
@@ -113,6 +113,97 @@ def cpe_vulnerabilities(cpe: str) -> CollectorItems:
     except Exception as exc:
         log.warning("NVD CPE lookup failed for %s: %s", cpe[:100], type(exc).__name__)
         return CollectorItems(source_errors=[_source_error("nvd", exc)])
+
+
+def local_ip_asn_mappings(ip_values) -> CollectorItems:
+    """Resolve all public inventory IPs against the local IPtoASN snapshot."""
+    try:
+        payload = local_ip_asn_tentacle.lookup_many(ip_values)
+        items = [
+            {"key": "local_ip2asn", "asset_value": row["ip"], "value": row}
+            for row in (payload.get("items") or [])
+            if isinstance(row, dict) and row.get("ip")
+        ]
+        for ip_value in (payload.get("unmapped") or []):
+            items.append({
+                "key": "local_ip2asn",
+                "asset_value": str(ip_value),
+                "value": {
+                    "ip": str(ip_value), "unmapped": True,
+                    "source": "local_ip2asn",
+                    "service": "Local IPtoASN snapshot",
+                },
+            })
+        return CollectorItems(items, payload.get("source_errors") or [])
+    except Exception as exc:
+        return CollectorItems(source_errors=[_source_error("local_ip2asn", exc)])
+
+
+def vulnerability_enrichment(cve_ids) -> CollectorItems:
+    """Read CVE and EPSS enrichment from the local NVD/EPSS SQLite snapshot."""
+    try:
+        payload = vulnerability_intel_tentacle.lookup_many(list(cve_ids or []))
+        items = [
+            {"key": "enrichment", "asset_value": str(row.get("cve") or ""),
+             "value": row}
+            for row in (payload.get("items") or [])
+            if isinstance(row, dict) and row.get("cve")
+        ]
+        return CollectorItems(items, payload.get("source_errors") or [])
+    except Exception as exc:
+        return CollectorItems(source_errors=[_source_error("vuln_intel", exc)])
+
+
+def osv_package_vulnerabilities(packages) -> CollectorItems:
+    """Match the complete package inventory against the local full OSV mirror."""
+    try:
+        payload = local_osv_tentacle.lookup_many(list(packages or []))
+        items = [
+            {"key": "package_vulnerabilities",
+             "asset_value": str(row.get("package", {}).get("purl") or ""),
+             "value": row}
+            for row in (payload.get("items") or [])
+            if isinstance(row, dict) and isinstance(row.get("package"), dict)
+        ]
+        return CollectorItems(items, payload.get("source_errors") or [])
+    except Exception as exc:
+        return CollectorItems(source_errors=[_source_error("local_osv", exc)])
+
+
+def public_feed_matches(ip_values, *, cache_dir=None, timeout: float = 15.0) -> CollectorItems:
+    """Correlate inventory IPs with locally cached public IOC feeds."""
+    try:
+        report = open_feeds_tentacle.collect_matches(
+            ip_values, cache_dir=cache_dir, timeout=timeout
+        )
+        return CollectorItems([{"key": "feed_report", "value": report}],
+                              report.get("source_errors") or [])
+    except Exception as exc:
+        return CollectorItems(source_errors=[_source_error("public_feeds", exc)])
+
+
+def public_government_advisories(limit: int = 300) -> CollectorItems:
+    """Collect public CISA KEV, CISA alerts, NSA catalogue and CIA FOIA links."""
+    try:
+        report = gov_advisories_tentacle.collect_public_advisories(limit=limit)
+        return CollectorItems(
+            [{"key": "public_advisories", "value": report}],
+            report.get("source_errors") or [],
+        )
+    except Exception as exc:
+        return CollectorItems(source_errors=[_source_error("gov_advisories", exc)])
+
+
+def sslbl_certificate_matches(fingerprints, *, cache_dir=None, timeout: float = 15.0) -> CollectorItems:
+    """Correlate stored TLS certificate fingerprints with the cached SSLBL feed."""
+    try:
+        report = sslbl_tentacle.match_certificates(
+            fingerprints, cache_dir=cache_dir, timeout=timeout
+        )
+        return CollectorItems([{"key": "certificate_matches", "value": report}],
+                              report.get("source_errors") or [])
+    except Exception as exc:
+        return CollectorItems(source_errors=[_source_error("sslbl_cert", exc)])
 
 
 __all__ = [
