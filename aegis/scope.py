@@ -24,10 +24,16 @@ def set_scope(c, asset_id, state, actor="operator", method="manual", note=""):
             "UPDATE asset SET verified_by=?, verified_at=?, verified_method=? WHERE id=?",
             (actor, time.time(), method, asset_id),
         )
+    else:
+        c.execute(
+            "UPDATE asset SET verified_by=NULL, verified_at=NULL, verified_method=NULL WHERE id=?",
+            (asset_id,),
+        )
     c.execute(
         "INSERT INTO scope_decision(asset_id,old_scope,new_scope,actor,method,note,created) VALUES(?,?,?,?,?,?,?)",
         (asset_id, old, state, actor, method, note, time.time()),
     )
+    c.commit()
     return True
 
 
