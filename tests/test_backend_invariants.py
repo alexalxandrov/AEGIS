@@ -51,6 +51,36 @@ class SourceSelectionTests(unittest.TestCase):
         ).fetchall()
         self.assertEqual([(row["source"], row["key"]) for row in observations], [("rdap", "rdap")])
 
+    def test_runner_reports_source_specific_failures(self):
+        result = runner.run_org(
+            self.connection,
+            "Source selection",
+            dom_fn=lambda _value: (_ for _ in ()).throw(RuntimeError("RDAP unavailable")),
+            enabled_sources={"rdap"},
+        )
+        self.assertEqual(result["source_errors"][0]["source"], "rdap")
+        self.assertEqual(result["source_errors"][0]["error"], "RuntimeError")
+
+    def test_network_scan_only_runs_in_active_selected_mode(self):
+        _, _ = store.upsert_asset(self.connection, 1, "ip", "192.0.2.10")
+        with patch(
+            "aegis.tentacles.network_scan.run_network_scan",
+            return_value=[{"host": "example.com", "port": "443"}],
+        ) as scan:
+            passive = runner.run_org(
+                self.connection, "Source selection",
+                allow_active=False, enabled_sources={"network_scan"},
+            )
+            self.assertEqual(scan.call_count, 0)
+            active = runner.run_org(
+                self.connection, "Source selection",
+                allow_active=True, enabled_sources={"network_scan"},
+            )
+        self.assertEqual(scan.call_count, 2)
+        self.assertGreaterEqual(active["obs_new"], 1)
+        self.assertEqual(active["source_errors"], [])
+        self.assertEqual(passive["source_errors"], [])
+
 
 class ScopeIndependentRiskTests(unittest.TestCase):
     def setUp(self):
@@ -165,6 +195,15 @@ class ScanSourceSelectionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             jobs.create_run(self.connection, 1, mode="passive", source_names=[])
         self.assertEqual(self.connection.execute("SELECT COUNT(*) FROM scan_run").fetchone()[0], 0)
+
+    def test_active_defaults_include_network_scan_only_for_active_modes(self):
+        self.assertNotIn("network_scan", jobs._default_sources("passive"))
+        self.assertIn("network_scan", jobs._default_sources("active"))
+        self.assertIn("network_scan", jobs._default_sources("full"))
+
+    def test_brute_force_requires_an_active_mode(self):
+        with self.assertRaises(ValueError):
+            jobs.create_run(self.connection, 1, mode="passive", brute=True)
 
 
 if __name__ == "__main__":
