@@ -571,128 +571,6 @@ def _run_source_checks(
         # provide a lightweight placeholder that records an observation.
         # ------------------------------------------------------------------
         # Generic probe observation removed to avoid duplicate counts
-    # Dual-provider DNS-over-HTTPS cross-check is restricted to the
-    # operator-provided root seed, not every discovered subdomain. This limits
-    # public-resolver traffic while preserving independent DNS evidence.
-    if real_sources and _source_enabled(enabled_sources, "doh"):
-        is_root_seed = conn.execute(
-            """SELECT 1 FROM seed
-               WHERE org_id=? AND kind='domain' AND lower(value)=lower(?)
-               LIMIT 1""",
-            (org_id, value),
-        ).fetchone()
-        if is_root_seed:
-            cached_doh = conn.execute(
-                """SELECT last_confirmed FROM observation
-                   WHERE asset_id=? AND source='doh' AND key='comparison'
-                   ORDER BY id DESC LIMIT 1""",
-                (asset_id,),
-            ).fetchone()
-            due_doh = (
-                cached_doh is None or cached_doh["last_confirmed"] is None
-                or time.time() - float(cached_doh["last_confirmed"]) >= 12 * 3600
-            )
-            if not due_doh:
-                stats["doh_cached"] = stats.get("doh_cached", 0) + 1
-            else:
-                try:
-                    result = collectors.doh_crosscheck(value)
-                    record_collector_errors(result, "doh")
-                    for item in result:
-                        payload = item.get("value")
-                        if not isinstance(payload, dict):
-                            continue
-                        if _observe(conn, asset_id, "doh", "comparison", payload, allow_empty=True):
-                            stats["obs_new"] += 1
-                        evidence = conn.execute(
-                            """SELECT id FROM observation
-                               WHERE asset_id=? AND source='doh' AND key='comparison'
-                               ORDER BY id DESC LIMIT 1""",
-                            (asset_id,),
-                        ).fetchone()
-                        evidence_ids = [int(evidence["id"])] if evidence else []
-                        for provider, records in (payload.get("providers") or {}).items():
-                            if not isinstance(records, dict):
-                                continue
-                            for rtype, provider_result in records.items():
-                                if not isinstance(provider_result, dict):
-                                    continue
-                                for answer in (provider_result.get("records") or [])[:100]:
-                                    if not isinstance(answer, dict):
-                                        continue
-                                    try:
-                                        address = ipaddress.ip_address(str(answer.get("address") or ""))
-                                    except ValueError:
-                                        continue
-                                    ip_id, created = _insert_asset(
-                                        conn, org_id, "ip", str(address), scope="THIRD_PARTY"
-                                    )
-                                    if created:
-                                        stats["assets_new"] += 1
-                                    store.edge(
-                                        conn, asset_id, ip_id,
-                                        f"resolves_to_doh_{provider}_{rtype.lower()}",
-                                        confidence=0.8, obs_ids=evidence_ids,
-                                    )
-                except Exception as exc:
-                    source_failed("doh", exc, f"DNS-over-HTTPS failed for {value}")
-
-    # Common Crawl provides an independent public archive index. Do not
-    # fetch archived URLs: persist only the URL and CDX metadata. Query once
-    # per domain every seven days to respect the public index service.
-    if real_sources and _source_enabled(enabled_sources, "common_crawl"):
-        cached_archive = conn.execute(
-            """SELECT last_confirmed FROM observation
-               WHERE asset_id=? AND source='common_crawl' AND key='urls'
-               ORDER BY id DESC LIMIT 1""",
-            (asset_id,),
-        ).fetchone()
-        due_archive = (
-            cached_archive is None or cached_archive["last_confirmed"] is None
-            or time.time() - float(cached_archive["last_confirmed"]) >= 7 * 86400
-        )
-        if not due_archive:
-            stats["common_crawl_cached"] = stats.get("common_crawl_cached", 0) + 1
-        else:
-            try:
-                archived = collectors.common_crawl_urls(value, limit=200)
-                record_collector_errors(archived, "common_crawl")
-                records = [item for item in archived if isinstance(item, dict)]
-                payload = [
-                    item.get("value") for item in records
-                    if isinstance(item.get("value"), dict)
-                ]
-                if _observe(conn, asset_id, "common_crawl", "urls", payload, allow_empty=True):
-                    stats["obs_new"] += 1
-                evidence = conn.execute(
-                    """SELECT id FROM observation
-                       WHERE asset_id=? AND source='common_crawl' AND key='urls'
-                       ORDER BY id DESC LIMIT 1""",
-                    (asset_id,),
-                ).fetchone()
-                for item in records:
-                    original = str(item.get("asset_value") or "").strip()
-                    parsed = urllib.parse.urlparse(original)
-                    host = (parsed.hostname or "").lower().rstrip(".")
-                    if (
-                        parsed.scheme not in {"http", "https"} or not host
-                        or (host != value and not host.endswith("." + value))
-                    ):
-                        continue
-                    url_id, created = _insert_asset(
-                        conn, org_id, "url", original, scope="THIRD_PARTY"
-                    )
-                    if created:
-                        stats["assets_new"] += 1
-                    if _observe(conn, url_id, "common_crawl", "cdx", item.get("value"), allow_empty=True):
-                        stats["obs_new"] += 1
-                    store.edge(
-                        conn, asset_id, url_id, "historical_url", confidence=0.65,
-                        obs_ids=[int(evidence["id"])] if evidence else [],
-                    )
-            except Exception as exc:
-                source_failed("common_crawl", exc, f"Common Crawl failed for {value}")
-
     # ------------------------------------------------------------------
     # Post‑processing using the expanded tentacles.  These calls are
     # intentionally lightweight stubs that simply log the request.  The
@@ -1005,15 +883,12 @@ def run_org(
     if real_sources and _source_enabled(enabled_sources, "nvd"):
         cpe_rows = conn.execute(
             """SELECT id,value FROM asset
-               WHERE org_id=? AND kind='cpe_hint' ORDER BY id LIMIT 5""",
+               WHERE org_id=? AND kind='cpe_hint' ORDER BY id""",
             (org_id,),
         ).fetchall()
         if not cpe_rows:
             total_stats.setdefault("source_skipped", []).append("nvd")
         else:
-            has_nvd_key = bool(os.environ.get("NVD_API_KEY", "").strip())
-            min_interval = 0.7 if has_nvd_key else 6.0
-            previous_request_at = None
             total_stats["nvd_checked"] = 0
             total_stats["nvd_cached"] = 0
             for cpe_row in cpe_rows:
@@ -1031,12 +906,6 @@ def run_org(
                 ):
                     total_stats["nvd_cached"] += 1
                     continue
-
-                if previous_request_at is not None:
-                    elapsed = time.monotonic() - previous_request_at
-                    if elapsed < min_interval:
-                        time.sleep(min_interval - elapsed)
-                previous_request_at = time.monotonic()
 
                 try:
                     result = collectors.cpe_vulnerabilities(cpe_row["value"])
