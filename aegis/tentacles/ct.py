@@ -1,36 +1,5 @@
 # aegis/tentacles/ct.py
-"""Certificate Transparency logs tentacle.
-
-It queries the public crt.sh API for a domain and extracts all
-unique subdomains.  The results are stored under the key
-``"ct_subdomains"`` as a comma‑separated list.
-"""
-
-import json
-import logging
-import sqlite3
-import time
-from pathlib import Path
-from typing import Dict
-from urllib.parse import urlencode, urlparse
-
-import requests
-
-from .. import config
-
-MAX_JSON_BYTES = 8 * 1024 * 1024
-RETRYABLE_HTTP_STATUSES = {429, 500, 502, 503, 504}
-
-
-def fetch_json(
-    url: str,
-    *,
-    timeout: float = 10.0,
-    retries: int = 2,
-    max_bytes: int = MAX_JSON_BYTES,
-    headers: dict[str, str] | None = None,
-):
-    """Fetch bounded JSON from a public HTTPS intelligence endpoint.
+"""Legacy CT cache reader. New scans should use ct_mirror.py."""Fetch bounded JSON from a public HTTPS intelligence endpoint.
 
     Retry only transient transport failures and rate-limit/server responses.
     Each attempt has a finite connect/read timeout, Retry-After is respected
@@ -172,107 +141,42 @@ def cache_status(domain: str) -> dict:
 
 
 def cached_rows(domain: str, *, ttl_seconds: int = CT_CACHE_TTL_SECONDS):
-    """Return crt.sh rows from persistent SQLite cache, refreshing at most daily.
+    """Read previously stored crt.sh rows without contacting the public service.
 
-    A stale result is returned when crt.sh is temporarily unavailable, avoiding
-    repeated retries and preserving useful historical CT evidence.
+    New certificate intelligence should be collected through the resumable
+    local CT log mirror. This compatibility reader exists only for historical
+    cache rows; it never refreshes or retries the retired per-domain API.
     """
     root = str(domain or "").strip().lower().rstrip(".")
     if not root or len(root) > 253 or any(ch in root for ch in ("/", "\\", ":", "@")):
         raise ValueError("a bare domain name is required")
-    now = time.time()
     cache_path = Path(config.DATA_DIR).expanduser() / "source_cache.sqlite3"
-    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    if not cache_path.is_file():
+        return []
     connection = sqlite3.connect(str(cache_path), timeout=20)
-    connection.row_factory = sqlite3.Row
-    connection.execute("PRAGMA busy_timeout=20000")
-    connection.execute(
-        """CREATE TABLE IF NOT EXISTS ct_domain_cache (
-            domain TEXT PRIMARY KEY,
-            payload TEXT NOT NULL,
-            fetched_at REAL NOT NULL
-        )"""
-    )
-    connection.execute(
-        """CREATE TABLE IF NOT EXISTS ct_domain_retry (
-            domain TEXT PRIMARY KEY,
-            retry_after REAL NOT NULL,
-            error TEXT NOT NULL
-        )"""
-    )
-    connection.commit()
-    cached = connection.execute(
-        "SELECT payload,fetched_at FROM ct_domain_cache WHERE domain=?", (root,)
-    ).fetchone()
-    stale_rows = None
-    fetched_at = None
-    if cached:
-        try:
-            stale_rows = json.loads(cached["payload"])
-            fetched_at = float(cached["fetched_at"])
-        except (TypeError, ValueError, json.JSONDecodeError):
-            stale_rows = None
-            fetched_at = None
-        if (
-            isinstance(stale_rows, list)
-            and fetched_at is not None
-            and now - fetched_at < max(60, int(ttl_seconds))
-        ):
-            connection.close()
-            return stale_rows
-
-    retry = connection.execute(
-        "SELECT retry_after,error FROM ct_domain_retry WHERE domain=?", (root,)
-    ).fetchone()
-    if retry and float(retry["retry_after"]) > now:
-        remaining = int(float(retry["retry_after"]) - now)
-        connection.close()
-        if (
-            isinstance(stale_rows, list)
-            and fetched_at is not None
-            and now - fetched_at <= CT_CACHE_STALE_FALLBACK_SECONDS
-        ):
-            log.warning("crt.sh retry backoff active for %s; using stale CT cache", root)
-            return stale_rows
-        raise RuntimeError(
-            f"crt.sh retry backoff active for {root}; next attempt in {remaining}s "
-            f"after {retry['error']}"
-        )
-
-    url = "https://crt.sh/?" + urlencode({"q": "%." + root, "output": "json"})
     try:
-        rows = fetch_json(url, timeout=15, retries=2)
-        if not isinstance(rows, list):
-            raise ValueError("crt.sh response must be a JSON array")
-        payload = json.dumps(rows, ensure_ascii=False, separators=(",", ":"))
-        connection.execute(
-            """INSERT INTO ct_domain_cache(domain,payload,fetched_at) VALUES(?,?,?)
-               ON CONFLICT(domain) DO UPDATE SET
-                 payload=excluded.payload,fetched_at=excluded.fetched_at""",
-            (root, payload, now),
-        )
-        connection.execute("DELETE FROM ct_domain_retry WHERE domain=?", (root,))
-        connection.commit()
+        connection.row_factory = sqlite3.Row
+        table = connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='ct_domain_cache'"
+        ).fetchone()
+        if not table:
+            return []
+        row = connection.execute(
+            "SELECT payload,fetched_at FROM ct_domain_cache WHERE domain=?",
+            (root,),
+        ).fetchone()
+        if row is None:
+            return []
+        age = max(0.0, time.time() - float(row["fetched_at"]))
+        if age > CT_CACHE_STALE_FALLBACK_SECONDS:
+            return []
+        try:
+            payload = json.loads(row["payload"])
+        except (TypeError, ValueError, json.JSONDecodeError):
+            return []
+        return payload if isinstance(payload, list) else []
+    finally:
         connection.close()
-        return rows
-    except Exception as exc:
-        retry_seconds = 60 * 60
-        connection.execute(
-            """INSERT INTO ct_domain_retry(domain,retry_after,error) VALUES(?,?,?)
-               ON CONFLICT(domain) DO UPDATE SET
-                 retry_after=excluded.retry_after,error=excluded.error""",
-            (root, time.time() + retry_seconds, type(exc).__name__),
-        )
-        connection.commit()
-        connection.close()
-        if (
-            isinstance(stale_rows, list)
-            and fetched_at is not None
-            and now - fetched_at <= CT_CACHE_STALE_FALLBACK_SECONDS
-        ):
-            log.warning("crt.sh unavailable for %s; using stale CT cache", root)
-            return stale_rows
-        raise
 
 
 class CTLogsTentacle(BaseTentacle):
