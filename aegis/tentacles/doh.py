@@ -1,6 +1,6 @@
-"""Unauthenticated DNS-over-HTTPS cross-check using Cloudflare and Google.
+"""Unauthenticated DNS-over-HTTPS cross-check using Cloudflare, Google and Quad9.
 
-Only A/AAAA metadata is queried. The module does not use DNS cookies,
+Only A/AAAA metadata is queried. Quad9 uses standard RFC 8484 DNS wire messages.\nThe module does not use DNS cookies,
 credentials, account tokens, or operator-specific resolver configuration.
 """
 from __future__ import annotations
@@ -17,10 +17,20 @@ PROVIDERS = {
     "cloudflare": {
         "url": "https://cloudflare-dns.com/dns-query",
         "headers": {"Accept": "application/dns-json"},
+        "format": "json",
     },
     "google": {
         "url": "https://dns.google/resolve",
         "headers": {"Accept": "application/json"},
+        "format": "json",
+    },
+    "quad9": {
+        "url": "https://dns.quad9.net/dns-query",
+        "headers": {
+            "Accept": "application/dns-message",
+            "Content-Type": "application/dns-message",
+        },
+        "format": "wire",
     },
 }
 RECORD_TYPES = {"A": 1, "AAAA": 28}
@@ -48,6 +58,131 @@ def _normalize_domain(value: str) -> str:
     ):
         raise ValueError("invalid domain name")
     return domain
+
+
+def _encode_dns_question(domain: str, rtype: str) -> bytes:
+    labels = domain.encode("ascii").split(b".")
+    qname = b"".join(bytes([len(label)]) + label for label in labels) + b"\\x00"
+    qtype = RECORD_TYPES[rtype]
+    # Stable transaction ID is sufficient for HTTPS; response ID is checked.
+    return (
+        (0xA361).to_bytes(2, "big")
+        + (0x0100).to_bytes(2, "big")  # recursion desired
+        + (1).to_bytes(2, "big")       # QDCOUNT
+        + b"\\x00\\x00\\x00\\x00\\x00\\x00"
+        + qname + qtype.to_bytes(2, "big") + (1).to_bytes(2, "big")
+    )
+
+
+def _decode_dns_name(packet: bytes, offset: int) -> tuple[str, int]:
+    """Decode a DNS name, including compression pointers, with loop guards."""
+    labels = []
+    cursor = offset
+    end_offset = None
+    jumped = False
+    visited = set()
+    for _ in range(128):
+        if cursor >= len(packet):
+            raise ValueError("DNS name exceeds response bounds")
+        length = packet[cursor]
+        if length & 0xC0 == 0xC0:
+            if cursor + 1 >= len(packet):
+                raise ValueError("truncated DNS compression pointer")
+            pointer = ((length & 0x3F) << 8) | packet[cursor + 1]
+            if pointer >= len(packet) or pointer in visited:
+                raise ValueError("invalid DNS compression pointer")
+            visited.add(pointer)
+            if not jumped:
+                end_offset = cursor + 2
+            cursor = pointer
+            jumped = True
+            continue
+        if length & 0xC0:
+            raise ValueError("unsupported DNS label encoding")
+        cursor += 1
+        if length == 0:
+            if not jumped:
+                end_offset = cursor
+            return ".".join(labels), int(end_offset)
+        if length > 63 or cursor + length > len(packet):
+            raise ValueError("invalid DNS label length")
+        try:
+            labels.append(packet[cursor:cursor + length].decode("ascii").lower())
+        except UnicodeDecodeError as exc:
+            raise ValueError("non-ASCII DNS wire label") from exc
+        cursor += length
+        if not jumped:
+            end_offset = cursor
+    raise ValueError("DNS compression pointer depth exceeded")
+
+
+def _quad9_query(domain: str, rtype: str, timeout: float) -> dict[str, Any]:
+    spec = PROVIDERS["quad9"]
+    query = _encode_dns_question(domain, rtype)
+    response = requests.post(
+        spec["url"],
+        data=query,
+        headers={
+            **spec["headers"],
+            "User-Agent": getattr(config, "USER_AGENT", "AEGIS-local-recon/1.0"),
+        },
+        timeout=(4, timeout),
+    )
+    try:
+        response.raise_for_status()
+        packet = bytes(response.content or b"")
+    finally:
+        response.close()
+    if len(packet) < 12:
+        raise ValueError("Quad9 returned a truncated DNS message")
+    transaction_id = int.from_bytes(packet[0:2], "big")
+    if transaction_id != 0xA361:
+        raise ValueError("Quad9 DNS transaction ID mismatch")
+    flags = int.from_bytes(packet[2:4], "big")
+    qdcount = int.from_bytes(packet[4:6], "big")
+    ancount = int.from_bytes(packet[6:8], "big")
+    rcode = flags & 0x0F
+    if rcode not in {0, 3}:
+        raise ValueError(f"Quad9 DNS response code is {rcode}")
+    offset = 12
+    for _ in range(min(qdcount, 16)):
+        _name, offset = _decode_dns_name(packet, offset)
+        if offset + 4 > len(packet):
+            raise ValueError("truncated DNS question")
+        offset += 4
+    answers = []
+    expected_type = RECORD_TYPES[rtype]
+    for _ in range(min(ancount, MAX_ANSWER_ROWS * 4)):
+        _name, offset = _decode_dns_name(packet, offset)
+        if offset + 10 > len(packet):
+            raise ValueError("truncated DNS resource record")
+        answer_type = int.from_bytes(packet[offset:offset + 2], "big")
+        answer_class = int.from_bytes(packet[offset + 2:offset + 4], "big")
+        ttl = int.from_bytes(packet[offset + 4:offset + 8], "big")
+        rdlength = int.from_bytes(packet[offset + 8:offset + 10], "big")
+        offset += 10
+        if offset + rdlength > len(packet):
+            raise ValueError("truncated DNS RDATA")
+        rdata = packet[offset:offset + rdlength]
+        offset += rdlength
+        if answer_class != 1 or answer_type != expected_type:
+            continue
+        expected_length = 4 if rtype == "A" else 16
+        if len(rdata) != expected_length:
+            continue
+        address = ipaddress.ip_address(rdata)
+        answers.append({
+            "address": str(address),
+            "ttl": max(0, min(ttl, 604800)),
+        })
+    return {
+        "status": rcode,
+        "dnssec_ad": bool(flags & 0x0020),
+        "records": sorted(
+            {row["address"]: row for row in answers}.values(),
+            key=lambda row: row["address"],
+        ),
+    }
 
 
 def _provider_query(provider: str, domain: str, rtype: str, timeout: float) -> dict[str, Any]:
@@ -108,14 +243,14 @@ def _provider_query(provider: str, domain: str, rtype: str, timeout: float) -> d
 
 
 def lookup(domain: str, *, timeout: float = 8.0) -> dict[str, Any]:
-    """Query A and AAAA via both keyless public resolvers and compare answers."""
+    """Query A/AAAA via three keyless public resolvers and compare answers."""
     root = _normalize_domain(domain)
     result: dict[str, Any] = {
         "domain": root,
         "providers": {},
         "consensus": {},
         "source_errors": [],
-        "sources": ["Cloudflare 1.1.1.1 DoH", "Google Public DNS DoH"],
+        "sources": ["Cloudflare 1.1.1.1 DoH", "Google Public DNS DoH", "Quad9 DNS-over-HTTPS"],
     }
     for rtype in RECORD_TYPES:
         provider_results = {}
@@ -130,28 +265,54 @@ def lookup(domain: str, *, timeout: float = 8.0) -> dict[str, Any]:
                     "message": f"{rtype} query: {str(exc)[:200]}",
                 })
         result["providers"][rtype] = provider_results
-        cloudflare = provider_results.get("cloudflare")
-        google = provider_results.get("google")
-        if cloudflare is not None and google is not None:
-            cf_set = {row["address"] for row in cloudflare["records"]}
-            google_set = {row["address"] for row in google["records"]}
+        available = {
+            name: {row["address"] for row in value["records"]}
+            for name, value in provider_results.items()
+            if value is not None
+        }
+        all_dnssec = [
+            value["dnssec_ad"] for value in provider_results.values()
+            if value is not None
+        ]
+        if len(available) >= 2:
+            address_sets = list(available.values())
+            all_equal = all(values == address_sets[0] for values in address_sets[1:])
+            union = set().union(*address_sets)
+            common = set.intersection(*address_sets) if address_sets else set()
+            only_by_provider = {
+                name: sorted(values - set().union(*[
+                    other_values for other_name, other_values in available.items()
+                    if other_name != name
+                ]))
+                for name, values in available.items()
+            }
             result["consensus"][rtype] = {
-                "matched": cf_set == google_set,
-                "cloudflare_only": sorted(cf_set - google_set),
-                "google_only": sorted(google_set - cf_set),
-                "dnssec_any": bool(cloudflare["dnssec_ad"] or google["dnssec_ad"]),
-                "dnssec_both": bool(cloudflare["dnssec_ad"] and google["dnssec_ad"]),
+                "matched": all_equal,
+                "providers_compared": sorted(available),
+                "only_by_provider": only_by_provider,
+                "unmatched_addresses": sorted(union - common),
+                "cloudflare_only": only_by_provider.get("cloudflare", []),
+                "google_only": only_by_provider.get("google", []),
+                "dnssec_any": any(all_dnssec),
+                "dnssec_both": bool(
+                    provider_results.get("cloudflare")
+                    and provider_results.get("google")
+                    and provider_results["cloudflare"]["dnssec_ad"]
+                    and provider_results["google"]["dnssec_ad"]
+                ),
+                "dnssec_all": bool(all_dnssec) and all(all_dnssec),
             }
         else:
             result["consensus"][rtype] = {
                 "matched": None,
+                "providers_compared": sorted(available),
+                "only_by_provider": {},
+                "unmatched_addresses": [],
                 "cloudflare_only": [],
                 "google_only": [],
-                "dnssec_any": bool(
-                    (cloudflare and cloudflare["dnssec_ad"])
-                    or (google and google["dnssec_ad"])
-                ),
+                "dnssec_any": any(all_dnssec),
                 "dnssec_both": False,
+                "dnssec_all": False,
             }
     return result
 
