@@ -594,6 +594,53 @@ def create_app() -> FastAPI:
             items.append(item)
         return {"total": total, "page": page, "page_size": page_size, "items": items}
 
+    @app.get("/api/orgs/{org_id}/certificates/ct")
+    def list_ct_certificates(
+        org_id: int,
+        page: int = Query(default=1, ge=1),
+        page_size: int = Query(default=100, ge=1, le=500),
+        fingerprint_sha256: str = "",
+        connection=Depends(get_db),
+    ):
+        """Paginated public CT certificate inventory for an organization."""
+        _org_or_404(connection, org_id)
+        exists = connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='certificate_ct_inventory'"
+        ).fetchone()
+        if not exists:
+            return {"total": 0, "page": page, "page_size": page_size, "items": []}
+        clauses = ["org_id=?"]
+        params: list[Any] = [org_id]
+        if fingerprint_sha256.strip():
+            fingerprint = fingerprint_sha256.strip().lower().replace(":", "")
+            if len(fingerprint) != 64 or any(
+                char not in "0123456789abcdef" for char in fingerprint
+            ):
+                raise HTTPException(
+                    status_code=422,
+                    detail="fingerprint_sha256 must be a 64-character hex digest",
+                )
+            clauses.append("fingerprint_sha256=?")
+            params.append(fingerprint)
+        where = " AND ".join(clauses)
+        total = int(connection.execute(
+            "SELECT COUNT(*) FROM certificate_ct_inventory WHERE " + where, params
+        ).fetchone()[0])
+        rows = connection.execute(
+            "SELECT * FROM certificate_ct_inventory WHERE " + where +
+            " ORDER BY last_seen DESC,not_after DESC,log_name,leaf_index LIMIT ? OFFSET ?",
+            [*params, page_size, (page - 1) * page_size],
+        ).fetchall()
+        items = []
+        for row in rows:
+            item = dict(row)
+            try:
+                item["certificate"] = json.loads(item.pop("names_json") or "{}")
+            except (TypeError, ValueError):
+                item["certificate"] = {}
+            items.append(item)
+        return {"total": total, "page": page, "page_size": page_size, "items": items}
+
     @app.get("/api/orgs/{org_id}/certificates/events")
     def list_certificate_events(
         org_id: int,

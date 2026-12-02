@@ -226,7 +226,8 @@ TLS probing ограничено одним портом и публичными
 Основные таблицы: certificate_ct_inventory, certificate_current,
 certificate_event, ct_certificate, ct_name. Данные также доступны через
 asset observations, temporal graph и paginated certificate API:
-/api/orgs/{org_id}/certificates и /api/orgs/{org_id}/certificates/events.
+/api/orgs/{org_id}/certificates, /api/orgs/{org_id}/certificates/ct и
+/api/orgs/{org_id}/certificates/events.
 
 ## Сканирование
 

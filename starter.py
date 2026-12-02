@@ -322,6 +322,28 @@ def doctor(*, network: bool = True) -> dict[str, Any]:
     except Exception as exc:
         add("local_ip_asn:snapshot", False, f"{type(exc).__name__}: {exc}", "warning")
 
+    try:
+        from aegis.tentacles import certificate_intel
+        certificate_status = certificate_intel.status()
+        report["certificate_intel"] = certificate_status
+        has_data = bool(
+            certificate_status.get("certificate_current")
+            or certificate_status.get("ct_inventory_records")
+        )
+        add(
+            "certificate_intel:local_inventory",
+            has_data,
+            (
+                f"TLS endpoints={certificate_status.get('certificate_current', 0)}, "
+                f"CT records={certificate_status.get('ct_inventory_records', 0)}, "
+                f"history events={certificate_status.get('certificate_history_events', 0)}, "
+                f"invalid current={certificate_status.get('invalid_current', 0)}"
+            ),
+            "warning",
+        )
+    except Exception as exc:
+        add("certificate_intel:local_inventory", False, f"{type(exc).__name__}: {exc}", "warning")
+
     # Basic network stack diagnostics.
     try:
         socket.getaddrinfo("example.com", 443, type=socket.SOCK_STREAM)

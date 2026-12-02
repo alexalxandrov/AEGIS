@@ -338,3 +338,68 @@ def test_sslbl_certificate_match_is_saved_as_evidence_not_verdict(tmp_path, monk
         assert "not proof" in observation["value"]
     finally:
         conn.close()
+
+
+
+def test_tls_quality_findings_are_deduplicated_and_carry_evidence(tmp_path):
+    path = tmp_path / "aegis.sqlite3"
+    conn = db.connect(path)
+    try:
+        conn.execute(
+            "INSERT INTO organization(name,created) VALUES('TLS Findings Test',1)"
+        )
+        org_id = conn.execute(
+            "SELECT id FROM organization WHERE name='TLS Findings Test'"
+        ).fetchone()["id"]
+        cert_asset_id, _ = db.insert_asset(
+            conn, org_id, "certificate", "sha256:" + "f" * 64
+        )
+        domain_asset_id, _ = db.insert_asset(
+            conn, org_id, "domain", "www.example.com"
+        )
+        details = {
+            "domain": "www.example.com",
+            "endpoint_ip": "93.184.216.34",
+            "port": 443,
+            "verified": False,
+            "verify_error": "certificate has expired",
+            "days_remaining": -2,
+            "days_until_valid": -1000,
+            "not_before": "2020-01-01T00:00:00+00:00",
+            "not_after": "2020-01-02T00:00:00+00:00",
+            "fingerprint_sha256": "f" * 64,
+            "fingerprint_sha1": "e" * 40,
+            "public_key_algorithm": "RSAPublicKey",
+            "public_key_size": 1024,
+            "signature_algorithm": "sha1WithRSAEncryption",
+            "tls_version": "TLSv1.1",
+            "cipher": "DES-CBC3-SHA",
+            "cipher_bits": 112,
+        }
+        evidence_ids = []
+        first = certificate_intel._evaluate_tls_findings(
+            conn, cert_asset_id, details, evidence_ids
+        )
+        second = certificate_intel._evaluate_tls_findings(
+            conn, cert_asset_id, details, evidence_ids
+        )
+        assert first >= 6
+        assert second == 0
+        kinds = {
+            row["kind"] for row in conn.execute(
+                "SELECT kind FROM finding WHERE asset_id=?", (cert_asset_id,)
+            )
+        }
+        assert {
+            "tls_certificate_verification",
+            "tls_certificate_expired",
+            "tls_weak_public_key",
+            "tls_weak_signature_algorithm",
+            "tls_legacy_protocol",
+            "tls_weak_cipher",
+        }.issubset(kinds)
+        assert conn.execute(
+            "SELECT COUNT(*) FROM finding WHERE asset_id=?", (cert_asset_id,)
+        ).fetchone()[0] == first
+    finally:
+        conn.close()
