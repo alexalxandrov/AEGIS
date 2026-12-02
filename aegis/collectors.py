@@ -21,6 +21,7 @@ from .tentacles import vulnerability_intel as vulnerability_intel_tentacle
 from .tentacles import open_feeds as open_feeds_tentacle
 from .tentacles import common_crawl as common_crawl_tentacle
 from .tentacles import doh as doh_tentacle
+from .tentacles import osv as osv_tentacle
 
 log = logging.getLogger("aegis.collectors")
 
@@ -239,6 +240,23 @@ def public_government_advisories(limit: int = 300) -> CollectorItems:
 
 
 
+def osv_package_vulnerabilities(packages) -> CollectorItems:
+    """Match installed package name/version inventory against OSV.dev."""
+    try:
+        payload = osv_tentacle.query_many(packages, limit=100)
+        items = [
+            {"key": "package_vulnerabilities", "asset_value": row["package"].get("purl") or (
+                row["package"]["ecosystem"] + ":" + row["package"]["name"] + "@" + row["package"]["version"]
+            ), "value": row}
+            for row in (payload.get("items") or [])
+            if isinstance(row, dict) and isinstance(row.get("package"), dict)
+        ]
+        return CollectorItems(items, payload.get("source_errors") or [])
+    except Exception as exc:
+        log.warning("OSV package lookup failed: %s", type(exc).__name__)
+        return CollectorItems(source_errors=[_source_error("osv", exc)])
+
+
 def doh_crosscheck(domain: str) -> CollectorItems:
     """Compare A/AAAA answers from public Cloudflare and Google DoH resolvers."""
     try:
@@ -341,5 +359,5 @@ __all__ = [
     "CollectorItems", "certificate_names", "dns_records",
     "domain_registration", "domain_whois", "ip_intelligence",
     "cpe_vulnerabilities", "public_government_advisories",
-    "vulnerability_enrichment", "public_feed_matches", "common_crawl_urls", "doh_crosscheck",
+    "vulnerability_enrichment", "public_feed_matches", "common_crawl_urls", "doh_crosscheck", "osv_package_vulnerabilities",
 ]
