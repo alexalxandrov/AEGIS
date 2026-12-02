@@ -525,12 +525,22 @@ def lookup_cpe(
                 "data_source": "local_nvd_2.0",
                 "database_ready": int(connection.execute("SELECT COUNT(*) FROM nvd_cve").fetchone()[0]) > 0,
             }
-        placeholders = ",".join("?" for _ in matched_ids)
-        rows = connection.execute(
-            f"""SELECT * FROM nvd_cve WHERE cve_id IN ({placeholders})
-                ORDER BY COALESCE(last_modified,published) DESC,cve_id""",
-            tuple(sorted(matched_ids)),
-        ).fetchall()
+        rows = []
+        ordered_ids = sorted(matched_ids)
+        # Stay below SQLite's bind-variable ceiling without truncating the
+        # complete local match set.
+        for offset in range(0, len(ordered_ids), 500):
+            chunk = ordered_ids[offset:offset + 500]
+            placeholders = ",".join("?" for _ in chunk)
+            rows.extend(connection.execute(
+                f"SELECT * FROM nvd_cve WHERE cve_id IN ({placeholders})",
+                tuple(chunk),
+            ).fetchall())
+        rows.sort(key=lambda row: row["cve_id"])
+        rows.sort(
+            key=lambda row: row["last_modified"] or row["published"] or "",
+            reverse=True,
+        )
         cap = None if results_per_page is None else max(1, int(results_per_page))
         findings = [_record_from_row(row) for row in (rows if cap is None else rows[:cap])]
         return {
