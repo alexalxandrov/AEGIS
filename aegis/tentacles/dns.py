@@ -76,26 +76,50 @@ class ActiveDNSBruteTentacle(BaseTentacle):
 # End of file
 
 
-def resolve(name: str, rtype: str, resolvers=None):
-    """Resolve *name* for record type *rtype* using dns.resolver.
+def resolve(name: str, rtype: str, resolvers=None, query_fn=None):
+    """Resolve via configured nameservers and report answer agreement.
 
-    The function returns a dictionary with a ``values`` key containing a list of
-    string answers.  It is intentionally lightweight and tolerant of errors –
-    an empty list is returned on failure.
-
-    Parameters
-    ----------
-    name: str
-        The hostname or IP to resolve.
-    rtype: str
-        DNS record type, e.g. ``A``, ``TXT``.
-    resolvers: tuple, optional
-        Ignored – kept for API compatibility with older code.
+    query_fn is injectable and receives (name, rtype, resolver_name), returning
+    a list of strings or None. This keeps resolver tests deterministic.
     """
-    try:
-        answers = dns.resolver.resolve(name, rtype, lifetime=5)
-        values = [str(a.to_text().strip()) for a in answers]
-    except Exception:
-        values = []
-    return {"values": values}
+    resolver_names = list(resolvers or []) or ["system"]
+    per_resolver = {}
+    all_values = []
+    for resolver_name in resolver_names:
+        try:
+            if query_fn is not None:
+                answers = query_fn(name, rtype, resolver_name)
+            elif resolver_name == "system":
+                answers = dns.resolver.resolve(name, rtype, lifetime=5)
+            else:
+                configured = dns.resolver.Resolver(configure=False)
+                configured.nameservers = [resolver_name]
+                answers = configured.resolve(name, rtype, lifetime=5)
+            values = [] if answers is None else [
+                str(item.to_text().strip()) if hasattr(item, "to_text") else str(item).strip()
+                for item in answers
+            ]
+        except Exception:
+            values = []
+        values = list(dict.fromkeys(value for value in values if value))
+        per_resolver[resolver_name] = values
+        all_values.extend(values)
 
+    if not any(per_resolver.values()) and "system" not in per_resolver:
+        try:
+            answers = dns.resolver.resolve(name, rtype, lifetime=5)
+            values = [str(item.to_text().strip()) for item in answers]
+        except Exception:
+            values = []
+        per_resolver["system"] = values
+        all_values.extend(values)
+
+    nonempty = [tuple(values) for values in per_resolver.values() if values]
+    return {
+        "values": list(dict.fromkeys(all_values)),
+        "agree": len(set(nonempty)) <= 1,
+        "per_resolver": per_resolver,
+    }
+
+
+__all__ = ["DNSTentacle", "ActiveDNSBruteTentacle", "TYPES", "resolve"]
