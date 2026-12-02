@@ -75,7 +75,7 @@ def _insert_asset(
     asset was freshly created.
     """
     cursor = conn.cursor()
-    normalized_value = (value or "").strip().lower().rstrip(".")
+    normalized_value = (value or "").strip() if kind == "package" else (value or "").strip().lower().rstrip(".")
     cursor.execute(
         "INSERT OR IGNORE INTO asset(org_id, kind, value, scope) VALUES(?,?,?,?)",
         (org_id, kind, normalized_value, (scope or "CANDIDATE").upper()),
