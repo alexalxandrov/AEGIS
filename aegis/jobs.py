@@ -182,7 +182,7 @@ def execute_run(run_id: int):
             c.rollback()
             return
 
-        payload_row = db.claim(c, run_id=run_id, kind="scan")
+        payload_row = db.claim(c, run_id=run_id, kind="scan", strict_run_id=True)
         if payload_row is None:
             c.execute(
                 """UPDATE scan_run SET status='failed', stage='failed', error=?,
