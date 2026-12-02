@@ -40,16 +40,24 @@ def certificate_names(domain: str) -> list[dict[str, Any]]:
 
 
 def dns_records(domain: str) -> list[dict[str, Any]]:
-    """Collect non-A DNS records; A records are handled as IP assets separately."""
-    result = []
+    """Collect DNS records and expose A/AAAA answers as graphable IP assets."""
+    result: list[dict[str, Any]] = []
     for record_type in dns_tentacle.TYPES:
-        if record_type in {"A", "PTR"}:
+        if record_type == "PTR":
             continue
         try:
             response = dns_tentacle.resolve(domain, record_type)
             values = response.get("values", [])
-            if values:
-                result.append({"key": "dns_" + record_type.lower(), "value": values})
+            if not values:
+                continue
+            result.append({"key": "dns_" + record_type.lower(), "value": values})
+            if record_type in {"A", "AAAA"}:
+                for address in values:
+                    result.append({
+                        "key": "dns_" + record_type.lower(),
+                        "value": address,
+                        "asset_value": address,
+                    })
         except Exception as exc:
             log.debug("DNS %s lookup failed for %s: %s", record_type, domain, type(exc).__name__)
     return result
