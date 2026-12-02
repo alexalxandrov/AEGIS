@@ -267,6 +267,52 @@ class PassiveCollectorPipelineTests(unittest.TestCase):
         ).fetchone()
         self.assertEqual((evidence["source"], evidence["key"]), ("whois", "registration"))
 
+    def test_government_kev_creates_cve_graph_with_source_observation(self):
+        payload = {
+            "kev": [{"cve": "CVE-2024-12345", "vendor": "Example"}],
+            "advisories": [{
+                "source": "NSA", "title": "Public advisory",
+                "url": "https://www.nsa.gov/advisories/example",
+                "published": "", "summary": "",
+            }],
+            "source_errors": [],
+        }
+        response = collectors.CollectorItems([
+            {"key": "public_advisories", "value": payload}
+        ])
+        with patch("aegis.collectors.public_government_advisories", return_value=response) as lookup, patch(
+            "aegis.runner.ti.query_domain", return_value=None
+        ), patch("aegis.runner.passive_dns.lookup", return_value=[]):
+            first = runner.run_org(
+                self.connection, "Pipeline test", real_sources=True,
+                enabled_sources={"gov_advisories"},
+            )
+            second = runner.run_org(
+                self.connection, "Pipeline test", real_sources=True,
+                enabled_sources={"gov_advisories"},
+            )
+
+        self.assertEqual(lookup.call_count, 1)
+        self.assertEqual(first["source_errors"], [])
+        self.assertEqual(second["source_errors"], [])
+        cve = self.connection.execute(
+            "SELECT id FROM asset WHERE kind='cve_hint' AND value='cve-2024-12345'"
+        ).fetchone()
+        self.assertIsNotNone(cve)
+        edge = self.connection.execute(
+            """SELECT obs_ids FROM edge
+               WHERE src=(SELECT id FROM asset WHERE kind='intel_feed')
+                 AND dst=? AND rel='cisa_kev_listed'""",
+            (cve["id"],),
+        ).fetchone()
+        self.assertIsNotNone(edge)
+        evidence_id = json.loads(edge["obs_ids"])[0]
+        evidence = self.connection.execute(
+            "SELECT source,key FROM observation WHERE id=?", (evidence_id,)
+        ).fetchone()
+        self.assertEqual((evidence["source"], evidence["key"]),
+                         ("gov_advisories", "public_advisories"))
+
     def test_nvd_enrichment_links_cves_to_cpe_and_observation(self):
         cpe = "cpe:2.3:a:apache:http_server:2.4.58:*:*:*:*:*:*:*"
         cpe_asset_id, _ = runner._insert_asset(
