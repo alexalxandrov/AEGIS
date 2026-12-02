@@ -1,235 +1,572 @@
 import argparse, json, sys, urllib.request, socket
-# Import uvicorn lazily in cmd_serve to avoid a hard dependency when the
-# command is not used (e.g., during unit tests).
+# Keep optional runtime dependencies lazy.
 from . import config, db, scope, __version__, ai_analyst, ai_advanced, runner
 
+
+def _org_id(connection, name):
+    row = connection.execute(
+        "SELECT id FROM organization WHERE name=?", (name,)
+    ).fetchone()
+    if not row:
+        raise SystemExit(f"organization not found: {name}")
+    return int(row["id"])
+
+
 def cmd_init(a):
-    c = db.connect(); print("БД готова:", config.DB_PATH)
+    connection = db.connect()
+    connection.close()
+    print("БД готова:", config.DB_PATH)
+
 
 def cmd_org(a):
-    c = db.connect()
-    c.execute("INSERT OR IGNORE INTO organization(name,created) VALUES(?,strftime('%s','now'))", (a.name,))
-    print("ok")
+    connection = db.connect()
+    try:
+        connection.execute(
+            "INSERT OR IGNORE INTO organization(name,created) VALUES(?,?)",
+            (a.name.strip(), __import__("time").time()),
+        )
+        connection.commit()
+        print("ok")
+    finally:
+        connection.close()
+
 
 def cmd_seed(a):
-    c = db.connect()
-    o = c.execute("SELECT id FROM organization WHERE name=?", (a.org,)).fetchone()
-    if not o: sys.exit("нет такой организации; сначала: aegis org <имя>")
+    connection = db.connect()
+    try:
+        org_id = _org_id(connection, a.org)
+        kind = a.kind.lower()
+        if kind == "package":
+            value = a.value.strip()
+            try:
+                from .tentacles.osv import parse_purl
+                parse_purl(value)
+            except ValueError as exc:
+                raise SystemExit(f"invalid package PURL: {exc}")
+        else:
+            value = a.value.strip().lower().rstrip(".")
+        if not value:
+            raise SystemExit("seed cannot be empty")
+        asset_id, _ = db.insert_asset(connection, org_id, kind, value, scope.CANDIDATE)
+        verified = False
+        if a.verified:
+            scope.set_scope(
+                connection, asset_id, scope.VERIFIED, actor="cli",
+                method="operator_label", note="Informational label only",
+            )
+            verified = True
+        connection.execute(
+            """INSERT INTO seed(org_id,kind,value,verified,created) VALUES(?,?,?,?,?)
+               ON CONFLICT(org_id,kind,value) DO UPDATE SET verified=excluded.verified""",
+            (org_id, kind, value, int(verified), __import__("time").time()),
+        )
+        connection.commit()
+        print(json.dumps({
+            "seed_ok": True, "asset_id": asset_id,
+            "scope": scope.VERIFIED if verified else scope.CANDIDATE,
+        }, ensure_ascii=False))
+    finally:
+        connection.close()
 
-# --- serve command --------------------------------------------
+
+
+
+def cmd_ct(a):
+    """Search locally mirrored Certificate Transparency names."""
+    from .tentacles import ct_mirror
+    result = ct_mirror.names_for_domain(a.domain)
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+
+
+
+
+def cmd_sbom_import(a):
+    from . import sbom
+    connection = db.connect()
+    try:
+        org_id = _org_id(connection, a.org)
+        result = sbom.import_file(connection, org_id, a.path)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    finally:
+        connection.close()
+
+
+def cmd_sbom_scan(a):
+    from . import sbom
+    connection = db.connect()
+    try:
+        org_id = _org_id(connection, a.org)
+        result = sbom.scan_local_directory(
+            connection, org_id, a.path, timeout=a.timeout
+        )
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    finally:
+        connection.close()
+
+
+def cmd_tools(a):
+    from .tentacles.tool_catalog import inventory
+    rows = inventory()
+    if a.json:
+        print(json.dumps(rows, ensure_ascii=False, indent=2))
+        return
+    for row in rows:
+        state = "installed" if row["installed"] else "missing"
+        print(f"{state:9} {row['mode']:8} {row['binary']:<16} {row['purpose']}")
+        print(f"          {row['auth']}")
+
+
 def cmd_serve(a):
-    """Run the FastAPI web server.
-
-    The FastAPI application is defined in :mod:`aegis.api.app` and is
-    started via :mod:`uvicorn`.  The command accepts optional ``--host`` and
-    ``--port`` arguments; defaults are ``0.0.0.0`` and ``8000``.
-    """
     try:
         import uvicorn
-    except Exception as e:  # pragma: no cover - defensive
-        print("uvicorn not installed. Install it via pip install uvicorn")
-        sys.exit(1)
+    except ImportError:
+        raise SystemExit("uvicorn is required; install requirements.txt")
     from .api.app import app
-    host = a.host if a.host is not None else "0.0.0.0"
-    port = a.port if a.port is not None else 8000
-    print(f"Starting API on http://{host}:{port}")
-    uvicorn.run(app, host=host, port=port)
+    from . import jobs, sources
+    connection = db.connect()
+    try:
+        jobs.mark_stale_on_boot(connection)
+        sources.ensure_registry(connection)
+        connection.commit()
+    finally:
+        connection.close()
+    host = a.host or config.BIND_HOST
+    port = a.port or config.BIND_PORT
+    print(f"AEGIS API: http://{host}:{port}")
+    print(f"API docs: http://{host}:{port}/api/docs")
+    uvicorn.run(app, host=host, port=port, log_level="info")
+
 
 def cmd_probe(a):
-    """Тест scope: попытка активной пробы актива."""
-    c = db.connect()
+    connection = db.connect()
     try:
-        print("РАЗРЕШЕНО:", scope.require_active(c, a.asset_id, "cli", "probe"))
-    except scope.ScopeDenied as e:
-        print("ОТКЛОНЕНО:", e); sys.exit(2)
+        row = connection.execute(
+            "SELECT id,kind,value,scope FROM asset WHERE id=?", (a.asset_id,)
+        ).fetchone()
+        if row is None:
+            raise SystemExit(f"asset not found: {a.asset_id}")
+        print(json.dumps({
+            "asset_id": row["id"],
+            "kind": row["kind"],
+            "value": row["value"],
+            "scope": row["scope"],
+            "scope_enforcement": "disabled",
+        }, ensure_ascii=False))
+    finally:
+        connection.close()
+
 
 def cmd_check(a):
     print(f"AEGIS {__version__}")
-    try: db.connect(); print("[ok] БД")
-    except Exception as e: print("[!!] БД:", e)
     try:
-        r = urllib.request.urlopen(config.OLLAMA_URL + "/api/tags", timeout=3)
-        names = [m["name"] for m in json.load(r).get("models", [])]
-        print("[ok] Ollama, модели:", ", ".join(names) or "нет (ollama pull ...)")
-    except Exception as e: print("[--] Ollama недоступна:", type(e).__name__)
-    srcs = {"crt.sh": "https://crt.sh/?q=example.com&output=json", "RDAP": "https://rdap.org/domain/example.com",
-            "RIPEstat": "https://stat.ripe.net/data/as-overview/data.json?resource=AS3333",
-            "InternetDB": "https://internetdb.shodan.io/1.1.1.1", "Wayback": "https://web.archive.org/cdx/search/cdx?url=example.com&limit=1"}
-    c = db.connect()
-    for n, u in srcs.items():
-        try:
-            urllib.request.urlopen(urllib.request.Request(u, headers={"User-Agent": config.USER_AGENT}), timeout=config.HTTP_TIMEOUT)
-            ok, note = 1, ""
-        except Exception as e: ok, note = 0, type(e).__name__
-        c.execute("INSERT OR REPLACE INTO source_health VALUES(?,?,strftime('%s','now'),?)", (n, ok, note))
-        print(f"[{'ok' if ok else '!!'}] {n} {note}")
+        connection = db.connect()
+        connection.close()
+        print("[ok] SQLite")
+    except Exception as exc:
+        print("[!!] SQLite:", type(exc).__name__)
+
+    try:
+        response = urllib.request.urlopen(config.OLLAMA_URL + "/api/tags", timeout=3)
+        names = [model["name"] for model in json.load(response).get("models", [])]
+        print("[ok] Ollama, models:", ", ".join(names) or "none (ollama pull ...)")
+    except Exception as exc:
+        print("[--] Ollama unavailable:", type(exc).__name__)
+
+    from . import sources
+    connection = db.connect()
+    try:
+        sources.ensure_registry(connection)
+        for source in sources.REGISTRY:
+            name = str(source.get("name") or "unknown")
+            try:
+                ok, note = sources.check_source(source, timeout=config.HTTP_TIMEOUT)
+            except Exception as exc:
+                ok, note = False, f"{type(exc).__name__}: {str(exc)[:180]}"
+            checked = __import__("time").time()
+            connection.execute(
+                """INSERT INTO source_health(source,ok,checked,note) VALUES(?,?,?,?)
+                   ON CONFLICT(source) DO UPDATE SET ok=excluded.ok,
+                   checked=excluded.checked,note=excluded.note""",
+                (name, int(bool(ok)), checked, str(note)[:500]),
+            )
+            print(f"[{'ok' if ok else '--'}] {name}: {note}")
+        connection.commit()
+    finally:
+        connection.close()
+
 
 def cmd_run(a):
-    from . import runner
-    runner.run_org(db.connect(), a.org, limit=a.limit, brute=a.brute, wb=not a.no_wayback)
+    if a.brute and not a.active:
+        raise SystemExit("--brute requires explicit --active")
+    connection = db.connect()
+    try:
+        result = runner.run_org(
+            connection, a.org, limit=a.limit,
+            brute=a.brute, wb=False, allow_active=a.active,
+            real_sources=True,
+        )
+        connection.commit()
+        print(json.dumps(result, ensure_ascii=False))
+    finally:
+        connection.close()
+
 
 def cmd_assets(a):
-    c = db.connect()
-    for r in c.execute("SELECT id,kind,value,scope,existence_conf e,attribution_conf a FROM asset ORDER BY kind,value"):
-        print(f"{r['id']:>4} {r['kind']:<7} {r['scope']:<11} e={r['e']:.1f} a={r['a']:.1f}  {r['value']}")
+    connection = db.connect()
+    try:
+        for row in connection.execute(
+            """SELECT id,kind,value,scope,existence_conf e,attribution_conf a
+               FROM asset ORDER BY kind,value"""
+        ):
+            print(f"{row['id']:>4} {row['kind']:<7} {row['scope']:<11} "
+                  f"e={row['e']:.1f} a={row['a']:.1f}  {row['value']}")
+    finally:
+        connection.close()
+
 
 def cmd_scope(a):
-    c = db.connect(); scope.set_scope(c, a.asset_id, a.state); print("ok")
+    connection = db.connect()
+    try:
+        scope.set_scope(
+            connection, a.asset_id, a.state,
+            actor="cli", method="manual", note=a.note,
+        )
+        connection.commit()
+        print("ok")
+    finally:
+        connection.close()
+
 
 def cmd_dns(a):
     from .tentacles import dns
-    for t in ("A", "AAAA", "NS", "MX"):
-        r = dns.resolve(a.name, t); print(t, r["values"], "согласны" if r["agree"] else "РАСХОЖДЕНИЕ", r["per_resolver"])
+    for record_type in ("A", "AAAA", "NS", "MX"):
+        result = dns.resolve(a.name, record_type)
+        print(
+            record_type, result["values"],
+            "согласны" if result["agree"] else "РАСХОЖДЕНИЕ",
+            result["per_resolver"],
+        )
+
 
 def cmd_diff(a):
     import time
     from . import diff
-    c = db.connect(); o = c.execute("SELECT id FROM organization WHERE name=?", (a.org,)).fetchone()
-    if not o: sys.exit("нет организации")
-    ev = diff.compute(c, o["id"], time.time() - a.hours * 3600)
-    new = diff.save(c, ev); ev = diff.visible(c, ev)
-    print(f"событий: {len(ev)}, новых findings: {len(new)}")
-    for e in sorted(ev, key=lambda e: diff.ORDER[e["severity"]]): print(f"[{e['severity']:<8}] {e['kind']:<16} {e['text']}")
+    connection = db.connect()
+    try:
+        org_id = _org_id(connection, a.org)
+        events = diff.compute(connection, org_id, time.time() - a.hours * 3600)
+        new = diff.save(connection, events)
+        connection.commit()
+        visible = diff.visible(connection, events)
+        print(f"событий: {len(visible)}, новых findings: {len(new)}")
+        for event in sorted(visible, key=lambda item: diff.ORDER[item["severity"]]):
+            print(f"[{event['severity']:<8}] {event['kind']:<16} {event['text']}")
+    finally:
+        connection.close()
+
 
 def cmd_findings(a):
-    c = db.connect()
-    q = "SELECT f.id,f.severity,f.kind,f.state,f.text,a.value FROM finding f JOIN asset a ON a.id=f.asset_id " + ("" if a.all else "WHERE f.state='open' ") + "ORDER BY f.id DESC LIMIT 100"
-    for r in c.execute(q): print(f"#{r['id']} {r['severity']:<8} {r['kind']:<18} {r['state']:<8} {r['text'] or r['value']}")
+    connection = db.connect()
+    try:
+        query = (
+            "SELECT f.id,f.severity,f.kind,f.state,f.text,a.value "
+            "FROM finding f JOIN asset a ON a.id=f.asset_id "
+            + ("" if a.all else "WHERE f.state='open' ")
+            + "ORDER BY f.id DESC LIMIT 100"
+        )
+        for row in connection.execute(query):
+            print(f"#{row['id']} {row['severity']:<8} {row['kind']:<18} "
+                  f"{row['state']:<8} {row['text'] or row['value']}")
+    finally:
+        connection.close()
+
 
 def cmd_web(a):
-    """Активные HTTP/TLS-пробы (не веб-интерфейс). Для UI: aegis serve."""
-    from . import runner
-    runner.probe_org(db.connect(), a.org)
-
-def cmd_serve(a):
-    """Локальный веб-интерфейс + API на 127.0.0.1 (без docker)."""
+    connection = db.connect()
     try:
-        import uvicorn
-    except ImportError:
-        sys.exit("нужен uvicorn: pip install -r requirements.txt")
-    from .api import create_app
-    from . import jobs, sources
-    c = db.connect()
-    jobs.mark_stale_on_boot(c)
-    sources.ensure_registry(c)
-    host = a.host or config.BIND_HOST
-    port = a.port or config.BIND_PORT
-    print(f"AEGIS UI: http://{host}:{port}")
-    print(f"API docs: http://{host}:{port}/api/docs")
-    uvicorn.run(create_app(), host=host, port=port, log_level="info")
+        result = runner.probe_org(
+            connection, a.org, real_sources=True, enabled_sources={"http_tls"}
+        )
+        connection.commit()
+        print(json.dumps(result, ensure_ascii=False))
+    finally:
+        connection.close()
+
 
 def cmd_digest(a):
     from . import digest
-    c = db.connect(); o = c.execute("SELECT id FROM organization WHERE name=?", (a.org,)).fetchone()
-    if not o: sys.exit("нет организации")
-    md = digest.make(c, o["id"], a.hours, use_llm=not a.no_llm)
+    connection = db.connect()
+    try:
+        org_id = _org_id(connection, a.org)
+        result = digest.make(
+            connection, org_id, a.hours, use_llm=not a.no_llm
+        )
+        print(result)
+    finally:
+        connection.close()
+
+
+def do_scan(org, hours=48, use_llm=True, limit=300, brute=False, active=False):
+    import time
     import datetime
-    f = config.DATA_DIR / f"digest_{a.org}_{datetime.date.today()}.md"; f.write_text(md); print(md); print("\nсохранено:", f)
+    from . import diff, digest
+    connection = db.connect()
+    try:
+        if brute and not active:
+            raise ValueError("DNS brute force requires explicit --active")
+        result = runner.run_org(
+            connection, org, limit=limit, brute=brute,
+            allow_active=active, wb=True, real_sources=True,
+        )
+        # A regular scan is passive. Active probes are explicitly operator-selected;
+        # scope labels are informational and do not gate the collection.
+        if active:
+            result["active"] = runner.probe_org(
+                connection, org, enabled_sources={"http_tls", "network_scan"}
+            )
+        org_id = _org_id(connection, org)
+        new = diff.save(
+            connection, diff.compute(connection, org_id, time.time() - hours * 3600)
+        )
+        connection.commit()
+        print(f"[scan] новых findings: {len(new)}")
+        markdown = digest.make(connection, org_id, hours, use_llm=use_llm)
+        config.DATA_DIR.mkdir(parents=True, exist_ok=True)
+        report = config.DATA_DIR / f"digest_{org}_{datetime.date.today()}.md"
+        report.write_text(markdown, encoding="utf-8")
+        print("[scan] дайджест:", report)
+        return result
+    finally:
+        connection.close()
 
-def do_scan(org, hours=48, use_llm=True, limit=300, brute=False):
-    import time, datetime
-    from . import runner, diff, digest
-    c = db.connect()
-    runner.run_org(c, org, limit=limit, brute=brute); runner.probe_org(c, org)
-    o = c.execute("SELECT id FROM organization WHERE name=?", (org,)).fetchone()
-    new = diff.save(c, diff.compute(c, o["id"], time.time() - hours * 3600))
-    print(f"[scan] новых findings: {len(new)}")
-    md = digest.make(c, o["id"], hours, use_llm=use_llm)
-    f = config.DATA_DIR / f"digest_{org}_{datetime.date.today()}.md"; f.write_text(md); print("[scan] дайджест:", f)
 
-def cmd_scan(a): do_scan(a.org, a.hours, not a.no_llm, a.limit, a.brute)
+def cmd_scan(a):
+    do_scan(a.org, a.hours, not a.no_llm, a.limit, a.brute, a.active)
+
 
 def cmd_watch(a):
     import time
     print(f"[watch] каждые {a.every} ч; Ctrl-C — стоп")
     while True:
-        try: do_scan(a.org, max(a.every * 2, 24), not a.no_llm)
-        except Exception as e: print("[watch] сбой итерации:", type(e).__name__, e)
-        try: time.sleep(a.every * 3600)
-        except KeyboardInterrupt: print("\n[watch] стоп"); return
+        try:
+            do_scan(a.org, max(a.every * 2, 24), not a.no_llm)
+        except Exception as exc:
+            print("[watch] сбой итерации:", type(exc).__name__, exc)
+        try:
+            time.sleep(a.every * 3600)
+        except KeyboardInterrupt:
+            print("\n[watch] стоп")
+            return
 
-# ----------------------------------------------------------------------
-# New orchestrator command – loads a JSON plan and executes it
-# ----------------------------------------------------------------------
+
 def cmd_orchestrate(a):
-    """Run an orchestrator plan.
-
-    The plan file must be a JSON document describing a sequence of steps.
-    The command simply delegates to :class:`aegis.orchestrator.Orchestrator`.
-    """
     from .orchestrator import Orchestrator
-
     orchestrator = Orchestrator()
     orchestrator.load_plan(a.plan)
-    # Register minimal modules that are useful for unit tests.
-    # Pass ``db.connect()`` where a module needs database access.
-    orchestrator.register("run_org", lambda **kw: runner.run_org(db.connect(), kw["org"], limit=kw.get("limit"), brute=kw.get("brute")))
-    orchestrator.register("probe_org", lambda **kw: runner.probe_org(db.connect(), kw["org"]))
+    orchestrator.register(
+        "run_org",
+        lambda **kw: runner.run_org(
+            db.connect(), kw["org"], limit=kw.get("limit"),
+            brute=kw.get("brute", False), allow_active=kw.get("active", False),
+            real_sources=True,
+        ),
+    )
+    orchestrator.register(
+        "probe_org",
+        lambda **kw: runner.probe_org(
+            db.connect(), kw["org"], enabled_sources={"http_tls"}
+        ),
+    )
     orchestrator.run()
+
 
 def cmd_baseline(a):
     from . import diff
-    c = db.connect(); o = c.execute("SELECT id FROM organization WHERE name=?", (a.org,)).fetchone()
-    if not o: sys.exit("нет организации")
-    diff.save(c, diff.compute(c, o["id"], 0))
-    n = c.execute("UPDATE finding SET state='baseline' WHERE state='open' AND asset_id IN (SELECT id FROM asset WHERE org_id=?)", (o["id"],)).rowcount
-    print(f"baseline зафиксирован: {n} findings; дальше показываются только изменения")
+    connection = db.connect()
+    try:
+        org_id = _org_id(connection, a.org)
+        diff.save(connection, diff.compute(connection, org_id, 0))
+        count = connection.execute(
+            """UPDATE finding SET state='baseline' WHERE state='open'
+               AND asset_id IN (SELECT id FROM asset WHERE org_id=?)""",
+            (org_id,),
+        ).rowcount
+        connection.commit()
+        print(f"baseline зафиксирован: {count} findings; дальше показываются только изменения")
+    finally:
+        connection.close()
+
 
 def cmd_accept(a):
-    c = db.connect(); n = c.execute("UPDATE finding SET state='accepted',note=? WHERE id=?", (a.note, a.id)).rowcount
-    print("принято" if n else "нет такого id")
+    connection = db.connect()
+    try:
+        count = connection.execute(
+            "UPDATE finding SET state='accepted',note=? WHERE id=?",
+            (a.note, a.id),
+        ).rowcount
+        connection.commit()
+        print("принято" if count else "нет такого id")
+    finally:
+        connection.close()
+
 
 def cmd_risk(a):
     from . import diff
-    c = db.connect(); o = c.execute("SELECT id FROM organization WHERE name=?", (a.org,)).fetchone()
-    if not o: sys.exit("нет организации")
-    total, top = diff.risk(c, o["id"]); print(f"Риск организации: {total}/100")
-    for v, s in top[:10]: print(f"  {s:>3}  {v}")
+    connection = db.connect()
+    try:
+        org_id = _org_id(connection, a.org)
+        total, top = diff.risk(connection, org_id)
+        print(f"Риск организации: {total}/100")
+        for value, score in top[:10]:
+            print(f"  {score:>3}  {value}")
+    finally:
+        connection.close()
+
+
+def cmd_ai(a):
+    connection = db.connect()
+    try:
+        row = connection.execute(
+            "SELECT id FROM organization WHERE name=? OR CAST(id AS TEXT)=?",
+            (a.org, a.org),
+        ).fetchone()
+        if not row:
+            raise SystemExit("Org not found")
+        if a.advanced:
+            result = ai_advanced.ask_with_cache(connection, row["id"], a.question)
+        else:
+            result = ai_analyst.ask(connection, row["id"], a.question)
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+    finally:
+        connection.close()
+
 
 def main():
-    p = argparse.ArgumentParser("aegis"); s = p.add_subparsers(dest="cmd", required=True)
-    s.add_parser("init").set_defaults(f=cmd_init)
-    s.add_parser("check").set_defaults(f=cmd_check)
-    x = s.add_parser("org"); x.add_argument("name"); x.set_defaults(f=cmd_org)
-    x = s.add_parser("seed"); x.add_argument("org"); x.add_argument("kind", choices=["domain", "asn", "cidr"]); x.add_argument("value")
-    x.add_argument("--verified", action="store_true"); x.set_defaults(f=cmd_seed)
-    x = s.add_parser("probe"); x.add_argument("asset_id", type=int); x.set_defaults(f=cmd_probe)
-    x = s.add_parser("run"); x.add_argument("org"); x.add_argument("--limit", type=int, default=300); x.add_argument("--brute", action="store_true"); x.add_argument("--no-wayback", action="store_true"); x.set_defaults(f=cmd_run)
-    s.add_parser("assets").set_defaults(f=cmd_assets)
-    x = s.add_parser("scope"); x.add_argument("asset_id", type=int); x.add_argument("state", choices=sorted(scope.STATES)); x.set_defaults(f=cmd_scope)
-    x = s.add_parser("dns"); x.add_argument("name"); x.set_defaults(f=cmd_dns)
-    x = s.add_parser("diff"); x.add_argument("org"); x.add_argument("--hours", type=float, default=24); x.set_defaults(f=cmd_diff)
-    x = s.add_parser("findings"); x.add_argument("--all", action="store_true"); x.set_defaults(f=cmd_findings)
-    x = s.add_parser("baseline"); x.add_argument("org"); x.set_defaults(f=cmd_baseline)
-    x = s.add_parser("accept"); x.add_argument("id", type=int); x.add_argument("--note", default=""); x.set_defaults(f=cmd_accept)
-    x = s.add_parser("risk"); x.add_argument("org"); x.set_defaults(f=cmd_risk)
-    x = s.add_parser("web"); x.add_argument("org"); x.set_defaults(f=cmd_web)
-    x = s.add_parser("serve"); x.add_argument("--host", default=None); x.add_argument("--port", type=int, default=None); x.set_defaults(f=cmd_serve)
-    x = s.add_parser("digest"); x.add_argument("org"); x.add_argument("--hours", type=float, default=48); x.add_argument("--no-llm", action="store_true"); x.set_defaults(f=cmd_digest)
-    x = s.add_parser("scan"); x.add_argument("org"); x.add_argument("--hours", type=float, default=48); x.add_argument("--limit", type=int, default=300); x.add_argument("--no-llm", action="store_true"); x.add_argument("--brute", action="store_true"); x.set_defaults(f=cmd_scan)
-    x = s.add_parser("watch"); x.add_argument("org"); x.add_argument("--every", type=float, default=6); x.add_argument("--no-llm", action="store_true"); x.set_defaults(f=cmd_watch)
-    # --- orchestrator command --------------------------------------------
-    x = s.add_parser("orchestrate"); x.add_argument("--plan", required=True, help="JSON plan file to execute"); x.set_defaults(f=cmd_orchestrate)
-    # --- new AI command --------------------------------------------
-    ai_parser = s.add_parser("ai")
-    ai_parser.add_argument("org", help="Organisation name or ID")
-    ai_parser.add_argument("question", help="Question to ask the AI")
-    ai_parser.add_argument("--advanced", action="store_true", help="Use advanced AI with caching and tool support")
-    ai_parser.set_defaults(f=lambda a: cmd_ai(a))
+    parser = argparse.ArgumentParser("aegis")
+    subparsers = parser.add_subparsers(dest="cmd", required=True)
 
-    def cmd_ai(a):
-        c = db.connect()
-        org = c.execute("SELECT id FROM organization WHERE name=? OR id=?", (a.org, a.org)).fetchone()
-        if not org:
-            print("Org not found")
-            sys.exit(1)
-        org_id = org["id"]
-        if a.advanced:
-            result = ai_advanced.ask_with_cache(c, org_id, a.question)
-        else:
-            result = ai_analyst.ask(c, org_id, a.question)
-        print(json.dumps(result, indent=2, ensure_ascii=False))
+    subparsers.add_parser("init").set_defaults(f=cmd_init)
+    subparsers.add_parser("check").set_defaults(f=cmd_check)
 
-    a = p.parse_args(); a.f(a)
+    command = subparsers.add_parser("org")
+    command.add_argument("name")
+    command.set_defaults(f=cmd_org)
 
-if __name__ == "__main__": main()
+    command = subparsers.add_parser("seed")
+    command.add_argument("org")
+    command.add_argument("kind", choices=["domain", "ip", "asn", "cidr", "package"])
+    command.add_argument("value")
+    command.add_argument("--verified", action="store_true")
+    command.set_defaults(f=cmd_seed)
+
+    command = subparsers.add_parser("ct", help="Search the local Certificate Transparency mirror")
+    command.add_argument("domain", help="Root domain, e.g. example.com")
+    command.set_defaults(f=cmd_ct)
+
+    command = subparsers.add_parser("sbom")
+    sbom_subparsers = command.add_subparsers(dest="sbom_command", required=True)
+    sbom_import = sbom_subparsers.add_parser("import")
+    sbom_import.add_argument("org")
+    sbom_import.add_argument("path")
+    sbom_import.set_defaults(f=cmd_sbom_import)
+    sbom_scan = sbom_subparsers.add_parser("scan")
+    sbom_scan.add_argument("org")
+    sbom_scan.add_argument("path")
+    sbom_scan.add_argument("--timeout", type=int, default=300)
+    sbom_scan.set_defaults(f=cmd_sbom_scan)
+
+    command = subparsers.add_parser("tools")
+    command.add_argument("--json", action="store_true")
+    command.set_defaults(f=cmd_tools)
+
+    command = subparsers.add_parser("probe")
+    command.add_argument("asset_id", type=int)
+    command.set_defaults(f=cmd_probe)
+
+    command = subparsers.add_parser("run")
+    command.add_argument("org")
+    command.add_argument("--limit", type=int, default=300)
+    command.add_argument("--brute", action="store_true")
+    command.add_argument("--active", action="store_true")
+    command.set_defaults(f=cmd_run)
+
+    subparsers.add_parser("assets").set_defaults(f=cmd_assets)
+
+    command = subparsers.add_parser("scope")
+    command.add_argument("asset_id", type=int)
+    command.add_argument("state", choices=sorted(scope.STATES))
+    command.add_argument("--note", default="")
+    command.set_defaults(f=cmd_scope)
+
+    command = subparsers.add_parser("dns")
+    command.add_argument("name")
+    command.set_defaults(f=cmd_dns)
+
+    command = subparsers.add_parser("diff")
+    command.add_argument("org")
+    command.add_argument("--hours", type=float, default=24)
+    command.set_defaults(f=cmd_diff)
+
+    command = subparsers.add_parser("findings")
+    command.add_argument("--all", action="store_true")
+    command.set_defaults(f=cmd_findings)
+
+    command = subparsers.add_parser("baseline")
+    command.add_argument("org")
+    command.set_defaults(f=cmd_baseline)
+
+    command = subparsers.add_parser("accept")
+    command.add_argument("id", type=int)
+    command.add_argument("--note", default="")
+    command.set_defaults(f=cmd_accept)
+
+    command = subparsers.add_parser("risk")
+    command.add_argument("org")
+    command.set_defaults(f=cmd_risk)
+
+    command = subparsers.add_parser("web")
+    command.add_argument("org")
+    command.set_defaults(f=cmd_web)
+
+    command = subparsers.add_parser("serve")
+    command.add_argument("--host", default=None)
+    command.add_argument("--port", type=int, default=None)
+    command.set_defaults(f=cmd_serve)
+
+    command = subparsers.add_parser("digest")
+    command.add_argument("org")
+    command.add_argument("--hours", type=float, default=48)
+    command.add_argument("--no-llm", action="store_true")
+    command.set_defaults(f=cmd_digest)
+
+    command = subparsers.add_parser("scan")
+    command.add_argument("org")
+    command.add_argument("--hours", type=float, default=48)
+    command.add_argument("--limit", type=int, default=300)
+    command.add_argument("--no-llm", action="store_true")
+    command.add_argument("--brute", action="store_true")
+    command.add_argument("--active", action="store_true")
+    command.set_defaults(f=cmd_scan)
+
+    command = subparsers.add_parser("watch")
+    command.add_argument("org")
+    command.add_argument("--every", type=float, default=6)
+    command.add_argument("--no-llm", action="store_true")
+    command.set_defaults(f=cmd_watch)
+
+    command = subparsers.add_parser("orchestrate")
+    command.add_argument("--plan", required=True)
+    command.set_defaults(f=cmd_orchestrate)
+
+    command = subparsers.add_parser("ai")
+    command.add_argument("org")
+    command.add_argument("question")
+    command.add_argument("--advanced", action="store_true")
+    command.set_defaults(f=cmd_ai)
+
+    args = parser.parse_args()
+    args.f(args)
+
+
+if __name__ == "__main__":
+    main()

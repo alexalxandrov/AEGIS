@@ -30,7 +30,18 @@ def observe(c, asset_id, source, key, value, allow_empty=False):
               (asset_id, source, key, v, h, t, t))
     return True
 
-def edge(c, src, dst, rel):
+def edge(c, src, dst, rel, confidence=0.5, obs_ids=None):
+    """Upsert the current edge and append a temporal graph sighting."""
     t = now()
-    c.execute("INSERT INTO edge(src,dst,rel,first_seen,last_seen) VALUES(?,?,?,?,?) ON CONFLICT(src,dst,rel) DO UPDATE SET last_seen=?",
-              (src, dst, rel, t, t, t))
+    from .graph import Graph
+    history = Graph(c)  # create/backfill history before inserting a new edge
+    c.execute(
+        """INSERT INTO edge(src,dst,rel,first_seen,last_seen,confidence,obs_ids)
+           VALUES(?,?,?,?,?,?,?)
+           ON CONFLICT(src,dst,rel) DO UPDATE SET
+             last_seen=excluded.last_seen,
+             confidence=MAX(edge.confidence,excluded.confidence),
+             obs_ids=CASE WHEN excluded.obs_ids='[]' THEN edge.obs_ids ELSE excluded.obs_ids END""",
+        (src, dst, rel, t, t, confidence, json.dumps(sorted(set(obs_ids or [])))),
+    )
+    history.add_edge(src, dst, rel, confidence=confidence, obs_ids=obs_ids, observed_at=t)

@@ -1,48 +1,75 @@
-# Advanced AI Utilities
+# Единый AI-агент AEGIS на Ollama
 
-The original `aegis.ai_analyst` module provides a straightforward way to ask a local
-Ollama model about the state of the AEGIS database.  The `ai_advanced` package
-extends this functionality with:
+## Архитектура
 
-* **Tool‑calling** – the ability to declare custom tools and have the model
-  return a JSON array of ``tool_calls``.
-* **Reasoning extraction** – if the model includes a ``reasoning`` field it is
-  preserved.
-* **Extended context** – additional tables such as `event`, `risk_assessment`,
-  `scan_run` and `change_event` are automatically included in the prompt.
-* **Caching** – a simple LRU cache with TTL to avoid repeating expensive LLM
-  calls.
+AI.py — совместимая точка запуска единого агента. Она больше не загружает отдельную GGUF-модель через llama-cpp-python. Единственный backend — Ollama, настроенный через OLLAMA_URL и AEGIS_MODEL.
 
-## API Overview
+Основная реализация находится в aegis/agent.py:
 
-```python
-from aegis import ai_advanced
+- ожидание сервера и настроенной модели Ollama до 15 минут;
+- загрузка модели в память через запрос к /api/chat с keep_alive;
+- автоматический запуск ollama serve только если адрес Ollama локальный и сервер не отвечает;
+- единый русский системный промпт;
+- вызов инструментов через нативный механизм tool calling Ollama;
+- сбор наблюдений через существующий AEGISEngine;
+- чтение активов, findings, наблюдений и истории изменений;
+- периодический повторный сбор и мониторинг;
+- ограничение числа вызовов инструментов за цикл.
 
-conn = db.connect()  # sqlite3.Connection
-cur = conn.cursor()
+Если OLLAMA_URL указывает на отдельный Linux-компьютер, агент только подключается к этому серверу. Он не запускает процессы и не меняет сетевые настройки удалённой машины.
 
-# Cached query
-resp = ai_advanced.ask_with_cache(cur, org_id=1, question="Describe the last risk.")
-print(resp["answer"])
+## Запуск
 
-# Query with tool calling support
-tools = [
-    {"name": "list_assets", "description": "Return all assets for an org."},
-]
-resp = ai_advanced.ask_with_tools(cur, 1, "Show assets.", tools)
-print(resp.get("tool_calls"))
-```
+Пассивная разведка и постоянный мониторинг:
 
-All functions return the same dictionary shape as the original `ask` call, plus
-an optional ``tool_calls`` key when tool‑calling is used.
+    python3 AI.py --target example.org
 
-## Running Tests
+Несколько целей:
 
-The test suite uses an in‑memory SQLite database and a deterministic LLM
-stub.  To run the tests, simply execute:
+    python3 AI.py --target example.org --target 192.0.2.10
 
-```bash
-pytest -q
-```
+Один цикл сбора и анализа:
 
-This verifies caching, context enrichment and tool‑calling integration.
+    python3 AI.py --target example.org --once
+
+Изменение интервала мониторинга:
+
+    python3 AI.py --target example.org --interval 600
+
+Активные сборщики можно разрешить только отдельным флагом. Даже при его наличии цель должна иметь VERIFIED scope в базе AEGIS:
+
+    python3 AI.py --target example.org --allow-active
+
+Без --target агент использует только цели, уже отмеченные как VERIFIED в таблице seed или asset.
+
+## Инструменты модели
+
+Модель получает фиксированный набор инструментов:
+
+| Инструмент | Назначение |
+|---|---|
+| list_assets | Чтение активов организации |
+| list_findings | Чтение findings |
+| list_observations | Чтение наблюдений актива |
+| list_changes | История изменений |
+| list_collectors | Список доступных сборщиков |
+| collect_passive | Запуск разрешённых пассивных сборщиков |
+| run_active_collector | Активная проверка при явном разрешении и VERIFIED scope |
+
+Произвольный SQL, shell, Python, запись файлов, подбор паролей, эксплуатационные фреймворки и произвольные сетевые команды модели не предоставляются. Инструменты чтения используют параметризованные запросы к текущей организации. Сбор наблюдений выполняется только для целей из явного списка оператора.
+
+## Настройки Ollama
+
+Используются существующие переменные окружения AEGIS:
+
+- OLLAMA_URL — адрес Ollama; значение по умолчанию не менялось.
+- AEGIS_MODEL — имя модели; значение по умолчанию не менялось.
+- AEGIS_LLM_TIMEOUT — таймаут запросов модели.
+
+Модель не скачивается автоматически. Если её нет в Ollama, агент ожидает появления модели в течение установленного периода и затем сообщает оператору, что нужно выполнить ollama pull <имя-модели>.
+
+## Проверки
+
+    pytest -q
+
+Тесты объединённого агента проверяют русскоязычный промпт, валидацию целей, ограничение пассивного сбора переданными целями и обязательное сочетание --allow-active с VERIFIED для активных проверок.

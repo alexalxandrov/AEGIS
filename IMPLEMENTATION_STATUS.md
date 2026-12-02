@@ -1,0 +1,260 @@
+## Backend-first work status (2026-12-02)
+
+The current implementation milestone intentionally excludes website/UI work. Existing frontend files are left untouched; this pass focuses on the CLI, collector pipeline, local API backend, SQLite job lifecycle, graph/evidence handling, risk calculations and reports.
+
+Ownership, permission, exclusion and scope enforcement are deferred by operator request. Scope labels remain inventory metadata only: they do not authorize, block, filter collector execution, or change risk scoring. Active collectors still require the operator to choose an active/full run mode; this is an execution-mode choice, not an ownership check.
+
+The scan orchestrator passes the selected source set down to the runner. Selecting one source must not silently execute unrelated collectors. Sources without an integrated orchestration adapter terminate as `skipped`. Worker execution now claims only its own scan task atomically, closes job-owned connections on all exit paths, finalizes cancellation states and calculates progress from per-source task completion. Findings created by the diff engine require observation IDs belonging to the same asset; DNS timeouts are distinguished from explicit no-answer results.
+
+# AEGIS — Implementation status and recovery plan
+
+Last reviewed: 2026-12-02
+Recovery branch: `aegis/recovery-2026-12-02`
+Product target: `concept.txt` + `roadmap.txt`
+Deployment constraints: local-first, SQLite default, no Docker, loopback bind by default.
+
+## Current state
+
+The recovery branch repairs the most dangerous regressions introduced in the December 1–2 rewrite and restores a runnable path toward the product concept. It is a substantial recovery milestone, not yet a completed implementation of every roadmap requirement.
+
+### Implemented in this branch
+
+- Restored the full SQLite domain schema: organizations, seeds, assets, observations, edges, findings, tasks, source registry/health, action log, scan runs/tasks, change events, scope decisions, exclusions, evidence, AI analyses, risk assessments and orchestration state.
+- Added migrations for reduced/legacy database structures. Existing observation and finding rows are preserved when old constraints/tables are rebuilt.
+- Added a versioned SQLite backup (`*.pre-v1.bak`) before migrating an existing unversioned database.
+- Observation storage is time-series capable: unchanged values refresh `last_confirmed`; changed values append evidence-backed rows. CT certificate observations are aggregated into deterministic snapshots to avoid false changes caused by row ordering.
+- Scope labels remain available as inventory metadata. Ownership verification and scope-based execution enforcement are intentionally deferred at the operator request.
+- Starter accepts multiple targets, runs passive collectors by default and has explicit `--active` opt-in. All supplied targets are treated uniformly; scope labels do not gate execution. Regression tests use fake collectors and do not send scans to public IPs.
+- Runner separates passive DNS/CT/mail-policy collection, local IP-to-ASN matching and local CVE/EPSS enrichment from explicitly selected active HTTP/TLS, bounded network scanning, DNS wordlist enumeration and robots-aware same-origin crawling. A/AAAA records create linked IPv4/IPv6 assets.
+- CLI seed, scan, run, probe and digest commands use informational scope labels; DNS brute enumeration is an explicit active source and discovered names are linked into the graph.
+- Active probes are enabled by explicit operator-selected active/full mode; ownership, permission, scope and exclusion callbacks do not gate execution. Subnet expansion is bounded and IPv4/IPv6 aware.
+- Replaced the FastAPI stub with local API routes for organizations, seeds, assets, scope metadata, graph, findings, changes, scans, sources, exclusions metadata, settings, AI and JSON/CSV/Markdown reports. API active/full modes use explicit operator selection and are not scope-gated.
+- Existing frontend code is retained but is outside the current implementation scope; no UI/site work is being done until the backend is complete.
+- Scan startup recovery preserves queued runs for restart and marks only in-flight runs interrupted; the API resumes durable queued work on startup. Worker task claims are run-specific, scan completion/cancellation/failure states are persisted, and progress is derived from terminal source-task states. DNS brute selection is propagated into the active runner.
+- IP-to-ASN enrichment uses a local IPtoASN SQLite range snapshot; RDAP, RIPEstat/BGP and archive lookup tentacles were removed from the active package. The crawler remains an active, page-limited, same-origin collector that respects robots.txt, bounds HTML evidence and applies a per-host delay.
+- AI analyst prompts serialize collected evidence as untrusted data and explicitly instruct the model to ignore embedded instructions/prompt injection. Finding creation in both the diff engine and generic engine validates observation IDs against the finding's asset.
+- Removed local fake pytest shims, added real development pytest and CI for Python tests/compileall and frontend build.
+
+## Verified behavior and safety invariants
+
+- An arbitrary new domain/IP is not marked VERIFIED by discovery.
+- Engine runs an explicitly selected active collector regardless of CANDIDATE, VERIFIED, THIRD_PARTY or OUT_OF_SCOPE labels.
+- Explicit operator attestation can mark an asset VERIFIED and is recorded in scope history.
+- Starter accepts `127.0.0.1`, `1.1.1.1`, and `8.8.8.8` uniformly; active execution is controlled by the operator-selected mode, not scope labels.
+- Network scanner unit tests use mocked subprocesses and TEST-NET addresses; no public network scan is part of CI.
+- API contract tests cover health, organization creation, seed creation and operator-selected active scan creation. Backend tests now cover run-confined task claiming, source progress, cancellation cleanup, DNS brute propagation, observation provenance and inventory baselines.
+- Migration tests cover legacy observation/finding preservation, timeline history and backup file creation. A further fixture covers an organization table without its `created` column.
+
+## Remaining work before concept-complete
+
+### P0 — deployment and operational validation
+- Perform a clean local install from the recovery branch on the operator's machine and inspect the resulting SQLite backup/migration.
+- Run starter with passive collectors first, then validate active modules against a controlled local lab service. No real scan against public DNS resolver addresses was run in this development pass; active integration tests mock the network collectors.
+
+### P1 — source and job orchestration
+- Complete live health checks, centralized public-feed refresh policy, retry/backoff and durable failure isolation. API-key and per-object quota-bound providers are removed rather than wrapped.
+- Add retry/backoff and lease-expiry recovery for queued tasks; current workers perform atomic run-specific claims and persist cancellation/progress, but do not yet implement a full retry scheduler or expired-lease reclamation.
+- Continue integrating supported passive sources (CT, DNS, SPF/DKIM/DMARC and selected public TI file feeds) with durable provenance and health history. RDAP, RIPEstat/BGP, WHOIS and archive APIs are intentionally not part of the replacement design.
+- Expand active collector integration coverage, source-specific timeouts/rate limits and bounded target expansion. API active/full modes and the worker path are enabled; DNS brute is explicitly propagated, but real lab validation and all per-source failure cases remain outstanding.
+
+### P2 — graph, findings and risk
+- Complete temporal graph traversal, snapshots/time travel and relationship confidence.
+- Diff findings, risk scoring and generic finding creation accept only integer observation IDs that resolve to the same asset; boolean/float/foreign references are rejected. A new API endpoint `POST /api/orgs/{org_id}/risk/reassess` persists explainable risk snapshots, and `GET /api/orgs/{org_id}/risk` returns the latest snapshot per open finding while retaining historical assessments.
+- Implement fully explainable risk scoring for CVSS, EPSS, KEV, exposure, reachability and confidence without inventing missing values.
+- Inventory baselines now persist an organisation-level baseline timestamp, so existing assets are hidden from future NEW_ASSET events while assets discovered later remain visible. Remediation revalidation and further baseline/diff edge-case coverage remain outstanding.
+
+### P3 — AI Analyst
+
+Implemented in the current recovery increment:
+- The primary `POST /api/ai/ask` route now uses `aegis.ai_advanced.ask_with_tools`.
+- The model can request only four fixed read-only queries: get one asset, list findings, list recent changes, and retrieve one asset's observation history. Tool arguments are validated, queries are parameterized and constrained to the current organisation, and each request is capped at four tool calls. Arbitrary SQL, caller-supplied tool implementations and write operations are not supported.
+- Citation IDs are validated against the SQLite records and organisation ownership before they are returned or saved. Supported identifiers include observations, findings, assets, changes, events, risk assessments and scan runs.
+- Collected evidence and tool results are serialized as data and marked untrusted in the prompt. Finding explanations reference the finding ID; raw finding text is not spliced into the operator question.
+- The read-only tool path checks local Ollama availability and the configured model before inference; it does not silently select another model.
+- Regression tests cover tool allowlisting, organisation isolation, strict arguments, prompt-data separation and evidence-aware cache invalidation.
+
+Remaining AI work:
+- Citation validation currently proves that referenced IDs exist in the right organisation; it does not independently prove that every sentence, number, date or causal interpretation in the model's answer is entailed by those records.
+- Fact-versus-hypothesis labeling still needs deterministic enforcement and additional adversarial prompt-injection tests across collector evidence types.
+- Validate the full Ollama lifecycle on the operator's Linux inference host. No Ollama URL, host, port, transport setting or network collector was changed in this increment.
+
+### P4 — product finish (deferred)
+- Website/UI implementation and browser validation are explicitly deferred by the operator; do not spend the current development pass on frontend work.
+- After backend completion, complete source diagnostics, settings, scan details, evidence browsing and error/loading/empty states.
+- Add PDF exports and scheduled report delivery after deterministic report generation is stable.
+- Add backups/restore UI and operator audit controls.
+- Polish responsive layout, keyboard navigation and accessibility.
+
+## Latest verified revision
+
+- Previous baseline code/tests were verified on `56314e203b1f19bf79243fb8015c3836c41e8426`; that successful run predates the provider-quota cleanup below.
+- The prior GitHub Actions run [#376](https://github.com/alexalxandrov/AEGIS/actions/runs/46890098919) passed on the earlier baseline only. The current quota-cleanup head has no returned workflow runs or combined status checks; do not treat it as CI-verified.
+- Draft PR: [#1 — Restore AEGIS scope-first core and complete local operator workflows](https://github.com/alexalxandrov/AEGIS/pull/1), base `main`.
+- The open draft PR has since grown; use the live PR page for the current diff summary.
+- The PR remains draft; it has not been merged into `main`.
+
+## Known limitations in the current recovery branch
+
+- Source registry refresh defaults to metadata-only; optional live health probes remain available. Public feed publisher terms/refresh intervals still apply; centralized retry/backoff and durable health history remain incomplete.
+- The API supports passive, active and full scan modes. Active/full execution is explicit operator selection and is not gated by ownership or scope labels; tests mock network activity.
+- Worker execution is atomic per run and persists source progress and cancellation, but retries, lease expiry and a full scheduler remain incomplete.
+- Monitoring is backed by stored change events/diff logic; full continuous monitoring/scheduler semantics still need validation.
+- Reports currently support JSON, CSV and Markdown; no PDF or scheduled delivery.
+- AI Analyst backend routes exist, but a full citation-grounding and prompt-injection audit remains outstanding.
+- Frontend files were not changed in this pass; browser-based end-to-end validation has not been performed.
+- GitHub Actions is the reproducible execution evidence for this pass. A clean local install and real network validation have not yet been performed.
+
+## Acceptance gate for concept-complete
+
+Do not mark AEGIS complete until all of the following pass on a clean machine and in CI:
+
+1. Fresh install starts without Docker, initializes SQLite, binds to 127.0.0.1 by default and serves the UI/API from one local process.
+2. Upgrade of representative existing databases preserves every row and has a tested restore path.
+3. Scope labels are informational only; operator-selected active collection is not blocked by ownership or scope metadata.
+4. Reintroduce ownership, scope and exclusion authorization only as a separately designed operator-controlled subsystem when requested.
+5. Repeated unchanged collection refreshes confirmation timestamps without duplicating observations; changed values append history and create traceable change events.
+6. Graph edges, findings and risk factors are traceable to stored evidence and source metadata.
+7. Source outage is isolated and visible; worker resumes safely after interruption and honors cancellation/backoff.
+8. Ollama analysis is read-only, citation-validated and resistant to prompt injection from untrusted evidence.
+9. Main UI workflows, exports, error states and accessibility checks pass end-to-end.
+10. Python tests, static checks and frontend production build pass from a clean checkout.
+
+
+## Provider-quota cleanup and local snapshots (2026-12-02)
+
+This section supersedes the earlier reconnaissance-expansion notes below the
+"Latest verified revision" heading wherever they describe adapters now removed.
+The earlier notes are historical and must not be read as the active source list.
+
+### Removed from the collector/engine path
+
+- IPinfo and Shodan InternetDB per-IP lookups.
+- RIPEstat/BGP, RDAP and WHOIS tentacles; the WHOIS Python dependency.
+- Team Cymru live WHOIS/DNS ASN lookup.
+- NVD per-CPE API calls, CIRCL Vulnerability-Lookup, GitHub GHSA REST enrichment
+  and FIRST per-CVE EPSS API calls.
+- Common Crawl CDX, Wayback CDX, DNS-over-HTTPS cross-checks and archive adapters.
+- Optional archive/search-provider aggregators whose providers need separate
+  API credentials or have service-specific quotas.
+
+Old provider names do not trigger requests. Registry refresh removes stale source
+rows from its default canonical inventory; runner no longer invokes the retired
+per-IP or domain-registration branches.
+
+### Local replacements
+
+- `aegis/tentacles/local_vuln_db.py` stores NVD 2.0 CVE/CPE applicability data
+  and FIRST EPSS scores in a dedicated SQLite database. It supports full NVD
+  yearly feeds, recent/modified delta feeds, and FIRST's daily complete CSV.
+  CPE/CVE/EPSS lookups during scans are local-only.
+- `aegis/tentacles/local_ip_asn.py` imports IPtoASN's combined IPv4/IPv6 TSV.GZ
+  dataset into a dedicated SQLite range index. The scan-time collector resolves
+  all global inventory IPs locally and adds evidence-backed ASN graph edges.
+  No IP is submitted to a remote ASN lookup API.
+- IPtoASN publishes the source dataset in the public domain (PDDL 1.0). The
+  dataset is updated separately with `python starter.py --sync-local-asn`.
+- NVD/EPSS commands are explicit: `--sync-local-intel-full` builds the initial
+  NVD mirror; `--sync-local-intel` checks recent/modified NVD metadata and
+  downloads the current daily EPSS CSV.
+
+### New bulk intelligence layers (2026-12-02)
+
+- OSV: `aegis/tentacles/local_osv_db.py` imports the complete public multi-ecosystem
+  all.zip snapshot into SQLite. Package/PURL/version matching is local-only;
+  the live querybatch and per-vulnerability detail client have been removed; the runner reads the local SQLite snapshot only.
+  The importer preserves the upstream advisory JSON and records matching
+  affected packages. A HEAD ETag is used when available to avoid re-downloading
+  an unchanged archive.
+- GeoIP: `aegis/tentacles/local_geoip.py` imports the monthly DB-IP City Lite
+  IPv4/IPv6 CSV.GZ release into an offline SQLite range index. It records
+  country, region, city and approximate coordinates without sending inventory
+  IPs to a lookup API. DB-IP requires CC BY 4.0 attribution; AEGIS exposes
+  attribution text and URL in each result payload.
+- RIR: `aegis/tentacles/rir_stats.py` imports the consolidated NRO delegated
+  resource dataset and indexes IPv4/IPv6/ASN allocation records locally.
+  The runner records registry, country, allocation date and status evidence
+  for every matching public IP.
+- CT mirror: `aegis/tentacles/ct_mirror.py` refreshes the official CT log list,
+  supports operator-selected RFC6962 logs, persists each log's cursor and
+  indexes SAN/CN names. Each invocation has a work budget but no cumulative
+  history cap: repeated syncs resume from the last returned leaf. Short
+  get-entries responses advance by actual response length; 429/503 trigger
+  backoff. A local CT index is used instead of crt.sh when all selected logs
+  are caught up to their reported tree sizes.
+- Public feeds: removed arbitrary parser truncation of large IPsum, Feodo,
+  DShield and other feed records; CIDR correlation was changed from
+  target-by-network nested loops to an indexed prefix lookup. File-size safety
+  ceilings and publisher refresh policy remain.
+- Government advisories: CISA KEV and RSS, NSA catalogue and CIA public
+  reading-room collection no longer discard records after the first 500/1000.
+  HTTP payload safety limits remain.
+- Background jobs now include local RIR and DB-IP GeoIP data in their default
+  local-first profile. Standalone local-RIR/GeoIP sources trigger a runner pass.
+- Passive inventory iteration no longer truncates the first 300 assets/IPs.
+  The legacy run limit is now reserved for per-invocation active network probes.
+
+### Remaining external data access
+
+- Official bulk endpoints remain necessary for refreshes: NVD, FIRST EPSS,
+  OSV, IPtoASN, NRO/RIR and selected CT logs.
+- Previously cached crt.sh rows are a local-only fallback while the selected CT mirror is incomplete; live per-domain crt.sh requests and automatic refreshes are disabled.
+  When the selected logs are fully mirrored to their current reported tree sizes,
+  CT name lookup is local. Fullness applies only to selected logs, not every
+  CT log worldwide. The current parser does not yet validate signed tree-head
+  signatures or Merkle inclusion proofs; treat indexed rows as source-attributed
+  discovery evidence, not as cryptographically verified consistency proofs.
+- Public feed publishers may change formats, update schedules, availability
+  and licence terms. AEGIS caches responses and observes known refresh intervals
+  and Retry-After/backoff; it does not bypass provider policy.
+- DNS and explicitly selected active probes continue to use external network
+  infrastructure and its ordinary operational policies.
+
+"Unlimited" in this branch means removing account keys, paid per-user quotas,
+per-object lookup APIs and arbitrary total-record truncation wherever a public
+bulk dataset or local index can replace them. It does not mean infinite disk,
+RAM, bandwidth or permission to evade publisher restrictions. File and record
+size ceilings remain explicit safety checks; they must fail loudly rather than
+silently truncate a dataset.
+
+### Operator commands
+
+Initial local datasets: `python starter.py --sync-local-all-full`.
+Incremental refresh of all snapshots: `python starter.py --sync-local-all`.
+Both commands run datasets sequentially, collect per-source errors and continue
+refreshing independent snapshots. The full variant builds yearly NVD history;
+the incremental variant updates recent/modified NVD feeds plus daily EPSS.
+
+Incremental refresh:
+
+- `python starter.py --sync-local-asn`
+- `python starter.py --sync-local-rir`
+- `python starter.py --sync-local-geoip`
+- `python starter.py --sync-local-osv`
+- `python starter.py --sync-local-intel`
+
+Certificate Transparency mirror:
+
+- `python starter.py --refresh-ct-log-list`
+- `python starter.py --list-ct-logs`
+- `python starter.py --sync-ct-log LOG_NAME --ct-max-entries-per-run 10000`
+- `python starter.py --sync-ct-selected --ct-max-entries-per-run 10000` to resume all logs previously selected by the operator.
+
+Repeat the same CT command to resume from its durable per-log cursor. Do not
+select every log without considering storage, bandwidth and operator terms.
+
+### Verification state
+
+- Added local IPtoASN and NRO/RIR import/lookup tests.
+- Added local OSV full-archive import, offline package matching and collector
+  tests. This covers exact versions and ecosystem version ranges.
+- Added CT leaf parser tests for X.509 and precertificate entries, short
+  get-entries responses, durable cursor resume, local name lookup and log-list
+  cache behaviour.
+- Added tests that CISA KEV and RSS parsing preserve records beyond 500.
+- Added tests for public feed matching and cache retry backoff. Public feed
+  parsing no longer stops at fixed 100k/250k/300k record thresholds.
+- GitHub Actions workflow exists for compileall and pytest, but no workflow run
+  or combined status is currently returned for the latest draft PR head.
+  No test pass is claimed until an actual run completes.
+- AI Analyst/Ollama, model selection, prompts, configuration and AI call paths
+  were not modified in this ingestion pass.

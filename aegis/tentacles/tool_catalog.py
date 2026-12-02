@@ -1,0 +1,58 @@
+"""Inventory of optional open-source reconnaissance binaries.
+
+The tools run locally; this catalog performs detection only and never launches
+scans. Most tools need no login/API key to execute, although some may expose
+optional integrations or remote data providers that have separate credentials.
+"""
+from __future__ import annotations
+
+import shutil
+
+TOOLS = (
+    {"name": "Nmap", "binary": "nmap", "mode": "active", "purpose": "TCP/UDP discovery and service metadata", "auth": "no API key/account; local installation required"},
+    {"name": "Naabu", "binary": "naabu", "mode": "active", "purpose": "Fast TCP port discovery", "auth": "no API key/account; local installation required"},
+    {"name": "Masscan", "binary": "masscan", "mode": "active", "purpose": "High-speed TCP port discovery", "auth": "no API key/account; local installation required"},
+    {"name": "RustScan", "binary": "rustscan", "mode": "active", "purpose": "Port discovery with optional Nmap handoff", "auth": "no API key/account; local installation required"},
+    {"name": "Nuclei", "binary": "nuclei", "mode": "active", "purpose": "Template-based security checks; use safe templates and authorized targets", "auth": "no API key/account for local templates; some remote integrations are optional"},
+    {"name": "httpx", "binary": "httpx", "mode": "active", "purpose": "HTTP service metadata and technology hints", "auth": "no API key/account; local installation required"},
+    {"name": "dnsx", "binary": "dnsx", "mode": "active", "purpose": "DNS record resolution and validation", "auth": "no API key/account; local installation required"},
+    {"name": "Katana", "binary": "katana", "mode": "active", "purpose": "Web crawling and endpoint discovery", "auth": "no API key/account; local installation required"},
+    {"name": "tlsx", "binary": "tlsx", "mode": "active", "purpose": "TLS metadata and certificate probing", "auth": "no API key/account; local installation required"},
+    {"name": "testssl.sh", "binary": "testssl.sh", "mode": "active", "purpose": "TLS protocol and configuration audit", "auth": "no API key/account; local installation required"},
+    {"name": "WhatWeb", "binary": "whatweb", "mode": "active", "purpose": "Web technology fingerprinting", "auth": "no API key/account; local installation required"},
+    {"name": "Nikto", "binary": "nikto", "mode": "active", "purpose": "Web server misconfiguration checks", "auth": "no API key/account; local installation required"},
+    {"name": "ffuf", "binary": "ffuf", "mode": "active", "purpose": "Content discovery; explicit wordlists and authorization required", "auth": "no API key/account; local installation required"},
+    {"name": "Feroxbuster", "binary": "feroxbuster", "mode": "active", "purpose": "Content discovery; explicit wordlists and authorization required", "auth": "no API key/account; local installation required"},
+    {"name": "Gobuster", "binary": "gobuster", "mode": "active", "purpose": "DNS and web content discovery", "auth": "no API key/account; local installation required"},
+    {"name": "Dirsearch", "binary": "dirsearch", "mode": "active", "purpose": "Web path discovery", "auth": "no API key/account; local installation required"},
+    {"name": "Gowitness", "binary": "gowitness", "mode": "active", "purpose": "Web screenshot evidence", "auth": "no API key/account; local installation required"},
+    {"name": "Wafw00f", "binary": "wafw00f", "mode": "active", "purpose": "Web application firewall fingerprinting", "auth": "no API key/account; local installation required"},
+    {"name": "DNSRecon", "binary": "dnsrecon", "mode": "active", "purpose": "DNS enumeration, records and zone-transfer checks", "auth": "no API key/account; local installation required"},
+    {"name": "DNSenum", "binary": "dnsenum", "mode": "active", "purpose": "DNS enumeration and optional wordlist discovery", "auth": "no API key/account; local installation required"},
+    {"name": "Fierce", "binary": "fierce", "mode": "active", "purpose": "DNS reconnaissance and subdomain discovery", "auth": "no API key/account; local installation required"},
+    {"name": "MassDNS", "binary": "massdns", "mode": "active", "purpose": "High-performance DNS resolution for supplied names", "auth": "no API key/account; local installation and resolver list required"},
+    {"name": "GoSpider", "binary": "gospider", "mode": "active", "purpose": "Web crawler and endpoint discovery", "auth": "no API key/account; local installation required"},
+    {"name": "Hakrawler", "binary": "hakrawler", "mode": "active", "purpose": "Fast web endpoint crawler", "auth": "no API key/account; local installation required"},
+    {"name": "ExifTool", "binary": "exiftool", "mode": "local", "purpose": "Extract metadata from downloaded documents and media", "auth": "no API key/account; requires local files and installation"},
+    {"name": "Unfurl", "binary": "unfurl", "mode": "local", "purpose": "Parse and normalize URLs into components", "auth": "no API key/account; local installation required"},
+    {"name": "MapCIDR", "binary": "mapcidr", "mode": "local", "purpose": "CIDR expansion, aggregation and range calculations", "auth": "no API key/account; local installation required"},
+    {"name": "CDNCheck", "binary": "cdncheck", "mode": "passive", "purpose": "Identify CDN and cloud hosting indicators", "auth": "no API key/account for bundled datasets; updates depend on upstream data"},
+    {"name": "Syft", "binary": "syft", "mode": "local", "purpose": "Generate CycloneDX/SPDX SBOMs from local filesystems and images", "auth": "no API key/account for local SBOM generation; remote registries may require credentials"},
+    {"name": "OSV-Scanner", "binary": "osv-scanner", "mode": "local", "purpose": "Check source trees and SBOMs against OSV.dev", "auth": "no API key/account for public OSV queries"},
+)
+
+
+def inventory():
+    """Return all known tools with local installation state; make no network calls."""
+    rows = []
+    for item in TOOLS:
+        path = shutil.which(item["binary"])
+        rows.append({**item, "installed": bool(path), "path": path})
+    return rows
+
+
+def installed():
+    return [row for row in inventory() if row["installed"]]
+
+
+__all__ = ["TOOLS", "inventory", "installed"]

@@ -36,6 +36,30 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(key, "dummy_key")
         self.assertEqual(value, "processed test.example")
 
+    def test_add_finding_keeps_only_observations_from_its_asset(self):
+        first_asset = self.engine.get_or_create_asset_id("one.example")
+        second_asset = self.engine.get_or_create_asset_id("two.example")
+        first_observation = self.engine.db.execute(
+            "INSERT INTO observation(asset_id,source,key,value) VALUES(?,?,?,?)",
+            (first_asset, "test", "proof", "first"),
+        ).lastrowid
+        foreign_observation = self.engine.db.execute(
+            "INSERT INTO observation(asset_id,source,key,value) VALUES(?,?,?,?)",
+            (second_asset, "test", "proof", "second"),
+        ).lastrowid
+        self.engine.db.commit()
+
+        finding_id = self.engine.add_finding(
+            first_asset,
+            "TEST",
+            "evidence validation",
+            json.dumps([first_observation, foreign_observation, 999999, "bad", True, float(first_observation)]),
+        )
+        stored = self.engine.db.execute(
+            "SELECT obs_ids FROM finding WHERE id=?", (finding_id,)
+        ).fetchone()["obs_ids"]
+        self.assertEqual(json.loads(stored), [first_observation])
+
     def test_default_plan(self):
         # Create a simple plan file
         plan = {"name": "test", "steps": [{"tentacle": "dummy", "target": "example.com"}]}

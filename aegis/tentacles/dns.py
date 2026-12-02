@@ -23,13 +23,21 @@ from .base import BaseTentacle
 
 log = logging.getLogger("aegis.tentacles.dns")
 
+# Public DNS record types queried by the passive DNS collector. TXT responses
+# also contain SPF, DKIM and DMARC policy records.
+TYPES = (
+    "A", "AAAA", "NS", "MX", "TXT", "CNAME", "SOA",
+    "CAA", "PTR", "SRV", "DS", "DNSKEY",
+)
+
+
 class DNSTentacle(BaseTentacle):
     name = "dns"
     mode = "passive"
 
     def run(self, target: str) -> Dict[str, str]:
         records: Dict[str, str] = {}
-        for rtype in ("A", "AAAA", "NS", "MX", "TXT", "CNAME"):
+        for rtype in TYPES:
             try:
                 answers = dns.resolver.resolve(target, rtype, lifetime=5)
                 values = [str(r.to_text().strip()) for r in answers]
@@ -68,26 +76,73 @@ class ActiveDNSBruteTentacle(BaseTentacle):
 # End of file
 
 
-def resolve(name: str, rtype: str, resolvers=None):
-    """Resolve *name* for record type *rtype* using dns.resolver.
+def resolve(name: str, rtype: str, resolvers=None, query_fn=None):
+    """Resolve via configured nameservers and report answer agreement.
 
-    The function returns a dictionary with a ``values`` key containing a list of
-    string answers.  It is intentionally lightweight and tolerant of errors –
-    an empty list is returned on failure.
-
-    Parameters
-    ----------
-    name: str
-        The hostname or IP to resolve.
-    rtype: str
-        DNS record type, e.g. ``A``, ``TXT``.
-    resolvers: tuple, optional
-        Ignored – kept for API compatibility with older code.
+    query_fn is injectable and receives (name, rtype, resolver_name), returning
+    a list of strings or None. This keeps resolver tests deterministic.
     """
-    try:
-        answers = dns.resolver.resolve(name, rtype, lifetime=5)
-        values = [str(a.to_text().strip()) for a in answers]
-    except Exception:
-        values = []
-    return {"values": values}
+    resolver_names = list(resolvers or []) or ["system"]
+    per_resolver = {}
+    errors = {}
+    all_values = []
 
+    def query(resolver_name):
+        try:
+            if query_fn is not None:
+                answers = query_fn(name, rtype, resolver_name)
+            elif resolver_name == "system":
+                answers = dns.resolver.resolve(name, rtype, lifetime=5)
+            else:
+                configured = dns.resolver.Resolver(configure=False)
+                configured.nameservers = [resolver_name]
+                answers = configured.resolve(name, rtype, lifetime=5)
+            if answers is None:
+                errors[resolver_name] = "no_response"
+                return []
+            values = [
+                str(item.to_text().strip()) if hasattr(item, "to_text") else str(item).strip()
+                for item in answers
+            ]
+            return list(dict.fromkeys(value for value in values if value))
+        except dns.resolver.NoAnswer:
+            errors[resolver_name] = "no_answer"
+        except dns.resolver.NXDOMAIN:
+            errors[resolver_name] = "nxdomain"
+        except dns.exception.Timeout:
+            errors[resolver_name] = "timeout"
+        except Exception as exc:
+            errors[resolver_name] = type(exc).__name__
+        return []
+
+    for resolver_name in resolver_names:
+        values = query(resolver_name)
+        per_resolver[resolver_name] = values
+        all_values.extend(values)
+
+    if not any(per_resolver.values()) and "system" not in per_resolver:
+        values = query("system")
+        per_resolver["system"] = values
+        all_values.extend(values)
+
+    # A resolver timeout/no-response is not agreement with a successful
+    # answer. NXDOMAIN/NoAnswer are valid negative DNS responses, but an
+    # empty result from one resolver and records from another is a mismatch.
+    hard_errors = {
+        resolver: error for resolver, error in errors.items()
+        if error not in {"no_answer", "nxdomain"}
+    }
+    resolver_answers = [tuple(values) for values in per_resolver.values()]
+    agree = (
+        not hard_errors
+        and len(set(resolver_answers)) <= 1
+    )
+    return {
+        "values": list(dict.fromkeys(all_values)),
+        "agree": agree,
+        "per_resolver": per_resolver,
+        "errors": errors,
+    }
+
+
+__all__ = ["DNSTentacle", "ActiveDNSBruteTentacle", "TYPES", "resolve"]

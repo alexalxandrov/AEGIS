@@ -23,7 +23,7 @@ def _level(score: float) -> str:
 
 def assess_finding(c, finding_id: int):
     f = c.execute(
-        """SELECT f.*, a.value, a.scope, a.existence_conf, a.attribution_conf, a.kind akind, a.org_id
+        """SELECT f.*, a.value, a.existence_conf, a.attribution_conf, a.kind akind, a.org_id
            FROM finding f JOIN asset a ON a.id=f.asset_id WHERE f.id=?""",
         (finding_id,),
     ).fetchone()
@@ -35,9 +35,27 @@ def assess_finding(c, finding_id: int):
 
     # evidence
     try:
-        obs_ids = json.loads(f["obs_ids"] or "[]")
-    except Exception:
-        obs_ids = []
+        raw_obs_ids = json.loads(f["obs_ids"] or "[]")
+    except (TypeError, ValueError, json.JSONDecodeError):
+        raw_obs_ids = []
+    # Only observations belonging to this finding's asset count as evidence.
+    obs_ids = []
+    if isinstance(raw_obs_ids, list):
+        for candidate in raw_obs_ids:
+            if isinstance(candidate, bool):
+                continue
+            if isinstance(candidate, int):
+                observation_id = candidate
+            elif isinstance(candidate, str) and candidate.isdecimal():
+                observation_id = int(candidate)
+            else:
+                continue
+            exists = c.execute(
+                "SELECT 1 FROM observation WHERE id=? AND asset_id=?",
+                (observation_id, f["asset_id"]),
+            ).fetchone()
+            if exists and observation_id not in obs_ids:
+                obs_ids.append(observation_id)
     if obs_ids:
         score += 8
         factors.append({"name": "has_observations", "value": obs_ids, "delta": 8})
@@ -45,23 +63,23 @@ def assess_finding(c, finding_id: int):
         score -= 10
         factors.append({"name": "no_direct_observations", "value": [], "delta": -10})
 
-    if f["scope"] == "VERIFIED":
-        score += 10
-        factors.append({"name": "verified_asset", "delta": 10})
-    elif f["scope"] == "THIRD_PARTY":
-        score -= 25
-        factors.append({"name": "third_party", "delta": -25})
-    elif f["scope"] == "OUT_OF_SCOPE":
-        score -= 40
-        factors.append({"name": "out_of_scope", "delta": -40})
+    existence = max(0.0, min(1.0, float(f["existence_conf"] or 0)))
+    existence_delta = round(existence * 5, 2)
+    score += existence_delta
+    factors.append({
+        "name": "existence_confidence",
+        "value": existence,
+        "delta": existence_delta,
+    })
 
-    attr = float(f["attribution_conf"] or 0)
-    score += attr * 10
-    factors.append({"name": "attribution_confidence", "value": attr, "delta": round(attr * 10, 2)})
-
-    if f["akind"] in ("domain", "ip") and f["scope"] == "VERIFIED":
-        score += 5
-        factors.append({"name": "externally_relevant", "delta": 5})
+    attr = max(0.0, min(1.0, float(f["attribution_conf"] or 0)))
+    attr_delta = round(attr * 10, 2)
+    score += attr_delta
+    factors.append({
+        "name": "attribution_confidence",
+        "value": attr,
+        "delta": attr_delta,
+    })
 
     # never invent CVSS/EPSS/KEV — only if present in linked observations
     for oid in obs_ids[:10]:
@@ -100,9 +118,9 @@ def assess_finding(c, finding_id: int):
     }[level]
 
     c.execute(
-        """INSERT INTO risk_assessment(org_id,asset_id,score,level,rationale,factors_json,created)
-           VALUES(?,?,?,?,?,?,?)""",
-        (f["org_id"], f["asset_id"], score, level, rationale, json.dumps(factors), time.time()),
+        """INSERT INTO risk_assessment(org_id,asset_id,finding_id,score,level,rationale,factors_json,created)
+           VALUES(?,?,?,?,?,?,?,?)""",
+        (f["org_id"], f["asset_id"], finding_id, score, level, rationale, json.dumps(factors), time.time()),
     )
     c.execute(
         "UPDATE finding SET rationale=?, recommendation=? WHERE id=?",
