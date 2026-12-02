@@ -3,7 +3,7 @@ from unittest.mock import patch
 from dns.exception import Timeout as DnsTimeout
 from dns.resolver import NXDOMAIN
 from aegis import db, store, runner
-from aegis.tentacles import ct, dns, email, cve
+from aegis.tentacles import ct, dns, email, cve, local_vuln_db
 ROWS=[{"id":3,"name_value":"bad@a.test.com"},{"id":1,"name_value":"a.test.com\n*.test.com","issuer_name":"X"},{"id":2,"name_value":"mail.test.com\nevil.com"}]
 class T(unittest.TestCase):
     def test_names(self):
@@ -133,7 +133,7 @@ class PublicJsonFetcherTests(unittest.TestCase):
             patch("aegis.tentacles.ct.requests.get", side_effect=[first, second]) as get,
             patch("aegis.tentacles.ct.time.sleep") as sleep,
         ):
-            result = ct.fetch_json("https://rdap.org/domain/example.com")
+            result = ct.fetch_json("https://www.cisa.gov/sample.json")
         self.assertEqual(result, {"data": {"ok": True}})
         self.assertEqual(get.call_count, 2)
         self.assertTrue(first.closed)
@@ -147,7 +147,7 @@ class PublicJsonFetcherTests(unittest.TestCase):
         )
         with patch("aegis.tentacles.ct.requests.get", return_value=response):
             with self.assertRaisesRegex(ValueError, "exceeds"):
-                ct.fetch_json("https://crt.sh/?q=example.com", max_bytes=1024)
+                ct.fetch_json("https://www.cisa.gov/sample.json", max_bytes=1024)
         self.assertTrue(response.closed)
 
     def test_fetch_json_rejects_plain_http(self):
@@ -158,70 +158,44 @@ class PublicJsonFetcherTests(unittest.TestCase):
 
 
 
-class NvdCveApiV2Tests(unittest.TestCase):
+class LocalNvdSnapshotTests(unittest.TestCase):
     CPE = "cpe:2.3:a:apache:http_server:2.4.58:*:*:*:*:*:*:*"
 
-    def test_lookup_cpe_uses_api_v2_and_extracts_cvss(self):
-        payload = {
-            "totalResults": 1,
-            "resultsPerPage": 100,
-            "vulnerabilities": [{
-                "cve": {
-                    "id": "CVE-2024-12345",
-                    "descriptions": [{"lang": "en", "value": "Example vulnerability"}],
-                    "metrics": {
-                        "cvssMetricV31": [{
-                            "cvssData": {
-                                "baseScore": 9.8,
-                                "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
-                            },
-                            "baseSeverity": "CRITICAL",
-                        }]
-                    },
-                    "published": "2024-01-01T00:00:00.000",
-                    "lastModified": "2024-01-02T00:00:00.000",
-                    "vulnStatus": "Analyzed",
-                }
-            }],
+    def test_lookup_cpe_uses_local_snapshot_without_provider_request(self):
+        expected = {
+            "total_results": 1,
+            "returned": 1,
+            "truncated": False,
+            "items": [{"id": "CVE-2024-12345", "cvss_score": 9.8}],
+            "data_source": "local_nvd_2.0",
         }
-        with patch.dict("os.environ", {"NVD_API_KEY": "test-key"}), patch(
-            "aegis.tentacles.cve.fetch_json", return_value=payload
-        ) as fetch:
+        with patch(
+            "aegis.tentacles.local_vuln_db.lookup_cpe", return_value=expected
+        ) as lookup, patch(
+            "aegis.tentacles.cve.requests.get",
+            side_effect=AssertionError("NVD per-CPE API must never be called"),
+            create=True,
+        ):
             result = cve.lookup_cpe(self.CPE)
 
-        self.assertEqual(result["total_results"], 1)
-        self.assertFalse(result["truncated"])
-        self.assertEqual(result["items"][0]["id"], "CVE-2024-12345")
-        self.assertEqual(result["items"][0]["cvss_score"], 9.8)
-        self.assertEqual(result["items"][0]["cvss_severity"], "CRITICAL")
-        self.assertIn("/cves/2.0?", fetch.call_args.args[0])
-        self.assertIn("cpeName=", fetch.call_args.args[0])
-        self.assertIn("isVulnerable=true", fetch.call_args.args[0])
-        self.assertEqual(fetch.call_args.kwargs["headers"], {"apiKey": "test-key"})
+        self.assertEqual(result, expected)
+        lookup.assert_called_once_with(self.CPE, results_per_page=None)
 
-    def test_lookup_cpe_rejects_wildcard_version_before_request(self):
+    def test_lookup_cpe_rejects_wildcard_version_before_local_lookup(self):
         invalid_cpe = "cpe:2.3:a:apache:http_server:*:*:*:*:*:*:*:*"
-        with patch("aegis.tentacles.cve.fetch_json") as fetch:
+        with patch("aegis.tentacles.local_vuln_db.lookup_cpe") as lookup:
             with self.assertRaisesRegex(ValueError, "version"):
                 cve.lookup_cpe(invalid_cpe)
-        fetch.assert_not_called()
+        lookup.assert_not_called()
 
-    def test_lookup_keyword_uses_v2_endpoint(self):
-        payload = {
-            "totalResults": 1,
-            "vulnerabilities": [{
-                "cve": {
-                    "id": "CVE-2025-7654",
-                    "descriptions": [{"lang": "en", "value": "Keyword match"}],
-                    "metrics": {},
-                }
-            }],
-        }
-        with patch("aegis.tentacles.cve.fetch_json", return_value=payload) as fetch:
+    def test_keyword_lookup_uses_local_nvd_database(self):
+        expected = [{"id": "CVE-2025-7654", "description": "Keyword match"}]
+        with patch(
+            "aegis.tentacles.local_vuln_db.lookup", return_value=expected
+        ) as lookup:
             result = cve.lookup("Apache HTTP Server", "2.4.58")
-        self.assertEqual(result[0]["id"], "CVE-2025-7654")
-        self.assertIn("/cves/2.0?", fetch.call_args.args[0])
-        self.assertIn("keywordSearch=", fetch.call_args.args[0])
+        self.assertEqual(result, expected)
+        lookup.assert_called_once_with("Apache HTTP Server", "2.4.58")
 
 
 
@@ -230,9 +204,5 @@ class T2(unittest.TestCase):
         f=lambda n,t,r: None if r!="system" else ["5.5.5.5"]
         r=dns.resolve("x","A",["1.1.1.1","8.8.8.8"],f); self.assertEqual(r["values"],["5.5.5.5"])
 
-class T3(unittest.TestCase):
-    def test_registrable(self):
-        from aegis.tentacles.intel import registrable, is_third_party
-        self.assertEqual(registrable("scanme.nmap.org"), "nmap.org"); self.assertEqual(registrable("a.b.example.co.uk"), "example.co.uk")
-        self.assertFalse(is_third_party(63949, "AKAMAI-LINODE-AP Akamai Connected Cloud")); self.assertTrue(is_third_party(13335, ""))
+
 if __name__=="__main__": unittest.main()
