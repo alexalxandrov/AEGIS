@@ -12,6 +12,7 @@ def test_public_feeds_match_exact_ips_and_cidrs(tmp_path, monkeypatch):
         }]),
         "spamhaus_drop": "198.51.100.0/24 ; example range\n# comment\n",
         "threathive": "# generated feed\n198.51.100.11\nnot-an-ip\n",
+        "firehol_level1": "# generated feed\n198.51.100.0/24\n",
     }
 
     def fake_get_feed(spec, cache_dir, timeout):
@@ -34,10 +35,26 @@ def test_public_feeds_match_exact_ips_and_cidrs(tmp_path, monkeypatch):
         ("198.51.100.7", "spamhaus_drop"),
         ("198.51.100.11", "spamhaus_drop"),
         ("198.51.100.11", "threathive"),
+        ("203.0.113.10", "firehol_level1"),
+        ("198.51.100.7", "firehol_level1"),
+        ("198.51.100.11", "firehol_level1"),
     }
     assert result["source_errors"] == []
     assert all(feed["entries"] is not None for feed in result["feeds"])
 
+
+def test_private_and_documentation_targets_are_not_matched(monkeypatch, tmp_path):
+    monkeypatch.setattr(open_feeds, "_get_feed", lambda spec, cache_dir, timeout: (
+        "10.0.0.0/8\n203.0.113.0/24\n",
+        {"source": spec["slug"], "name": spec["name"], "status": "fresh",
+         "entries": None, "cache_age_seconds": 0, "attribution": spec["attribution"]},
+        None,
+    ))
+    result = open_feeds.collect_matches(
+        ["10.1.2.3", "192.168.1.5", "203.0.113.8", "8.8.8.8"],
+        cache_dir=tmp_path,
+    )
+    assert result["matches"] == []
 
 def test_feed_parser_ignores_comments_and_invalid_indicators():
     spec = next(item for item in open_feeds.FEEDS if item["slug"] == "threathive")
@@ -52,7 +69,7 @@ def test_feed_parser_ignores_comments_and_invalid_indicators():
 def test_feed_sources_are_credential_free_and_cached_per_source():
     assert all(spec["url"].startswith("https://") for spec in open_feeds.FEEDS)
     assert {spec["slug"] for spec in open_feeds.FEEDS} == {
-        "feodo", "spamhaus_drop", "threathive",
+        "feodo", "spamhaus_drop", "threathive", "firehol_level1",
     }
     # Spamhaus's published download guidance is stricter than hourly polling.
     spamhaus = next(item for item in open_feeds.FEEDS if item["slug"] == "spamhaus_drop")
