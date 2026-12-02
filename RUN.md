@@ -41,27 +41,20 @@ python starter.py example.com --no-llm
 
 ## Синхронизация локальных snapshots
 
-Первичное заполнение:
+Первичное заполнение (полная история NVD плюс остальные локальные базы):
 
 ~~~bash
-python starter.py --sync-local-asn
-python starter.py --sync-local-rir
-python starter.py --sync-local-geoip
-python starter.py --sync-local-osv
-python starter.py --sync-local-intel-full
+python starter.py --sync-local-all-full
 ~~~
 
-Ежедневные/повторные обновления:
+Повторные/ежедневные обновления всех локальных bulk snapshots:
 
 ~~~bash
-python starter.py --sync-local-asn
-python starter.py --sync-local-rir
-python starter.py --sync-local-geoip
-python starter.py --sync-local-osv
-python starter.py --sync-local-intel
+python starter.py --sync-local-all
 ~~~
 
 - IPtoASN и NRO/RIR — bulk-выгрузки с локальным ETag/SHA-256 сравнением.
+- `--sync-local-all-full` последовательно обновляет все локальные базы и загружает полную NVD yearly history. `--sync-local-all` выполняет ту же последовательность, но использует NVD recent/modified delta feeds. Ошибка одного источника отражается в `errors`, но не останавливает обновление остальных.
 - DB-IP City Lite — текущая месячная выгрузка; если текущий релиз ещё не опубликован, sync проверяет предыдущий месяц. Для отображения/использования результатов сохраняйте атрибуцию “IP Geolocation by DB-IP” и ссылку https://db-ip.com.
 - OSV — полная multi-ecosystem ZIP база. Если издатель предоставляет ETag,
   синхронизация проверяет его HEAD-запросом и пропускает неизменившийся архив;
