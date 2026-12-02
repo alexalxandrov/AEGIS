@@ -59,7 +59,7 @@ The recovery branch repairs the most dangerous regressions introduced in the Dec
 
 ### P2 — graph, findings and risk
 - Complete temporal graph traversal, snapshots/time travel and relationship confidence.
-- Diff findings now require valid same-asset observation IDs; the generic engine filters invalid/cross-asset IDs. Continue auditing any remaining legacy finding writers and evidence-table consumers.
+- Diff findings, risk scoring and generic finding creation accept only integer observation IDs that resolve to the same asset; boolean/float/foreign references are rejected. A new API endpoint `POST /api/orgs/{org_id}/risk/reassess` persists explainable risk snapshots, and `GET /api/orgs/{org_id}/risk` returns the latest snapshot per open finding while retaining historical assessments.
 - Implement fully explainable risk scoring for CVSS, EPSS, KEV, exposure, reachability and confidence without inventing missing values.
 - Inventory baselines now persist an organisation-level baseline timestamp, so existing assets are hidden from future NEW_ASSET events while assets discovered later remain visible. Remediation revalidation and further baseline/diff edge-case coverage remain outstanding.
 
@@ -78,8 +78,8 @@ The recovery branch repairs the most dangerous regressions introduced in the Dec
 
 ## Latest verified revision
 
-- Backend code and regression tests were verified on `23d60e2941f5d177949490a56dda7c9c6068b853`.
-- GitHub Actions run [#352](https://github.com/alexalxandrov/AEGIS/actions/runs/46888390720) and duplicate run [#353](https://github.com/alexalxandrov/AEGIS/actions/runs/46888394917) completed successfully: Python test/compile job and frontend production build both passed. This verifies CI, not a clean installation or live network scan.
+- Backend code and regression tests were verified on `56314e203b1f19bf79243fb8015c3836c41e8426`.
+- GitHub Actions run [#376](https://github.com/alexalxandrov/AEGIS/actions/runs/46890098919) completed successfully: Python test/compile job and frontend production build both passed. This verifies CI, not a clean installation or live network scan.
 - Draft PR: [#1 — Restore AEGIS scope-first core and complete local operator workflows](https://github.com/alexalxandrov/AEGIS/pull/1), base `main`.
 - PR changes: 54 files, 4563 additions, 1667 deletions.
 - The PR remains draft; it has not been merged into `main`.
