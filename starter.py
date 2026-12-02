@@ -1,14 +1,12 @@
 #!/usr/bin/env python3
-"""Safe local entry point for AEGIS.
+"""Local entry point for AEGIS.
 
-By default only passive collectors are executed. Active collectors are added
-with --active, but the engine still refuses every asset not marked VERIFIED.
-Loopback addresses are explicitly recorded as operator self-assets.
+Passive collection is the default. Active collectors run when explicitly
+selected with --active. Scope labels are informational metadata only.
 """
 from __future__ import annotations
 
 import argparse
-import ipaddress
 import json
 import os
 import sys
@@ -17,7 +15,7 @@ from pathlib import Path
 from tempfile import mkstemp
 from typing import Any
 
-from aegis import config, db, scope
+from aegis import config, db
 from aegis.engine import AEGISEngine
 from aegis.tentacles import (
     ActiveDNSBruteTentacle,
@@ -78,13 +76,6 @@ def _ensure_organization(conn, name: str = "Local") -> int:
     return int(row["id"])
 
 
-def _is_loopback(target: str) -> bool:
-    try:
-        return ipaddress.ip_address(target).is_loopback
-    except ValueError:
-        return False
-
-
 def generate_default_plan(target: str, include_active: bool = False) -> Path:
     """Create a temporary, passive-by-default plan for compatibility."""
     classes = PASSIVE_TENTACLES + (ACTIVE_TENTACLES if include_active else ())
@@ -105,7 +96,7 @@ def main(
     no_llm: bool = False,
     organization: str = "Local",
 ) -> dict[str, Any]:
-    """Run passive discovery for targets; active work remains scope-gated."""
+    """Run passive discovery; optionally run active collectors for every supplied target."""
     target_list = [targets] if isinstance(targets, str) else list(targets)
     target_list = [str(value).strip() for value in target_list if str(value).strip()]
     if not target_list:
@@ -122,13 +113,7 @@ def main(
     }
     try:
         for target in target_list:
-            asset_id = engine.get_or_create_asset_id(target, scope_state=scope.CANDIDATE)
-            if _is_loopback(target):
-                scope.set_scope(
-                    engine.db, asset_id, scope.VERIFIED,
-                    actor="operator", method="self",
-                    note="Loopback target on the operator's own machine",
-                )
+            asset_id = engine.get_or_create_asset_id(target)
             current = engine.db.execute(
                 "SELECT kind,scope FROM asset WHERE id=?", (asset_id,)
             ).fetchone()
@@ -174,13 +159,13 @@ def main(
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Run safe passive AEGIS discovery; active collectors require VERIFIED scope."
+        description="Run passive discovery, optionally including active collectors."
     )
     parser.add_argument("targets", nargs="+", help="IP addresses or domain names")
     parser.add_argument("--org", default="Local", help="Organization profile name")
     parser.add_argument(
         "--active", action="store_true",
-        help="Include active collectors; targets still must already be VERIFIED",
+        help="Include active collectors for the supplied targets",
     )
     parser.add_argument("--no-llm", action="store_true", help="Do not contact local Ollama")
     return parser.parse_args(argv)
