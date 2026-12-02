@@ -12,6 +12,7 @@ from typing import Any
 from urllib.parse import quote, urlencode
 
 from .tentacles import ct, dns as dns_tentacle
+from . import config
 from .tentacles.intel import registrable
 from .tentacles import cve as cve_tentacle
 
@@ -70,7 +71,7 @@ def dns_records(domain: str) -> CollectorItems:
         if record_type == "PTR":
             continue
         try:
-            response = dns_tentacle.resolve(domain, record_type)
+            response = dns_tentacle.resolve(domain, record_type, config.DNS_RESOLVERS)
             if not isinstance(response, dict):
                 raise ValueError("DNS resolver returned a non-object response")
             values = response.get("values", [])
