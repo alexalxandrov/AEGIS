@@ -347,7 +347,7 @@ def import_zip(
             imported += len(batch_vulns)
         if batch_packages:
             connection.executemany(
-                "INSERT OR IGNORE INTO osv_affected_package_stage VALUES(?,?,?,?,?,?,?)",
+                "INSERT OR IGNORE INTO osv_affected_package_stage VALUES(?,?,?,?,?,?,?,?)",
                 batch_packages,
             )
             package_rows += len(batch_packages)
