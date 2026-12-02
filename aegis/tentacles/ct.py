@@ -142,6 +142,35 @@ CT_CACHE_TTL_SECONDS = 24 * 60 * 60
 CT_CACHE_STALE_FALLBACK_SECONDS = 30 * 24 * 60 * 60
 
 
+def cache_status(domain: str) -> dict:
+    """Inspect the persistent CT cache without contacting crt.sh."""
+    root = str(domain or "").strip().lower().rstrip(".")
+    if not root or len(root) > 253 or any(ch in root for ch in ("/", "\\", ":", "@")):
+        raise ValueError("a bare domain name is required")
+    cache_path = Path(config.DATA_DIR).expanduser() / "source_cache.sqlite3"
+    if not cache_path.is_file():
+        return {"status": "missing", "domain": root, "age_seconds": None}
+    connection = sqlite3.connect(str(cache_path), timeout=5)
+    try:
+        table = connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='ct_domain_cache'"
+        ).fetchone()
+        if not table:
+            return {"status": "missing", "domain": root, "age_seconds": None}
+        row = connection.execute(
+            "SELECT fetched_at FROM ct_domain_cache WHERE domain=?", (root,)
+        ).fetchone()
+        if row is None:
+            return {"status": "missing", "domain": root, "age_seconds": None}
+        age = max(0.0, time.time() - float(row[0]))
+        state = "fresh" if age < CT_CACHE_TTL_SECONDS else (
+            "stale" if age <= CT_CACHE_STALE_FALLBACK_SECONDS else "expired"
+        )
+        return {"status": state, "domain": root, "age_seconds": round(age, 1)}
+    finally:
+        connection.close()
+
+
 def cached_rows(domain: str, *, ttl_seconds: int = CT_CACHE_TTL_SECONDS):
     """Return crt.sh rows from persistent SQLite cache, refreshing at most daily.
 
