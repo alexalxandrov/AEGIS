@@ -154,23 +154,77 @@ def sync(
     timeout: float = 300.0,
     force: bool = False,
 ) -> dict[str, Any]:
-    """Download and atomically replace the local combined IPv4+IPv6 ASN table."""
+    """Download and atomically replace the local combined IPv4+IPv6 ASN table.
+
+    Prefer publisher ETag metadata for zero-byte unchanged checks. If the
+    server omits ETag, fall back to a streamed SHA-256 comparison.
+    """
     db_path = database_path(path)
     connection = _connect(path)
-    downloaded_path: Path | None = None
     try:
-        # IPtoASN does not currently expose a documented .meta/hash sidecar.
-        # An explicit sync checks the current compressed snapshot once.
+        current_sha = connection.execute(
+            "SELECT value FROM ip_asn_meta WHERE key='sha256'"
+        ).fetchone()
+        current_etag = connection.execute(
+            "SELECT value FROM ip_asn_meta WHERE key='etag'"
+        ).fetchone()
+    finally:
+        connection.close()
+
+    remote_etag = None
+    remote_modified = None
+    head = None
+    try:
+        head = requests.head(
+            url,
+            timeout=(10, min(float(timeout), 30.0)),
+            allow_redirects=True,
+            headers={"User-Agent": getattr(config, "USER_AGENT", "AEGIS-local-recon/1.0")},
+        )
+        if head.status_code < 400:
+            remote_etag = head.headers.get("ETag")
+            remote_modified = head.headers.get("Last-Modified")
+    except requests.RequestException:
+        remote_etag = None
+        remote_modified = None
+    finally:
+        if head is not None:
+            head.close()
+
+    if (
+        not force and remote_etag and current_etag and current_sha
+        and current_etag["value"] == remote_etag
+    ):
+        return {
+            "status": "unchanged",
+            "ranges": status(path)["ranges"],
+            "sha256": current_sha["value"],
+            "etag": remote_etag,
+            "compressed_bytes": 0,
+        }
+
+    downloaded_path: Path | None = None
+    connection = _connect(path)
+    try:
         downloaded_path, sha256, compressed_bytes = _download_snapshot(
             url, db_path.parent, timeout
         )
-        current = connection.execute(
-            "SELECT value FROM ip_asn_meta WHERE key='sha256'"
-        ).fetchone()
-        if not force and current and current["value"] == sha256:
+        if not force and current_sha and current_sha["value"] == sha256:
+            now = time.time()
+            for key, value in (("etag", remote_etag or ""), ("last_modified", remote_modified or "")):
+                connection.execute(
+                    """INSERT INTO ip_asn_meta(key,value,updated_at) VALUES(?,?,?)
+                       ON CONFLICT(key) DO UPDATE SET
+                         value=excluded.value,updated_at=excluded.updated_at""",
+                    (key, value, now),
+                )
+            connection.commit()
             return {
-                "status": "unchanged", "ranges": status(path)["ranges"],
-                "sha256": sha256, "compressed_bytes": compressed_bytes,
+                "status": "unchanged",
+                "ranges": status(path)["ranges"],
+                "sha256": sha256,
+                "etag": remote_etag,
+                "compressed_bytes": compressed_bytes,
             }
 
         connection.execute("BEGIN IMMEDIATE")
@@ -224,12 +278,15 @@ def sync(
             "CREATE INDEX idx_ip_asn_lookup ON ip_asn_range(family,start_hex)"
         )
         now = time.time()
-        for key, value in (
+        metadata = (
             ("sha256", sha256),
             ("row_count", str(inserted)),
             ("source_url", url),
             ("last_sync", str(now)),
-        ):
+            ("etag", remote_etag or ""),
+            ("last_modified", remote_modified or ""),
+        )
+        for key, value in metadata:
             connection.execute(
                 """INSERT INTO ip_asn_meta(key,value,updated_at) VALUES(?,?,?)
                    ON CONFLICT(key) DO UPDATE SET
@@ -238,7 +295,10 @@ def sync(
             )
         connection.commit()
         return {
-            "status": "updated", "ranges": inserted, "sha256": sha256,
+            "status": "updated",
+            "ranges": inserted,
+            "sha256": sha256,
+            "etag": remote_etag,
             "compressed_bytes": compressed_bytes,
         }
     except Exception:
