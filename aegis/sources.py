@@ -258,6 +258,17 @@ def _http_check(url: str, timeout: float) -> tuple[bool, str]:
 def check_source(source: Dict[str, Any], timeout: float = 8.0) -> tuple[bool, str]:
     """Check a source with a fixed public fixture, never an operator target."""
     name = str(source.get("name") or "")
+    if name in {"Local NVD 2.0 snapshot", "Local FIRST EPSS snapshot"}:
+        try:
+            from .tentacles import local_vuln_db
+            snapshot = local_vuln_db.status()
+            if name == "Local NVD 2.0 snapshot":
+                count = snapshot.get("nvd_cves", 0)
+                return bool(count), f"local NVD records: {count}"
+            count = snapshot.get("epss_scores", 0)
+            return bool(count), f"local EPSS scores: {count}"
+        except Exception as exc:
+            return False, f"{type(exc).__name__}: {str(exc)[:180]}"
     if name == "Team Cymru IP-to-ASN mapping":
         try:
             from .tentacles.team_cymru import lookup_many
