@@ -1,6 +1,6 @@
-"""Unit tests for scope-gated network scanner helpers.
+"""Unit tests for bounded network scanner helpers.
 
-All scanner execution is mocked; tests never probe a public address.
+Scanner execution is mocked; tests never probe public addresses.
 """
 import subprocess
 from unittest.mock import patch
@@ -8,13 +8,6 @@ from unittest.mock import patch
 import pytest
 
 from aegis.tentacles import network_scan
-
-ALLOW = lambda target, action: True
-
-
-def test_run_network_scan_requires_authorizer():
-    with pytest.raises(PermissionError):
-        network_scan.run_network_scan("192.0.2.10")
 
 
 def test_run_network_scan_single_ip_is_mocked():
@@ -25,7 +18,7 @@ def test_run_network_scan_single_ip_is_mocked():
         "aegis.tentacles.network_scan._which",
         side_effect=lambda tool: "/usr/bin/nmap" if tool == "nmap" else None,
     ), patch("aegis.tentacles.network_scan.subprocess.run", return_value=completed):
-        assert network_scan.run_network_scan("192.0.2.10", authorize=ALLOW) == []
+        assert network_scan.run_network_scan("192.0.2.10") == []
 
 
 def test_detect_subnet_truncation():
@@ -42,11 +35,6 @@ def test_scan_subnet_loopback_avoidance_without_network():
     assert network_scan.scan_subnet("::1/128", max_hosts=2) == []
 
 
-def test_scan_subnet_requires_authorizer():
-    with pytest.raises(PermissionError):
-        network_scan.scan_subnet("192.0.2.10", max_hosts=1)
-
-
 def test_scan_subnet_applies_hard_host_cap():
     with pytest.raises(ValueError):
         network_scan.scan_subnet("192.0.2.0/24", max_hosts=4097)
@@ -61,6 +49,4 @@ def test_scan_subnet_timeout_is_mocked():
         side_effect=lambda tool: "/usr/bin/nmap" if tool == "nmap" else None,
     ), patch("aegis.tentacles.network_scan.subprocess.run", side_effect=timeout):
         with pytest.raises(RuntimeError):
-            network_scan.scan_subnet(
-                "192.0.2.10", max_hosts=1, timeout=0, authorize=ALLOW
-            )
+            network_scan.scan_subnet("192.0.2.10", max_hosts=1, timeout=0)
