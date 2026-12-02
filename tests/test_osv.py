@@ -70,10 +70,25 @@ def test_osv_rejects_bad_package_identifiers_and_bounds_batch():
     post.assert_not_called()
 
 
-def test_osv_batch_limit_is_one_hundred():
+def test_osv_batch_size_is_one_hundred_but_all_packages_are_processed():
     assert osv.MAX_PACKAGES == 100
-    assert osv.MAX_DETAILS == 50
+    packages = [
+        {"ecosystem": "PyPI", "name": f"package-{index}", "version": "1.0"}
+        for index in range(101)
+    ]
+    responses = [
+        _response({"results": [{} for _ in range(100)]}),
+        _response({"results": [{}]}),
+    ]
+    with patch.object(osv.requests, "post", side_effect=responses) as post, patch.object(
+        osv.requests, "get"
+    ) as get:
+        result = osv.query_many(packages)
 
+    assert post.call_count == 2
+    assert len(result["items"]) == 101
+    assert result["source_errors"] == []
+    get.assert_not_called()
 
 
 def test_runner_matches_package_seed_and_caches_osv_evidence():
