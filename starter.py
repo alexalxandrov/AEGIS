@@ -123,7 +123,7 @@ def main(
                    DO UPDATE SET verified=MAX(seed.verified,excluded.verified)""",
                 (
                     engine.org_id, current["kind"], target,
-                    int(current["scope"] == scope.VERIFIED), time.time(),
+                    int(current["scope"] == "VERIFIED"), time.time(),
                 ),
             )
             engine.db.commit()
