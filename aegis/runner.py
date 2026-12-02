@@ -680,6 +680,64 @@ def run_org(
         total_stats["assets_new"] += stats["assets_new"]
         total_stats["source_errors"].extend(stats.get("source_errors", []))
 
+        # WHOIS registration metadata is opt-in, passive, and cached for
+        # seven days. Collector deliberately excludes registrant/contact PII.
+        if real_sources and _source_enabled(enabled_sources, "whois"):
+            cached_whois = conn.execute(
+                """SELECT id,last_confirmed FROM observation
+                   WHERE asset_id=? AND source='whois' AND key='registration'
+                   ORDER BY id DESC LIMIT 1""",
+                (asset_id,),
+            ).fetchone()
+            now = time.time()
+            if (
+                cached_whois is None
+                or cached_whois["last_confirmed"] is None
+                or now - float(cached_whois["last_confirmed"]) >= 7 * 86400
+            ):
+                try:
+                    whois_result = collectors.domain_whois(value)
+                    for error in getattr(whois_result, "source_errors", []) or []:
+                        total_stats["source_errors"].append({
+                            "source": "whois",
+                            "error": str(error.get("error") or "SourceError"),
+                            "message": str(error.get("message") or "WHOIS lookup failed")[:240],
+                            "asset": value,
+                        })
+                    for item in whois_result:
+                        key = str(item.get("key") or "registration")
+                        if _observe(conn, asset_id, "whois", key, item.get("value")):
+                            total_stats["obs_new"] += 1
+                        if key == "registration" and isinstance(item.get("value"), dict):
+                            for nameserver in item["value"].get("name_servers", [])[:32]:
+                                hostname = _normalize_intel_hostname(nameserver)
+                                if not hostname:
+                                    continue
+                                ns_id, created = _insert_asset(
+                                    conn, org_id, "domain", hostname, scope="THIRD_PARTY"
+                                )
+                                if created:
+                                    total_stats["assets_new"] += 1
+                                evidence = conn.execute(
+                                    """SELECT id FROM observation
+                                       WHERE asset_id=? AND source='whois' AND key='registration'
+                                       ORDER BY id DESC LIMIT 1""",
+                                    (asset_id,),
+                                ).fetchone()
+                                store.edge(
+                                    conn, asset_id, ns_id, "registered_nameserver",
+                                    confidence=0.8,
+                                    obs_ids=[int(evidence["id"])] if evidence else [],
+                                )
+                except Exception as exc:
+                    total_stats["source_errors"].append({
+                        "source": "whois",
+                        "error": type(exc).__name__,
+                        "message": str(exc)[:240],
+                        "asset": value,
+                    })
+                    logger.exception("WHOIS lookup failed for %s", value)
+
     # IP enrichment is passive; optional active network scanning runs only
     # when the operator selected active mode and the network_scan source.
     if real_sources or (allow_active and _source_enabled(enabled_sources, "network_scan")):
