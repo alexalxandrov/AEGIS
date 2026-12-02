@@ -34,7 +34,7 @@ TOOLS = (
     {"name": "Sherlock", "binary": "sherlock", "mode": "passive", "purpose": "Public profile URL discovery", "auth": "no API key/account; platform behavior and rate limits still apply"},
     {"name": "theHarvester", "binary": "theHarvester", "mode": "passive", "purpose": "Public email/domain metadata aggregation", "auth": "no account required to install; many search engines need optional API keys"},
     {"name": "SpiderFoot", "binary": "sf", "mode": "passive", "purpose": "Modular OSINT collection", "auth": "local modules work without keys; many integrations require optional keys"},
-    {"name": "Assetfinder", "binary": "assetfinder", "mode": "passive", "purpose": "Passive subdomain discovery", "auth": "no API key/account for built-in sources; provider behavior may change"},
+    {"name": "Assetfinder", "binary": "assetfinder", "mode": "passive", "purpose": "Passive subdomain discovery", "auth": "binary requires no account; some built-in providers require optional Facebook, VirusTotal or Spyse credentials and have independent quotas"},
     {"name": "Waymore", "binary": "waymore", "mode": "passive", "purpose": "Historical URL discovery from public archives", "auth": "no API key/account for public archive sources; respect archive limits"},
     {"name": "DNSRecon", "binary": "dnsrecon", "mode": "active", "purpose": "DNS enumeration, records and zone-transfer checks", "auth": "no API key/account; local installation required"},
     {"name": "DNSenum", "binary": "dnsenum", "mode": "active", "purpose": "DNS enumeration and optional wordlist discovery", "auth": "no API key/account; local installation required"},
