@@ -4,6 +4,7 @@ from unittest.mock import Mock, patch
 import pytest
 
 from aegis.tentacles import osv
+from aegis import db, runner, collectors
 
 
 def _response(payload):
@@ -72,3 +73,62 @@ def test_osv_rejects_bad_package_identifiers_and_bounds_batch():
 def test_osv_batch_limit_is_one_hundred():
     assert osv.MAX_PACKAGES == 100
     assert osv.MAX_DETAILS == 50
+
+
+
+def test_runner_matches_package_seed_and_caches_osv_evidence():
+    connection = db.connect(":memory:")
+    try:
+        connection.execute(
+            "INSERT INTO organization(name,created) VALUES('OSV package test',1)"
+        )
+        purl = "pkg:maven/Org.Example/Library@1.2.3"
+        connection.execute(
+            "INSERT INTO seed(org_id,kind,value,verified,created) VALUES(1,'package',?,0,1)",
+            (purl,),
+        )
+        connection.commit()
+        result = collectors.CollectorItems([{
+            "key": "package_vulnerabilities",
+            "asset_value": purl,
+            "value": {
+                "package": {
+                    "ecosystem": "Maven", "name": "Org.Example/Library",
+                    "version": "1.2.3", "purl": purl,
+                },
+                "vulnerability_ids": [{"id": "GHSA-abcd-1234-efgh"}],
+                "vulnerabilities": [{
+                    "id": "GHSA-abcd-1234-efgh",
+                    "aliases": ["CVE-2024-12345"],
+                    "summary": "Example package vulnerability",
+                }],
+            },
+        }])
+        with patch("aegis.collectors.osv_package_vulnerabilities", return_value=result) as collect:
+            first = runner.run_org(
+                connection, "OSV package test", real_sources=True,
+                enabled_sources={"osv_packages"},
+            )
+            second = runner.run_org(
+                connection, "OSV package test", real_sources=True,
+                enabled_sources={"osv_packages"},
+            )
+
+        package = connection.execute(
+            "SELECT id,value FROM asset WHERE kind='package'"
+        ).fetchone()
+        cve = connection.execute(
+            "SELECT id,value FROM asset WHERE kind='cve_hint'"
+        ).fetchone()
+        self.assertEqual(package["value"], purl)
+        self.assertEqual(cve["value"], "CVE-2024-12345")
+        self.assertEqual(collect.call_count, 1)
+        self.assertEqual(first["osv_checked"], 1)
+        self.assertEqual(second["osv_cached"], 1)
+        edge = connection.execute(
+            "SELECT rel FROM edge WHERE src=? AND dst=?",
+            (package["id"], cve["id"]),
+        ).fetchone()
+        self.assertEqual(edge["rel"], "osv_package_vulnerability")
+    finally:
+        connection.close()
