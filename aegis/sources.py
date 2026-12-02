@@ -33,47 +33,11 @@ REGISTRY: List[Dict[str, Any]] = [
         "meta": {"fixture": "example.com"},
     },
     {
-        "name": "RDAP", "category": "registration", "mode": "passive", "requires_key": 0,
-        "url": "https://rdap.org/domain/example.com",
-        "license_note": "Public RDAP endpoint; subject to registry rate limits",
-        "capabilities": ["registration", "nameservers", "events"],
-        "meta": {"fixture": "example.com"},
-    },
-    {
-        "name": "RIPEstat", "category": "routing", "mode": "passive", "requires_key": 0,
-        "url": "https://stat.ripe.net/data/as-overview/data.json?resource=AS3333",
-        "license_note": "Public RIPEstat API; respect API acceptable-use policy",
-        "capabilities": ["asn", "routing", "prefix-overview"],
-        "meta": {"fixture": "AS3333"},
-    },
-    {
-        "name": "Wayback Machine", "category": "archive", "mode": "passive", "requires_key": 0,
-        "url": "https://web.archive.org/cdx/search/cdx?url=example.com&output=json&limit=1",
-        "license_note": "Internet Archive CDX API; respect request limits",
-        "capabilities": ["historical-url", "archived-hostnames"],
-        "meta": {"fixture": "example.com"},
-    },
-    {
         "name": "Team Cymru IP-to-ASN mapping", "category": "routing",
         "mode": "passive", "requires_key": 0, "url": "https://www.team-cymru.com/ip-asn-mapping",
         "license_note": "Free Team Cymru community service; bulk WHOIS TCP/43 or DNS interface, no account/API key; group bulk queries and avoid excessive load",
         "capabilities": ["origin-asn", "bgp-prefix", "registry", "allocation-date", "asn-description"],
         "meta": {"collector": "team_cymru", "api_key_required": False, "cache_ttl_seconds": 14400, "max_addresses_per_query": 250},
-    },
-    {
-        "name": "InternetDB", "category": "exposure-intelligence", "mode": "passive",
-        "requires_key": 0, "url": "https://internetdb.shodan.io/1.1.1.1",
-        "license_note": "Public InternetDB dataset lookup; this is not an active scan",
-        "capabilities": ["ports-dataset", "cpes", "vulnerability-hints", "hostnames"],
-        "meta": {"fixture": "1.1.1.1"},
-    },
-    {
-        "name": "NVD", "category": "vulnerability-intelligence", "mode": "passive",
-        "requires_key": 0,
-        "url": "https://services.nvd.nist.gov/rest/json/cves/2.0?cpeName=cpe%3A2.3%3Aa%3Aapache%3Ahttp_server%3A2.4.58%3A%2A%3A%2A%3A%2A%3A%2A%3A%2A%3A%2A&isVulnerable=true&resultsPerPage=1",
-        "license_note": "NVD public CVE/CPE data; respect documented request limits",
-        "capabilities": ["CPE-applicability", "CVE", "CVSS-v2-v3-v4"],
-        "meta": {"collector": "nvd", "optional_api_key_env": "NVD_API_KEY"},
     },
     {
         "name": "Government advisories", "category": "threat-intelligence",
@@ -92,52 +56,18 @@ REGISTRY: List[Dict[str, Any]] = [
         "meta": {"collector": "sslbl_cert", "api_key_required": False, "cache_ttl_seconds": 600, "publisher_min_refresh_seconds": 300},
     },
     {
-        "name": "IPinfo Legacy Public API", "category": "ip-intelligence",
-        "mode": "passive", "requires_key": 0,
-        "url": "https://ipinfo.io/8.8.8.8/json",
-        "license_note": "Unauthenticated legacy public endpoint; shared 1,000 requests/day per egress IP; IPinfo Lite is a separate token-required service",
-        "capabilities": ["ip-hostname", "asn", "organization", "country"],
-        "meta": {"collector": "ipinfo", "api_key_required": False, "daily_shared_limit": 1000, "cache_ttl_seconds": 604800, "per_scan_budget": 20},
+        "name": "Local NVD 2.0 snapshot", "category": "vulnerability-intelligence",
+        "mode": "local", "requires_key": 0, "url": "",
+        "license_note": "Offline SQLite mirror imported from official NVD 2.0 bulk feeds; update is an explicit operator action",
+        "capabilities": ["CVE", "CPE-applicability", "CVSS-v2-v3-v4", "offline-lookup"],
+        "meta": {"collector": "local_vuln_db", "api_key_required": False, "network_per_asset": False},
     },
     {
-        "name": "DNS-over-HTTPS", "category": "dns",
-        "mode": "passive", "requires_key": 0,
-        "url": "https://dns.google/resolve?name=example.com&type=A",
-        "license_note": "Public Cloudflare, Google and Quad9 DNS-over-HTTPS; no account/key; resolver privacy and fair-use policies apply",
-        "capabilities": ["A", "AAAA", "DNSSEC-AD", "resolver-consensus", "RFC8484-wire-format"],
-        "meta": {"collector": "doh", "api_key_required": False, "cache_ttl_seconds": 43200},
-    },
-    {
-        "name": "Common Crawl", "category": "archive",
-        "mode": "passive", "requires_key": 0,
-        "url": "https://index.commoncrawl.org/collinfo.json",
-        "license_note": "Public web crawl index and data; respect robots, rate guidance and individual page rights",
-        "capabilities": ["historical-url-discovery", "archive-index", "mime-timestamps"],
-        "meta": {"collector": "common_crawl", "api_key_required": False, "cache_ttl_seconds": 604800},
-    },
-    {
-        "name": "CIRCL Vulnerability-Lookup", "category": "vulnerability-intelligence",
-        "mode": "passive", "requires_key": 0,
-        "url": "https://vulnerability.circl.lu/api/cve/CVE-2010-3333",
-        "license_note": "Public CIRCL, FIRST EPSS and GitHub GHSA data; GitHub anonymous API is rate-limited to 60 requests/hour per IP",
-        "capabilities": ["CVE-record", "multi-source-advisories", "CWE", "CVSS"],
-        "meta": {"collector": "vuln_intel", "api_key_required": False},
-    },
-    {
-        "name": "FIRST EPSS", "category": "vulnerability-intelligence",
-        "mode": "passive", "requires_key": 0,
-        "url": "https://api.first.org/data/v1/epss?cve=CVE-2010-3333",
-        "license_note": "Public daily EPSS API; attribution requested; use lookup rather than bulk sync",
-        "capabilities": ["EPSS-probability", "EPSS-percentile", "daily-score"],
-        "meta": {"collector": "vuln_intel", "api_key_required": False},
-    },
-    {
-        "name": "GitHub Security Advisory Database", "category": "vulnerability-intelligence",
-        "mode": "passive", "requires_key": 0,
-        "url": "https://api.github.com/advisories?cve_id=CVE-2021-44228&per_page=1&type=reviewed",
-        "license_note": "Public global advisories can be queried without authentication; anonymous REST budget is 60 requests/hour per egress IP",
-        "capabilities": ["GHSA", "CVE", "CVSS", "affected-package-ranges"],
-        "meta": {"collector": "vuln_intel", "api_key_required": False, "max_queries_per_scan": 5},
+        "name": "Local FIRST EPSS snapshot", "category": "vulnerability-intelligence",
+        "mode": "local", "requires_key": 0, "url": "",
+        "license_note": "Offline SQLite snapshot from FIRST daily full CSV; attribution requested",
+        "capabilities": ["EPSS-probability", "EPSS-percentile", "daily-score", "offline-lookup"],
+        "meta": {"collector": "local_vuln_db", "api_key_required": False, "network_per_asset": False},
     },
     {
         "name": "OSV.dev", "category": "vulnerability-intelligence",
@@ -176,11 +106,6 @@ REGISTRY: List[Dict[str, Any]] = [
         "license_note": "Local open-source binaries; optional provider integrations may require credentials",
         "capabilities": ["port-scanning", "passive-enumeration", "web-crawling", "tls-audit", "content-discovery"],
         "meta": {"collector": "tool_catalog", "api_key_required": False},
-    },
-    {
-        "name": "WHOIS", "category": "registration", "mode": "passive", "requires_key": 0,
-        "url": "", "license_note": "WHOIS server policies and registrar terms apply",
-        "capabilities": ["registration"], "meta": {"dependency": "python-whois"},
     },
     {
         "name": "Email policy", "category": "email-security", "mode": "passive",
@@ -269,6 +194,18 @@ def ensure_registry(
     """Upsert metadata without resetting previously recorded health."""
     entries = list(REGISTRY if registry is None else registry)
     _create_registry_table(conn)
+    if registry is None:
+        active_names = [source["name"] for source in entries]
+        if active_names:
+            placeholders = ",".join("?" for _ in active_names)
+            conn.execute(
+                f"DELETE FROM source_health WHERE source NOT IN ({placeholders})",
+                tuple(active_names),
+            )
+            conn.execute(
+                f"DELETE FROM source_registry WHERE name NOT IN ({placeholders})",
+                tuple(active_names),
+            )
     for source in entries:
         meta = dict(source.get("meta") or {})
         if source.get("url"):
