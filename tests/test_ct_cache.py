@@ -1,3 +1,4 @@
+import time
 from unittest.mock import patch
 
 from aegis.tentacles import ct
@@ -24,6 +25,8 @@ def test_crtsh_stale_cache_is_used_when_provider_is_unavailable(tmp_path):
         assert ct.cached_rows("example.com") == rows
 
     with patch.object(ct.config, "DATA_DIR", tmp_path), patch.object(
+        ct.time, "time", return_value=time.time() + 120
+    ), patch.object(
         ct, "fetch_json", side_effect=TimeoutError("provider unavailable")
     ) as fetch:
         cached = ct.cached_rows("example.com", ttl_seconds=60)
