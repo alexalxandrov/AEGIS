@@ -70,6 +70,34 @@ def cmd_seed(a):
 
 
 
+
+def cmd_archives(a):
+    from .tentacles import pd_tools
+    connection = db.connect()
+    results = {}
+    try:
+        org_id = _org_id(connection, a.org)
+        for source in a.sources:
+            try:
+                results[source] = pd_tools.enrich_archive_urls(
+                    connection, org_id, source,
+                    limit=a.limit, timeout=a.timeout,
+                )
+            except FileNotFoundError:
+                results[source] = {
+                    "assets_new": 0, "urls_seen": 0,
+                    "source_errors": [{
+                        "source": source,
+                        "error": "FileNotFoundError",
+                        "message": f"{source} binary is not installed",
+                    }],
+                }
+        connection.commit()
+        print(json.dumps(results, ensure_ascii=False, indent=2))
+    finally:
+        connection.close()
+
+
 def cmd_sbom_import(a):
     from . import sbom
     connection = db.connect()
@@ -428,6 +456,13 @@ def main():
     command.add_argument("value")
     command.add_argument("--verified", action="store_true")
     command.set_defaults(f=cmd_seed)
+
+    command = subparsers.add_parser("archives")
+    command.add_argument("org")
+    command.add_argument("--source", dest="sources", choices=["gau", "waybackurls"], action="append", required=True)
+    command.add_argument("--limit", type=int, default=1000)
+    command.add_argument("--timeout", type=int, default=75)
+    command.set_defaults(f=cmd_archives)
 
     command = subparsers.add_parser("sbom")
     sbom_subparsers = command.add_subparsers(dest="sbom_command", required=True)
