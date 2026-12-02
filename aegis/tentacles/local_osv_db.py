@@ -579,6 +579,7 @@ def lookup_many(packages, *, path: str | Path | None = None) -> dict[str, Any]:
                 package["ecosystem"], package["name"], package["version"], path=path
             )
             result["items"].append({
+                "asset_value": str(raw),
                 "package": package,
                 "vulnerability_ids": [
                     {"id": item.get("id"), "modified": item.get("modified")}
