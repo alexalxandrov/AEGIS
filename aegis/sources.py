@@ -69,6 +69,14 @@ REGISTRY: List[Dict[str, Any]] = [
         "meta": {"collector": "nvd", "optional_api_key_env": "NVD_API_KEY"},
     },
     {
+        "name": "Government advisories", "category": "threat-intelligence",
+        "mode": "passive", "requires_key": 0,
+        "url": "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json",
+        "license_note": "Public CISA KEV, CISA alerts and NSA advisory catalogue; respect source terms",
+        "capabilities": ["CISA-KEV", "CISA-alerts", "NSA-public-advisories"],
+        "meta": {"collector": "gov_advisories", "api_key_required": False},
+    },
+    {
         "name": "WHOIS", "category": "registration", "mode": "passive", "requires_key": 0,
         "url": "", "license_note": "WHOIS server policies and registrar terms apply",
         "capabilities": ["registration"], "meta": {"dependency": "python-whois"},
