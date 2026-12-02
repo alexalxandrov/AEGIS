@@ -66,14 +66,18 @@ class PassiveCollectorPipelineTests(unittest.TestCase):
              }), \
              patch("aegis.runner.ti.query_domain", return_value=None), \
              patch("aegis.runner.passive_dns.lookup", return_value=[]):
+            legacy_sources = {"crt.sh", "dns", "email_policy", "rdap", "ripestat", "internetdb"}
             first = runner.run_org(
-                self.connection, "Pipeline test", real_sources=True, wb=False, limit=50
+                self.connection, "Pipeline test", real_sources=True, wb=False,
+                limit=50, enabled_sources=legacy_sources,
             )
             second = runner.run_org(
-                self.connection, "Pipeline test", real_sources=True, wb=False, limit=50
+                self.connection, "Pipeline test", real_sources=True, wb=False,
+                limit=50, enabled_sources=legacy_sources,
             )
             third = runner.run_org(
-                self.connection, "Pipeline test", real_sources=True, wb=False, limit=50
+                self.connection, "Pipeline test", real_sources=True, wb=False,
+                limit=50, enabled_sources=legacy_sources,
             )
 
         self.assertGreater(first["assets_new"], 0)
