@@ -137,6 +137,20 @@ class ScopeIndependentRiskTests(unittest.TestCase):
             "verified.example", "candidate.example", "vendor.example", "excluded.example"
         })
 
+    def test_reassessing_a_finding_updates_one_assessment_row(self):
+        asset_id, finding_id, _ = self._finding("reassess.example", scope.CANDIDATE)
+        first = risk_engine.assess_finding(self.connection, finding_id)
+        self.connection.execute(
+            "UPDATE asset SET existence_conf=1,attribution_conf=1 WHERE id=?",
+            (asset_id,),
+        )
+        second = risk_engine.assess_finding(self.connection, finding_id)
+        count = self.connection.execute(
+            "SELECT COUNT(*) FROM risk_assessment WHERE finding_id=?", (finding_id,)
+        ).fetchone()[0]
+        self.assertEqual(count, 1)
+        self.assertGreater(second["score"], first["score"])
+
     def test_foreign_observation_cannot_be_used_as_finding_evidence(self):
         _, first_finding, _ = self._finding("first.example", scope.CANDIDATE)
         _, _, foreign_observation = self._finding("second.example", scope.THIRD_PARTY)
