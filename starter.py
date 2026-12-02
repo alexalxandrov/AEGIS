@@ -263,6 +263,19 @@ def doctor(*, network: bool = True) -> dict[str, Any]:
         add("local_intel:datasets", False, f"{type(exc).__name__}: {exc}", "warning")
 
     try:
+        from aegis.tentacles import rir_stats
+        rir_status = rir_stats.status()
+        report["local_rir_stats"] = rir_status
+        add(
+            "local_rir_stats:snapshot",
+            bool(rir_status.get("ready")),
+            f"records={rir_status.get('records', 0)}",
+            "warning",
+        )
+    except Exception as exc:
+        add("local_rir_stats:snapshot", False, f"{type(exc).__name__}: {exc}", "warning")
+
+    try:
         from aegis.tentacles import local_osv_db
         osv_status = local_osv_db.status()
         report["local_osv"] = osv_status
@@ -347,6 +360,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--sync-local-intel-full", action="store_true", help="Build/refresh the full local NVD yearly mirror plus daily EPSS CSV")
     parser.add_argument("--sync-local-asn", action="store_true", help="Download/update the local IPv4/IPv6 IPtoASN snapshot")
     parser.add_argument("--sync-local-osv", action="store_true", help="Download/import the complete OSV vulnerability database into local SQLite")
+    parser.add_argument("--sync-local-rir", action="store_true", help="Download/update consolidated NRO/RIR IPv4, IPv6 and ASN allocation records")
     parser.add_argument("--org", default="Local", help="Organization profile name")
     parser.add_argument(
         "--active", action="store_true",
@@ -359,6 +373,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 if __name__ == "__main__":
     args = parse_args()
     try:
+        if args.sync_local_rir:
+            from aegis.tentacles import rir_stats
+            result = rir_stats.sync()
+            print(json.dumps({
+                "rir_stats": result,
+                "status": rir_stats.status(),
+            }, ensure_ascii=False, indent=2))
+            raise SystemExit(0)
         if args.sync_local_osv:
             from aegis.tentacles import local_osv_db
             result = local_osv_db.sync()
