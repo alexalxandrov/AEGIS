@@ -438,6 +438,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--ct-max-entries-per-run", type=int, default=10000, help="CT entries per selected log per invocation; 0 catches up the full reported backlog in one run")
     parser.add_argument("--ct-batch-size", type=int, default=128, help="Requested entries per CT HTTP batch (the log may return fewer)")
     parser.add_argument("--ct-delay-seconds", type=float, default=1.0, help="Minimum delay between requests to the same CT log")
+    parser.add_argument("--collect-intel", action="store_true", help="Run the combined DNS-history and certificate-intelligence bundle for explicit root domains")
+    parser.add_argument("--cert-intel", action="store_true", help="Ingest matching CT certificates and verify TLS for in-scope names")
+    parser.add_argument("--cert-root", action="append", default=[], metavar="DOMAIN", help="Root domain for certificate intelligence; may be repeated (otherwise positional targets are used)")
+    parser.add_argument("--cert-no-tls", action="store_true", help="Only ingest passive CT metadata; do not open TLS connections")
+    parser.add_argument("--cert-no-sslbl", action="store_true", help="Skip the TTL-cached abuse.ch SSLBL SHA-1 certificate correlation")
+    parser.add_argument("--cert-port", type=int, default=443, help="Single TLS service port to check (default 443)")
+    parser.add_argument("--cert-timeout", type=float, default=8.0, help="DNS/TLS timeout in seconds")
+    parser.add_argument("--cert-delay-seconds", type=float, default=0.25, help="Delay between TLS endpoints")
     parser.add_argument("--sync-dns-history", action="store_true", help="Poll DNS records for explicitly supplied root domains and append changes to local history")
     parser.add_argument("--dns-root", action="append", default=[], metavar="DOMAIN", help="Root domain for DNS history; may be repeated (otherwise positional targets are used)")
     parser.add_argument("--dns-delay-seconds", type=float, default=0.05, help="Delay between DNS queries; does not cap total collected names")
@@ -464,6 +472,45 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 if __name__ == "__main__":
     args = parse_args()
     try:
+        if args.collect_intel or args.cert_intel:
+            roots = args.cert_root or args.dns_root or args.targets
+            if not roots:
+                raise SystemExit("--collect-intel/--cert-intel requires --cert-root DOMAIN or a positional root domain")
+            bundle = {}
+            if args.collect_intel:
+                from aegis.tentacles import dns_history
+                bundle["dns_history"] = dns_history.collect(
+                    roots,
+                    org_name=args.org,
+                    timeout=args.dns_timeout,
+                    delay_seconds=args.dns_delay_seconds,
+                    include_ct=not args.dns_no_ct,
+                    include_inventory=not args.dns_no_inventory,
+                )
+            from aegis.tentacles import certificate_intel
+            bundle["certificate_intel"] = certificate_intel.collect(
+                roots,
+                org_name=args.org,
+                port=args.cert_port,
+                timeout=args.cert_timeout,
+                delay_seconds=args.cert_delay_seconds,
+                check_tls=not args.cert_no_tls,
+                check_sslbl=not args.cert_no_sslbl,
+            )
+            try:
+                from aegis.tentacles import bgp_ris
+                bundle["bgp_correlation"] = bgp_ris.correlate_assets(org_name=args.org)
+            except Exception as exc:
+                bundle["bgp_correlation"] = {
+                    "status": "unavailable",
+                    "error": f"{type(exc).__name__}: {str(exc)[:240]}",
+                }
+            print(json.dumps(bundle, ensure_ascii=False, indent=2))
+            partial = any(
+                isinstance(value, dict) and value.get("status") == "partial"
+                for value in bundle.values()
+            )
+            raise SystemExit(1 if partial else 0)
         if args.sync_dns_history:
             from aegis.tentacles import dns_history
             roots = args.dns_root or args.targets

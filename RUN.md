@@ -170,6 +170,73 @@ BGP фильтруется по заданным IP/CIDR и не выполня�
 расписанию RIPE RIS; отсутствующий/ещё не опубликованный архив отражается как
 ошибка, а не скачивается через альтернативный обходной endpoint.
 
+## Комплексная DNS/CT/TLS-разведка и корреляция
+
+Перед использованием убедитесь, что корневые домены принадлежат вам или
+явно разрешены для проверки. Сначала обновите список CT-журналов и выберите
+журналы по именам, показанным в списке:
+
+~~~bash
+python starter.py --refresh-ct-log-list
+python starter.py --list-ct-logs
+python starter.py --sync-ct-log LOG_NAME --ct-max-entries-per-run 0
+~~~
+
+Полный локальный backlog выбранных журналов будет добавлен в индекс.
+CT-парсер сохраняет CN/SAN, SHA-256 и SHA-1 fingerprint для X.509 leaf,
+issuer/subject, serial number, срок действия, алгоритмы подписи и открытого
+ключа, OCSP/AIA/CRL URL-метаданные, индекс листа и оператора журнала.
+Precertificate-записи сохраняются отдельно по хэшу TBS: fingerprint готового
+сертификата для них не выдумывается.
+
+Затем запустите комбинированный сбор:
+
+~~~bash
+python starter.py --collect-intel --cert-root example.com
+~~~
+
+Команда выполняет:
+- DNS A/AAAA и историю DNS всех известных имён в пределах корневого домена;
+- корреляцию CT-сертификатов с каждым SAN, включая связанные домены и IP SAN;
+- разрешение публичных A/AAAA для имён из inventory и выбранного CT mirror;
+- получение leaf-сертификата по SNI для каждого такого публичного IP на одном
+  заданном TCP-порту (по умолчанию 443);
+- независимую проверку цепочки доверия системным CA store и hostname;
+- запись subject/issuer/serial, SHA-1/SHA-256, SAN, сроков действия, key size,
+  signature algorithm, TLS version, cipher, OCSP и CRL URL-метаданных;
+- добавление certificate/domain/IP/ASN узлов и временных рёбер в граф;
+- локальное обогащение IPtoASN и DB-IP GeoIP, если их snapshots подготовлены;
+- корреляцию SHA-1 fingerprints с TTL-кешируемым публичным abuse.ch SSLBL;
+- сохранение изменений сертификатов и проверки доверия в локальную историю.
+
+Для одного лишь CT enrichment без TLS handshakes:
+
+~~~bash
+python starter.py --cert-intel --cert-root example.com --cert-no-tls
+~~~
+
+Можно указать несколько --cert-root. Параметры: --cert-port, --cert-timeout,
+--cert-delay-seconds и --cert-no-sslbl. TLS probing выполняется только для
+имён, совпадающих с заданным root или являющихся его поддоменами, и только для
+публичных адресов, реально возвращённых DNS. SAN-домены за пределами корня
+добавляются в граф как связанные сущности, но автоматически не разрешаются и
+не проверяются. Не запускаются перебор портов, brute-force имён или проверка
+всего IP-пространства.
+
+Проверка сертификата разделяет два факта: получение предъявленного leaf и
+успешную валидацию системным хранилищем доверия. Просроченный, самоподписанный
+или не совпадающий по hostname сертификат остаётся в инвентаре как evidence
+с verified=false. SSLBL match — это точное совпадение SHA-1 отпечатка в
+публичном threat-intelligence feed, а не автоматическое доказательство
+компрометации конкретного сервера. OCSP/CRL/AIA URL сохраняются как метаданные,
+но сами статусы отзыва не запрашиваются и не объявляются проверенными.
+
+Основные таблицы: certificate_ct_inventory, certificate_current,
+certificate_event, ct_certificate и ct_name. Текущие сертификаты и история
+изменений доступны через /api/orgs/{org_id}/certificates и
+/api/orgs/{org_id}/certificates/events. Данные также связаны с asset
+observations и temporal graph API.
+
 ## Сканирование
 
 ~~~bash

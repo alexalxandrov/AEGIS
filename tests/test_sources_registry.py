@@ -151,3 +151,18 @@ def test_sslbl_certificate_blacklist_is_registered_without_credentials():
     assert source["meta"]["api_key_required"] is False
     assert source["url"] == "https://sslbl.abuse.ch/blacklist/sslblacklist.csv"
     assert source["meta"]["cache_ttl_seconds"] >= 5 * 60
+
+
+
+def test_certificate_intelligence_source_is_registered_without_credentials():
+    from aegis.sources import REGISTRY
+
+    source = next(
+        item for item in REGISTRY
+        if item["name"] == "Certificate inventory and TLS verification"
+    )
+    assert source["mode"] == "active"
+    assert source["requires_key"] == 0
+    assert source["meta"]["api_key_required"] is False
+    assert source["meta"]["root_scope_required"] is True
+    assert source["meta"]["external_san_probing"] is False

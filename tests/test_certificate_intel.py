@@ -1,0 +1,388 @@
+from __future__ import annotations
+
+import base64
+import json
+import sqlite3
+from datetime import datetime, timedelta, timezone
+
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.serialization import Encoding
+from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.x509.oid import (
+    AuthorityInformationAccessOID,
+    ExtendedKeyUsageOID,
+    NameOID,
+)
+
+from aegis import db
+from aegis.tentacles import certificate_intel, ct_mirror
+
+
+def _make_certificate():
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    subject = x509.Name([
+        x509.NameAttribute(NameOID.COMMON_NAME, "www.example.com"),
+        x509.NameAttribute(NameOID.ORGANIZATION_NAME, "Example Research"),
+    ])
+    issuer = x509.Name([
+        x509.NameAttribute(NameOID.COMMON_NAME, "AEGIS Test Issuer"),
+        x509.NameAttribute(NameOID.ORGANIZATION_NAME, "Example PKI"),
+    ])
+    builder = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(issuer)
+        .public_key(key.public_key())
+        .serial_number(123456789)
+        .not_valid_before(now - timedelta(days=1))
+        .not_valid_after(now + timedelta(days=12))
+        .add_extension(
+            x509.SubjectAlternativeName([
+                x509.DNSName("example.com"),
+                x509.DNSName("www.example.com"),
+                x509.DNSName("outside.test"),
+                x509.IPAddress(__import__("ipaddress").ip_address("1.1.1.1")),
+            ]),
+            critical=False,
+        )
+        .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+        .add_extension(
+            x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]),
+            critical=False,
+        )
+        .add_extension(
+            x509.AuthorityInformationAccess([
+                x509.AccessDescription(
+                    AuthorityInformationAccessOID.OCSP,
+                    x509.UniformResourceIdentifier("http://ocsp.example.test/"),
+                ),
+                x509.AccessDescription(
+                    AuthorityInformationAccessOID.CA_ISSUERS,
+                    x509.UniformResourceIdentifier("http://ca.example.test/issuer.der"),
+                ),
+            ]),
+            critical=False,
+        )
+        .add_extension(
+            x509.CRLDistributionPoints([
+                x509.DistributionPoint(
+                    full_name=[x509.UniformResourceIdentifier("http://crl.example.test/root.crl")],
+                    relative_name=None,
+                    reasons=None,
+                    crl_issuer=None,
+                )
+            ]),
+            critical=False,
+        )
+    )
+    return builder.sign(private_key=key, algorithm=hashes.SHA256())
+
+
+def _ct_leaf(cert_der: bytes) -> str:
+    timestamp = int(datetime.now(timezone.utc).timestamp() * 1000)
+    leaf = (
+        b"\x00\x00"
+        + timestamp.to_bytes(8, "big")
+        + b"\x00\x00"
+        + len(cert_der).to_bytes(3, "big")
+        + cert_der
+        + b"\x00\x00"
+    )
+    return base64.b64encode(leaf).decode("ascii")
+
+
+def test_ct_parser_extracts_full_x509_metadata_from_real_der():
+    cert = _make_certificate()
+    parsed = ct_mirror.parse_leaf_input(_ct_leaf(cert.public_bytes(Encoding.DER)))
+    assert parsed is not None
+    assert parsed["fingerprint_sha256"] == cert.fingerprint(hashes.SHA256()).hex()
+    assert parsed["fingerprint_sha1"] == cert.fingerprint(hashes.SHA1()).hex()
+    assert parsed["serial_number"] == "123456789"
+    assert "AEGIS Test Issuer" in parsed["issuer_dn"]
+    assert parsed["public_key_algorithm"] == "RSAPublicKey"
+    assert parsed["public_key_size"] == 2048
+    assert parsed["san_domains"] == [
+        "example.com", "outside.test", "www.example.com"
+    ]
+    assert parsed["san_ips"] == ["1.1.1.1"]
+    assert parsed["ocsp_urls"] == ["http://ocsp.example.test/"]
+    assert parsed["ca_issuer_urls"] == ["http://ca.example.test/issuer.der"]
+    assert parsed["crl_urls"] == ["http://crl.example.test/root.crl"]
+
+
+def test_certificate_intel_checks_only_in_scope_domains_and_builds_graph(tmp_path):
+    path = tmp_path / "aegis.sqlite3"
+    cert = _make_certificate()
+    der = cert.public_bytes(Encoding.DER)
+    metadata = certificate_intel.certificate_metadata(der)
+
+    connection = db.connect(path)
+    try:
+        connection.execute(
+            "INSERT INTO organization(name,created) VALUES('Certificate Test',1)"
+        )
+        org_id = connection.execute(
+            "SELECT id FROM organization WHERE name='Certificate Test'"
+        ).fetchone()["id"]
+        db.insert_asset(connection, org_id, "domain", "www.example.com", scope="CANDIDATE")
+        db.insert_asset(connection, org_id, "domain", "outside.test", scope="CANDIDATE")
+        connection.commit()
+    finally:
+        connection.close()
+
+    resolver_calls = []
+    probe_calls = []
+
+    def fake_resolver(domain, *, timeout=5.0):
+        resolver_calls.append(domain)
+        address = "93.184.216.34" if domain == "example.com" else "93.184.216.35"
+        return {"addresses": [address], "errors": [], "resolver": "test"}
+
+    def fake_probe(ip, domain, port, timeout):
+        probe_calls.append((ip, domain, port))
+        return {
+            **metadata,
+            "verified": True,
+            "verify_error": None,
+            "status": "valid",
+            "domain": domain,
+            "endpoint_ip": ip,
+            "port": port,
+            "tls_version": "TLSv1.3",
+            "cipher": "TLS_AES_128_GCM_SHA256",
+            "checked_at": 1000.0,
+        }
+
+    result = certificate_intel.collect(
+        ["example.com"],
+        org_name="Certificate Test",
+        path=path,
+        include_ct=False,
+        delay_seconds=0,
+        resolver_fn=fake_resolver,
+        probe_fn=fake_probe,
+        check_sslbl=False,
+    )
+
+    assert result["domains_in_scope"] == 2
+    assert result["tls_endpoints_checked"] == 2
+    assert result["tls_valid"] == 2
+    assert set(resolver_calls) == {"example.com", "www.example.com"}
+    assert {call[1] for call in probe_calls} == {"example.com", "www.example.com"}
+    assert all(call[2] == 443 for call in probe_calls)
+
+    connection = db.connect(path)
+    try:
+        assert connection.execute(
+            "SELECT COUNT(*) FROM certificate_current WHERE org_id=?",
+            (org_id,),
+        ).fetchone()[0] == 2
+        assert connection.execute(
+            "SELECT COUNT(*) FROM certificate_event WHERE org_id=?",
+            (org_id,),
+        ).fetchone()[0] == 2
+        assert connection.execute(
+            "SELECT COUNT(*) FROM edge WHERE rel='presents_certificate'"
+        ).fetchone()[0] == 2
+        assert connection.execute(
+            "SELECT COUNT(*) FROM edge WHERE rel='certificate_san_domain'"
+        ).fetchone()[0] >= 3
+        assert connection.execute(
+            "SELECT COUNT(*) FROM edge WHERE rel='certificate_san_ip'"
+        ).fetchone()[0] == 1
+        external = connection.execute(
+            "SELECT id FROM asset WHERE org_id=? AND kind='domain' AND value='outside.test'",
+            (org_id,),
+        ).fetchone()
+        assert external is not None
+        assert connection.execute(
+            "SELECT COUNT(*) FROM certificate_current WHERE domain='outside.test'"
+        ).fetchone()[0] == 0
+    finally:
+        connection.close()
+
+
+def test_certificate_ct_inventory_keeps_precise_root_boundary(tmp_path):
+    main_db = tmp_path / "main.sqlite3"
+    ct_db = tmp_path / "ct.sqlite3"
+    ct = ct_mirror._connect(ct_db)
+    try:
+        ct.execute(
+            """INSERT INTO ct_log_state(
+                   log_id,name,operator,description,url,state,tree_size,next_index,selected
+               ) VALUES('log-id','Example Log','Example Operator','fixture',
+                        'https://ct.example.test/','usable',1,1,1)"""
+        )
+        ct.execute(
+            """INSERT INTO ct_certificate(
+                   log_id,leaf_index,timestamp_ms,entry_type,entry_sha256,subject_cn,
+                   fingerprint_sha256,subject_dn,issuer_dn,serial_number,not_before,
+                   not_after,signature_algorithm,public_key_algorithm,public_key_size
+               ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (
+                "log-id", 0, 1000, 0, "entry-hash", "www.example.com",
+                "a" * 64, "CN=www.example.com", "CN=Issuer", "123",
+                "2026-01-01T00:00:00+00:00", "2027-01-01T00:00:00+00:00",
+                "sha256WithRSAEncryption", "RSAPublicKey", 2048,
+            ),
+        )
+        for index, (name, kind) in enumerate([
+            ("example.com", "domain"),
+            ("www.example.com", "domain"),
+            ("outside.test", "domain"),
+            ("1.1.1.1", "ip"),
+        ]):
+            ct.execute(
+                """INSERT INTO ct_name(
+                       log_id,leaf_index,name,name_kind,timestamp_ms,entry_sha256
+                   ) VALUES(?,?,?,?,?,?)""",
+                ("log-id", 0, name, kind, 1000, "entry-hash"),
+            )
+        ct.commit()
+    finally:
+        ct.close()
+
+    snapshot = ct_mirror.certificates_for_domain("example.com", path=ct_db)
+    assert snapshot["count"] == 1
+    assert set(name["name"] for name in snapshot["certificates"][0]["names"]) == {
+        "example.com", "www.example.com", "outside.test", "1.1.1.1"
+    }
+
+    result = certificate_intel.collect(
+        ["example.com"],
+        org_name="CT Inventory Test",
+        path=main_db,
+        ct_path=ct_db,
+        check_tls=False,
+        check_sslbl=False,
+    )
+    assert result["ct_certificates_ingested"] == 1
+    assert result["ct_inventory_records"] == 1
+    assert result["related_domains"] == 3
+    assert result["tls_endpoints_checked"] == 0
+
+    conn = db.connect(main_db)
+    try:
+        assert conn.execute(
+            "SELECT COUNT(*) FROM edge WHERE rel='ct_certificate_observed'"
+        ).fetchone()[0] >= 1
+        assert conn.execute(
+            "SELECT COUNT(*) FROM edge WHERE rel='certificate_san_ip'"
+        ).fetchone()[0] == 1
+        assert conn.execute(
+            "SELECT COUNT(*) FROM certificate_current"
+        ).fetchone()[0] == 0
+    finally:
+        conn.close()
+
+
+
+def test_invalid_and_expired_tls_certificate_create_review_findings(tmp_path):
+    path = tmp_path / "aegis.sqlite3"
+    conn = db.connect(path)
+    try:
+        conn.execute(
+            "INSERT INTO organization(name,created) VALUES('TLS Findings Test',1)"
+        )
+        org_id = conn.execute(
+            "SELECT id FROM organization WHERE name='TLS Findings Test'"
+        ).fetchone()["id"]
+        asset_id, _ = db.insert_asset(
+            conn, org_id, "certificate", "sha256:" + "b" * 64
+        )
+        details = {
+            "domain": "www.example.com",
+            "endpoint_ip": "93.184.216.34",
+            "port": 443,
+            "verified": False,
+            "verify_error": "certificate has expired",
+            "days_remaining": -2,
+            "not_after": "2020-01-01T00:00:00+00:00",
+            "fingerprint_sha256": "b" * 64,
+            "fingerprint_sha1": "c" * 40,
+            "public_key_algorithm": "RSAPublicKey",
+            "public_key_size": 1024,
+            "signature_algorithm": "sha1WithRSAEncryption",
+        }
+        added = certificate_intel._evaluate_tls_findings(
+            conn, asset_id, details, []
+        )
+        assert added >= 4
+        kinds = {
+            row["kind"] for row in conn.execute(
+                "SELECT kind FROM finding WHERE asset_id=?", (asset_id,)
+            )
+        }
+        assert {
+            "tls_certificate_verification",
+            "tls_certificate_expired",
+            "tls_weak_public_key",
+            "tls_weak_signature_algorithm",
+        }.issubset(kinds)
+    finally:
+        conn.close()
+
+
+def test_sslbl_fingerprint_match_creates_certificate_finding(tmp_path, monkeypatch):
+    path = tmp_path / "aegis.sqlite3"
+    conn = certificate_intel._connect(path)
+    sha1 = "d" * 40
+    certificate_id = "sha256:" + "e" * 64
+    try:
+        conn.execute(
+            "INSERT INTO organization(name,created) VALUES('SSLBL Test',1)"
+        )
+        org_id = conn.execute(
+            "SELECT id FROM organization WHERE name='SSLBL Test'"
+        ).fetchone()["id"]
+        conn.execute(
+            """INSERT INTO certificate_ct_inventory(
+                   org_id,certificate_id,fingerprint_sha256,entry_sha256,entry_type,
+                   subject_dn,issuer_dn,serial_number,not_before,not_after,log_name,
+                   log_operator,leaf_index,names_json,first_seen,last_seen,evidence_ref
+               ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (
+                org_id, certificate_id, "e" * 64, "entry", 0, "CN=example.com",
+                "CN=Test CA", "123", "2026-01-01", "2027-01-01",
+                "Example Log", "Test Operator", 1,
+                json.dumps({"fingerprint_sha1": sha1, "san_domains": ["example.com"]}),
+                1.0, 1.0, "ct://log/1",
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    def fake_match(fingerprints, **kwargs):
+        assert sha1 in set(fingerprints)
+        return {
+            "matches": [{
+                "sha1_fingerprint": sha1,
+                "listing_date": "2026-12-01",
+                "reason": "test indicator",
+                "source": "sslbl_certificate_sha1",
+            }],
+            "feed": {"status": "cached", "entries": 1},
+            "source_errors": [],
+        }
+
+    monkeypatch.setattr(
+        "aegis.tentacles.sslbl.match_certificates", fake_match
+    )
+    conn = certificate_intel._connect(path)
+    try:
+        result = certificate_intel._correlate_sslbl(conn, org_id)
+        assert result["matches"] == 1
+        assert result["status"] == "checked"
+        finding = conn.execute(
+            """SELECT kind,severity FROM finding
+               WHERE asset_id=(SELECT id FROM asset
+                   WHERE org_id=? AND kind='certificate' AND value=?)""",
+            (org_id, certificate_id),
+        ).fetchone()
+        assert finding["kind"] == "certificate_blacklist"
+        assert finding["severity"] == "high"
+    finally:
+        conn.close()

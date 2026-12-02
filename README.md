@@ -50,6 +50,19 @@ Starter принимает несколько целей:
 
 Не помещайте API-ключи, приватные данные или содержимое секретов в Git. Настройки секретов должны передаваться через окружение.
 
+## Certificate intelligence
+
+AEGIS enriches selected CT logs with full X.509 leaf metadata and correlates
+SAN domains/IPs into the temporal asset graph. The scoped --collect-intel bundle
+combines DNS history, CT certificate ingestion, TLS leaf retrieval, system
+trust-chain + hostname verification, certificate-expiry analysis, local
+IP-to-ASN and GeoIP enrichment, and cached abuse.ch SSLBL fingerprint matches.
+TLS handshakes are restricted to public DNS A/AAAA endpoints for names within
+explicit root domains; out-of-root SAN names are recorded as graph-only
+relationships. OCSP/CRL endpoints are catalogued but not queried automatically.
+
+Run examples and evidence semantics are documented in RUN.md.
+
 ## Собственная история DNS и BGP
 
 Помимо snapshot-источников AEGIS умеет накапливать временную историю DNS и маршрутизации:

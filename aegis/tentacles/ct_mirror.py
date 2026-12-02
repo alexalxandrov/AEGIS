@@ -16,11 +16,15 @@ import json
 import re
 import sqlite3
 import time
+from datetime import timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin
 
 import requests
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes
+from cryptography.x509.oid import AuthorityInformationAccessOID, NameOID
 
 from .. import config
 
@@ -71,6 +75,19 @@ def _connect(path=None):
             entry_type INTEGER NOT NULL,
             entry_sha256 TEXT NOT NULL,
             subject_cn TEXT NOT NULL DEFAULT '',
+            fingerprint_sha256 TEXT,
+            fingerprint_sha1 TEXT,
+            subject_dn TEXT NOT NULL DEFAULT '',
+            issuer_dn TEXT NOT NULL DEFAULT '',
+            serial_number TEXT,
+            not_before TEXT,
+            not_after TEXT,
+            signature_algorithm TEXT,
+            public_key_algorithm TEXT,
+            public_key_size INTEGER,
+            ocsp_urls_json TEXT NOT NULL DEFAULT '[]',
+            ca_issuer_urls_json TEXT NOT NULL DEFAULT '[]',
+            crl_urls_json TEXT NOT NULL DEFAULT '[]',
             PRIMARY KEY(log_id,leaf_index)
         );
         CREATE TABLE IF NOT EXISTS ct_name (
@@ -85,6 +102,26 @@ def _connect(path=None):
         CREATE INDEX IF NOT EXISTS idx_ct_name_name ON ct_name(name);
         CREATE INDEX IF NOT EXISTS idx_ct_name_time ON ct_name(timestamp_ms);
     """)
+    certificate_columns = {
+        row["name"] for row in conn.execute("PRAGMA table_info(ct_certificate)")
+    }
+    for column, definition in {
+        "fingerprint_sha256": "TEXT",
+        "fingerprint_sha1": "TEXT",
+        "subject_dn": "TEXT NOT NULL DEFAULT ''",
+        "issuer_dn": "TEXT NOT NULL DEFAULT ''",
+        "serial_number": "TEXT",
+        "not_before": "TEXT",
+        "not_after": "TEXT",
+        "signature_algorithm": "TEXT",
+        "public_key_algorithm": "TEXT",
+        "public_key_size": "INTEGER",
+        "ocsp_urls_json": "TEXT NOT NULL DEFAULT '[]'",
+        "ca_issuer_urls_json": "TEXT NOT NULL DEFAULT '[]'",
+        "crl_urls_json": "TEXT NOT NULL DEFAULT '[]'",
+    }.items():
+        if column not in certificate_columns:
+            conn.execute(f"ALTER TABLE ct_certificate ADD COLUMN {column} {definition}")
     # Migration for development databases created before entry_sha256 was
     # named generically for both X.509 and precertificate CT leaves.
     for table in ("ct_certificate", "ct_name"):
@@ -427,6 +464,79 @@ def _valid_domain(value: str) -> bool:
     )
 
 
+def _certificate_metadata(cert_der: bytes) -> dict[str, Any]:
+    """Decode public X.509 metadata without contacting the certificate issuer."""
+    cert = x509.load_der_x509_certificate(cert_der)
+
+    def _utc(name: str, legacy_name: str) -> str | None:
+        value = getattr(cert, name, None)
+        if value is None:
+            value = getattr(cert, legacy_name, None)
+            if value is not None:
+                value = value.replace(tzinfo=timezone.utc)
+        return value.astimezone(timezone.utc).isoformat() if value else None
+
+    public_key = cert.public_key()
+    try:
+        signature_algorithm = cert.signature_algorithm_oid._name or cert.signature_algorithm_oid.dotted_string
+    except Exception:
+        signature_algorithm = None
+
+    ocsp_urls, ca_issuer_urls, crl_urls = [], [], []
+    try:
+        aia = cert.extensions.get_extension_for_class(x509.AuthorityInformationAccess).value
+        for item in aia:
+            if not isinstance(item.access_location, x509.UniformResourceIdentifier):
+                continue
+            if item.access_method == AuthorityInformationAccessOID.OCSP:
+                ocsp_urls.append(item.access_location.value)
+            elif item.access_method == AuthorityInformationAccessOID.CA_ISSUERS:
+                ca_issuer_urls.append(item.access_location.value)
+    except x509.ExtensionNotFound:
+        pass
+    try:
+        points = cert.extensions.get_extension_for_class(x509.CRLDistributionPoints).value
+        for point in points:
+            for name in point.full_name or []:
+                if isinstance(name, x509.UniformResourceIdentifier):
+                    crl_urls.append(name.value)
+    except x509.ExtensionNotFound:
+        pass
+
+    san_domains, san_ips = [], []
+    try:
+        san = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+        san_domains = sorted({
+            value.encode("idna").decode("ascii").lower().rstrip(".")
+            for value in san.get_values_for_type(x509.DNSName)
+            if value and "*" not in value
+        })
+        san_ips = sorted({str(value) for value in san.get_values_for_type(x509.IPAddress)})
+    except (x509.ExtensionNotFound, UnicodeError, ValueError):
+        pass
+
+    return {
+        "fingerprint_sha256": cert.fingerprint(hashes.SHA256()).hex(),
+        "fingerprint_sha1": cert.fingerprint(hashes.SHA1()).hex(),
+        "subject_dn": cert.subject.rfc4514_string(),
+        "issuer_dn": cert.issuer.rfc4514_string(),
+        "serial_number": str(cert.serial_number),
+        "not_before": _utc("not_valid_before_utc", "not_valid_before"),
+        "not_after": _utc("not_valid_after_utc", "not_valid_after"),
+        "signature_algorithm": signature_algorithm,
+        "public_key_algorithm": type(public_key).__name__,
+        "public_key_size": getattr(public_key, "key_size", None),
+        "subject_organization": [
+            item.value for item in cert.subject.get_attributes_for_oid(NameOID.ORGANIZATION_NAME)
+        ],
+        "san_domains": san_domains,
+        "san_ips": san_ips,
+        "ocsp_urls": sorted(set(ocsp_urls)),
+        "ca_issuer_urls": sorted(set(ca_issuer_urls)),
+        "crl_urls": sorted(set(crl_urls)),
+    }
+
+
 def parse_leaf_input(value: str) -> dict[str, Any] | None:
     """Extract timestamp, certificate/precertificate TBS and entry type."""
     try:
@@ -436,6 +546,7 @@ def parse_leaf_input(value: str) -> dict[str, Any] | None:
         timestamp = int.from_bytes(leaf[2:10], "big")
         entry_type = int.from_bytes(leaf[10:12], "big")
         offset = 12
+        cert_meta: dict[str, Any] = {}
         if entry_type == 0:
             if offset + 3 > len(leaf):
                 return None
@@ -444,6 +555,10 @@ def parse_leaf_input(value: str) -> dict[str, Any] | None:
             if size <= 0 or offset + size > len(leaf):
                 return None
             cert_der = leaf[offset:offset + size]
+            try:
+                cert_meta = _certificate_metadata(cert_der)
+            except Exception:
+                cert_meta = {}
             outer_tag, outer_start, outer_end, _ = _read_tlv(cert_der, 0)
             if outer_tag != 0x30:
                 return None
@@ -472,6 +587,7 @@ def parse_leaf_input(value: str) -> dict[str, Any] | None:
             "entry_sha256": hashlib.sha256(digest_input).hexdigest(),
             "subject_cn": subject_cn,
             "names": names,
+            **cert_meta,
         }
     except Exception:
         return None
@@ -578,12 +694,24 @@ def sync_log(
                         continue
                     conn.execute(
                         """INSERT OR REPLACE INTO ct_certificate(
-                               log_id,leaf_index,timestamp_ms,entry_type,entry_sha256,subject_cn
-                           ) VALUES(?,?,?,?,?,?)""",
+                               log_id,leaf_index,timestamp_ms,entry_type,entry_sha256,subject_cn,
+                               fingerprint_sha256,fingerprint_sha1,subject_dn,issuer_dn,
+                               serial_number,not_before,not_after,signature_algorithm,
+                               public_key_algorithm,public_key_size,ocsp_urls_json,
+                               ca_issuer_urls_json,crl_urls_json
+                           ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                         (
                             log_id, leaf_index, parsed["timestamp_ms"],
                             parsed["entry_type"], parsed["entry_sha256"],
-                            parsed["subject_cn"],
+                            parsed["subject_cn"], parsed.get("fingerprint_sha256"),
+                            parsed.get("fingerprint_sha1"), parsed.get("subject_dn") or "",
+                            parsed.get("issuer_dn") or "", parsed.get("serial_number"),
+                            parsed.get("not_before"), parsed.get("not_after"),
+                            parsed.get("signature_algorithm"), parsed.get("public_key_algorithm"),
+                            parsed.get("public_key_size"),
+                            json.dumps(parsed.get("ocsp_urls") or []),
+                            json.dumps(parsed.get("ca_issuer_urls") or []),
+                            json.dumps(parsed.get("crl_urls") or []),
                         ),
                     )
                     for kind, value in parsed["names"]:
@@ -665,6 +793,62 @@ def sync_all(
     return results
 
 
+def certificates_for_domain(domain: str, *, path=None) -> dict[str, Any]:
+    """Return matching CT entries and every SAN indexed for those entries."""
+    root = str(domain or "").strip().lower().rstrip(".")
+    if not _valid_domain(root):
+        raise ValueError("a valid root domain is required")
+    conn = _connect(path)
+    try:
+        selected = conn.execute(
+            """SELECT COUNT(*) total,
+                      SUM(CASE WHEN next_index>=tree_size THEN 1 ELSE 0 END) caught_up
+               FROM ct_log_state WHERE selected=1"""
+        ).fetchone()
+        selected_count = int(selected["total"] or 0)
+        complete = selected_count > 0 and int(selected["caught_up"] or 0) == selected_count
+        rows = conn.execute(
+            """SELECT DISTINCT c.*,l.name log_name,l.operator
+               FROM ct_certificate c
+               JOIN ct_name match_name
+                 ON match_name.log_id=c.log_id AND match_name.leaf_index=c.leaf_index
+               JOIN ct_log_state l ON l.log_id=c.log_id
+               WHERE l.selected=1
+                 AND (match_name.name=? OR match_name.name LIKE ?)
+               ORDER BY c.timestamp_ms DESC""",
+            (root, "%." + root),
+        ).fetchall()
+        records = []
+        for row in rows:
+            item = dict(row)
+            names = conn.execute(
+                """SELECT name,name_kind FROM ct_name
+                   WHERE log_id=? AND leaf_index=? ORDER BY name_kind,name""",
+                (row["log_id"], row["leaf_index"]),
+            ).fetchall()
+            item["names"] = [dict(value) for value in names]
+            item["matched_names"] = [
+                value["name"] for value in names
+                if value["name"] == root or value["name"].endswith("." + root)
+            ]
+            item["evidence_ref"] = f"ct://{row['log_id']}/{row['leaf_index']}"
+            for column in ("ocsp_urls_json", "ca_issuer_urls_json", "crl_urls_json"):
+                try:
+                    item[column.replace("_json", "")] = json.loads(item.get(column) or "[]")
+                except (TypeError, ValueError):
+                    item[column.replace("_json", "")] = []
+            records.append(item)
+        return {
+            "domain": root,
+            "complete": complete,
+            "selected_logs": selected_count,
+            "certificates": records,
+            "count": len(records),
+        }
+    finally:
+        conn.close()
+
+
 def names_for_domain(domain: str, *, path=None) -> dict[str, Any]:
     root = str(domain or "").strip().lower().rstrip(".")
     if not _valid_domain(root):
@@ -712,5 +896,5 @@ def names_for_domain(domain: str, *, path=None) -> dict[str, Any]:
 __all__ = [
     "LOG_LIST_URL", "database_path", "status", "refresh_log_list",
     "list_logs", "parse_leaf_input", "sync_log", "sync_all",
-    "names_for_domain",
+    "names_for_domain", "certificates_for_domain",
 ]
