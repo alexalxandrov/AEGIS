@@ -77,6 +77,14 @@ REGISTRY: List[Dict[str, Any]] = [
         "meta": {"collector": "gov_advisories", "api_key_required": False},
     },
     {
+        "name": "DNS-over-HTTPS", "category": "dns",
+        "mode": "passive", "requires_key": 0,
+        "url": "https://cloudflare-dns.com/dns-query?name=example.com&type=A",
+        "license_note": "Public Cloudflare and Google DNS resolvers; no account/key; service fair-use and privacy terms apply",
+        "capabilities": ["A", "AAAA", "DNSSEC-AD", "resolver-consensus"],
+        "meta": {"collector": "doh", "api_key_required": False, "cache_ttl_seconds": 43200},
+    },
+    {
         "name": "Common Crawl", "category": "archive",
         "mode": "passive", "requires_key": 0,
         "url": "https://index.commoncrawl.org/collinfo.json",
