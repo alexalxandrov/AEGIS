@@ -203,6 +203,41 @@ class LegacyDatabaseMigrationTests(unittest.TestCase):
                 except FileNotFoundError:
                     pass
 
+    def test_legacy_organization_without_created_column_is_rebuilt(self):
+        fd, path = tempfile.mkstemp(suffix=".sqlite3")
+        os.close(fd)
+        try:
+            legacy = sqlite3.connect(path)
+            legacy.executescript("""
+                CREATE TABLE organization (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL UNIQUE
+                );
+                INSERT INTO organization(id,name) VALUES(7,'legacy organization');
+            """)
+            legacy.commit()
+            legacy.close()
+
+            conn = db.connect(path)
+            row = conn.execute(
+                "SELECT id,name,created FROM organization WHERE id=7"
+            ).fetchone()
+            self.assertEqual(row["name"], "legacy organization")
+            self.assertIsNotNone(row["created"])
+            conn.execute("INSERT INTO organization(name) VALUES('new organization')")
+            conn.commit()
+            self.assertEqual(
+                conn.execute("SELECT COUNT(*) FROM organization").fetchone()[0], 2
+            )
+            conn.close()
+            self.assertTrue(os.path.exists(path + ".pre-v1.bak"))
+        finally:
+            for suffix in ("", "-wal", "-shm", ".pre-v1.bak"):
+                try:
+                    os.unlink(path + suffix)
+                except FileNotFoundError:
+                    pass
+
 
 if __name__ == "__main__":
     unittest.main()
