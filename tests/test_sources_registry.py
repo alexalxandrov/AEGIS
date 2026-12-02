@@ -42,7 +42,7 @@ class SourceRegistryHealthTests(unittest.TestCase):
         active = next(row for row in sources.REGISTRY if row["mode"] == "active")
         ok, message = sources.check_source(active)
         self.assertFalse(ok)
-        self.assertIn("scope-gated", message)
+        self.assertIn("not target-probed", message)
 
 
 if __name__ == "__main__":
