@@ -12,16 +12,16 @@ python -m pip install -r requirements.txt
 
 python starter.py --doctor
 python starter.py --sync-local-asn
-python starter.py --sync-local-intel
+python starter.py --sync-local-intel-full
 python starter.py example.com --no-llm
 ```
 
 Для Windows PowerShell используйте `.venv\\Scripts\\Activate.ps1`.
 
-Полный первичный снимок NVD по годам и актуальный EPSS CSV:
+После первичного заполнения ежедневное обновление выполняется так:
 
 ```bash
-python starter.py --sync-local-intel-full
+python starter.py --sync-local-intel
 ```
 
 Команды синхронизации выполняются отдельно от сканирования. Обычный scan не
