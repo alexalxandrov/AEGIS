@@ -69,6 +69,18 @@ def cmd_seed(a):
         connection.close()
 
 
+
+def cmd_sbom_import(a):
+    from . import sbom
+    connection = db.connect()
+    try:
+        org_id = _org_id(connection, a.org)
+        result = sbom.import_file(connection, org_id, a.path)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    finally:
+        connection.close()
+
+
 def cmd_serve(a):
     try:
         import uvicorn
@@ -414,6 +426,14 @@ def main():
     command.add_argument("org")
     command.add_argument("kind", choices=["domain", "ip", "asn", "cidr", "package"])
     command.add_argument("value")
+
+    command = subparsers.add_parser("sbom")
+    sbom_subparsers = command.add_subparsers(dest="sbom_command", required=True)
+    sbom_import = sbom_subparsers.add_parser("import")
+    sbom_import.add_argument("org")
+    sbom_import.add_argument("path")
+    sbom_import.set_defaults(f=cmd_sbom_import)
+
     command.add_argument("--verified", action="store_true")
     command.set_defaults(f=cmd_seed)
 
