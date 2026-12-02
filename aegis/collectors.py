@@ -12,7 +12,6 @@ from typing import Any
 
 from .tentacles import ct, ct_mirror, dns as dns_tentacle
 from . import config
-from .tentacles.intel import registrable
 from .tentacles import cve as cve_tentacle
 from .tentacles import gov_advisories as gov_advisories_tentacle
 from .tentacles import vulnerability_intel as vulnerability_intel_tentacle
