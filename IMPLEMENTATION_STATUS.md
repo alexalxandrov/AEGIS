@@ -4,7 +4,7 @@ The current implementation milestone intentionally excludes website/UI work. Exi
 
 Ownership, permission, exclusion and scope enforcement are deferred by operator request. Scope labels remain inventory metadata only: they do not authorize, block, filter collector execution, or change risk scoring. Active collectors still require the operator to choose an active/full run mode; this is an execution-mode choice, not an ownership check.
 
-The scan orchestrator now passes the selected source set down to the runner. Selecting one source must not silently execute unrelated collectors. Sources without an integrated orchestration adapter terminate as `skipped` rather than remaining queued. Job-owned database connections are closed on completion, cancellation, startup recovery and early-return paths.
+The scan orchestrator passes the selected source set down to the runner. Selecting one source must not silently execute unrelated collectors. Sources without an integrated orchestration adapter terminate as `skipped`. Worker execution now claims only its own scan task atomically, closes job-owned connections on all exit paths, finalizes cancellation states and calculates progress from per-source task completion. Findings created by the diff engine require observation IDs belonging to the same asset; DNS timeouts are distinguished from explicit no-answer results.
 
 # AEGIS — Implementation status and recovery plan
 
@@ -30,9 +30,9 @@ The recovery branch repairs the most dangerous regressions introduced in the Dec
 - Active probes are enabled by explicit operator-selected active/full mode; ownership, permission, scope and exclusion callbacks do not gate execution. Subnet expansion is bounded and IPv4/IPv6 aware.
 - Replaced the FastAPI stub with local API routes for organizations, seeds, assets, scope metadata, graph, findings, changes, scans, sources, exclusions metadata, settings, AI and JSON/CSV/Markdown reports. API active/full modes use explicit operator selection and are not scope-gated.
 - Existing frontend code is retained but is outside the current implementation scope; no UI/site work is being done until the backend is complete.
-- Scan startup recovery preserves queued runs for restart and marks only in-flight runs interrupted; the API resumes durable queued work on startup.
+- Scan startup recovery preserves queued runs for restart and marks only in-flight runs interrupted; the API resumes durable queued work on startup. Worker task claims are run-specific, scan completion/cancellation/failure states are persisted, and progress is derived from terminal source-task states. DNS brute selection is propagated into the active runner.
 - RIPEstat BGP and Wayback CDX are exposed as first-class passive tentacles; crawler is an active, page-limited, same-origin collector that respects robots.txt, bounds HTML evidence and applies a per-host delay.
-- AI analyst prompts serialize collected evidence as untrusted data and explicitly instruct the model to ignore embedded instructions/prompt injection.
+- AI analyst prompts serialize collected evidence as untrusted data and explicitly instruct the model to ignore embedded instructions/prompt injection. Finding creation in both the diff engine and generic engine validates observation IDs against the finding's asset.
 - Removed local fake pytest shims, added real development pytest and CI for Python tests/compileall and frontend build.
 
 ## Verified behavior and safety invariants
@@ -42,27 +42,26 @@ The recovery branch repairs the most dangerous regressions introduced in the Dec
 - Explicit operator attestation can mark an asset VERIFIED and is recorded in scope history.
 - Starter accepts `127.0.0.1`, `1.1.1.1`, and `8.8.8.8` uniformly; active execution is controlled by the operator-selected mode, not scope labels.
 - Network scanner unit tests use mocked subprocesses and TEST-NET addresses; no public network scan is part of CI.
-- API contract tests cover health, organization creation, seed creation and operator-selected active scan creation.
+- API contract tests cover health, organization creation, seed creation and operator-selected active scan creation. Backend tests now cover run-confined task claiming, source progress, cancellation cleanup, DNS brute propagation, observation provenance and inventory baselines.
 - Migration tests cover legacy observation/finding preservation, timeline history and backup file creation. A further fixture covers an organization table without its `created` column.
 
 ## Remaining work before concept-complete
 
 ### P0 — deployment and operational validation
-- Run the latest CI after the current page and network-scan hardening commits; fix every failure.
 - Perform a clean local install from the recovery branch on the operator's machine and inspect the resulting SQLite backup/migration.
-- Test starter with passive collectors first. Do not run active scans against public DNS resolvers; use a clearly owned loopback/lab service for active verification.
+- Run starter with passive collectors first, then validate active modules against a controlled local lab service. No real scan against public DNS resolver addresses was run in this development pass; active integration tests mock the network collectors.
 
 ### P1 — source and job orchestration
 - Complete live health checks and source-specific quotas, backoff, rate limits, legal/source terms metadata and failure isolation.
-- Complete worker leasing/recovery, retries, cancellation semantics, progress accounting, crash recovery and scheduler behavior.
+- Add retry/backoff and lease-expiry recovery for queued tasks; current workers perform atomic run-specific claims and persist cancellation/progress, but do not yet implement a full retry scheduler or expired-lease reclamation.
 - Integrate the remaining passive sources (RDAP, RIPEstat/BGP, CT, Wayback, DNS, SPF/DKIM/DMARC and selected public TI feeds) with durable provenance, source health and per-source error reporting.
-- Complete active collector integration in the job path with operator-selected scan mode, per-host timeouts/rate limits and bounded target expansion. API active/full mode is already exposed; integration coverage remains incomplete.
+- Expand active collector integration coverage, source-specific timeouts/rate limits and bounded target expansion. API active/full modes and the worker path are enabled; DNS brute is explicitly propagated, but real lab validation and all per-source failure cases remain outstanding.
 
 ### P2 — graph, findings and risk
 - Complete temporal graph traversal, snapshots/time travel and relationship confidence.
-- Require every finding and risk factor to cite real observation/evidence IDs; audit existing finding producers for unsupported claims.
+- Diff findings now require valid same-asset observation IDs; the generic engine filters invalid/cross-asset IDs. Continue auditing any remaining legacy finding writers and evidence-table consumers.
 - Implement fully explainable risk scoring for CVSS, EPSS, KEV, exposure, reachability and confidence without inventing missing values.
-- Complete baseline/diff semantics and remediation revalidation.
+- Inventory baselines now persist an organisation-level baseline timestamp, so existing assets are hidden from future NEW_ASSET events while assets discovered later remain visible. Remediation revalidation and further baseline/diff edge-case coverage remain outstanding.
 
 ### P3 — AI Analyst
 - Make all AI tools strictly read-only and allow-listed; validate every citation against stored IDs.
@@ -79,21 +78,22 @@ The recovery branch repairs the most dangerous regressions introduced in the Dec
 
 ## Latest verified revision
 
-- Earlier recovery HEAD `53a706c974a2135c52dcb58ce26f2259236ff0da` passed both Python and frontend CI jobs.
-- Subsequent backend changes are under CI validation; check the branch's latest Actions runs before treating them as verified.
+- Backend code and regression tests were verified on `5ff04feef7ebfc7a605d5ebe91ff14abbcf58f6c`.
+- GitHub Actions run [#348](https://github.com/alexalxandrov/AEGIS/actions/runs/46888026498) completed successfully: Python test/compile job and frontend production build both passed. This verifies CI, not a clean installation or live network scan.
 - Draft PR: [#1 — Restore AEGIS scope-first core and complete local operator workflows](https://github.com/alexalxandrov/AEGIS/pull/1), base `main`.
 - PR changes: 54 files, 4563 additions, 1667 deletions.
 - The PR remains draft; it has not been merged into `main`.
 
 ## Known limitations in the current recovery branch
 
-- Source registry refresh in the UI is metadata-only; it does not yet perform live source health checks.
-- Scan history launches passive jobs only. Active scan API is deliberately disabled.
+- Source registry refresh defaults to metadata-only; live health probes are available as an optional path but source-specific quotas, backoff and durable health history are not complete.
+- The API supports passive, active and full scan modes. Active/full execution is explicit operator selection and is not gated by ownership or scope labels; tests mock network activity.
+- Worker execution is atomic per run and persists source progress and cancellation, but retries, lease expiry and a full scheduler remain incomplete.
 - Monitoring is backed by stored change events/diff logic; full continuous monitoring/scheduler semantics still need validation.
 - Reports currently support JSON, CSV and Markdown; no PDF or scheduled delivery.
-- AI Analyst page is wired to Ollama status/history/ask API, but citation grounding and prompt-injection resistance still need a full audit.
-- The UI uses working pages for the main operator sections, but end-to-end browser testing has not been performed here.
-- This session could read and write the GitHub repository and inspect Actions, but DNS in the execution environment prevented cloning GitHub for a local runtime test. GitHub Actions is the available reproducible execution evidence.
+- AI Analyst backend routes exist, but a full citation-grounding and prompt-injection audit remains outstanding.
+- Frontend files were not changed in this pass; browser-based end-to-end validation has not been performed.
+- GitHub Actions is the reproducible execution evidence for this pass. A clean local install and real network validation have not yet been performed.
 
 ## Acceptance gate for concept-complete
 
