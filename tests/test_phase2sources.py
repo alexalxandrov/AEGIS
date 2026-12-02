@@ -13,7 +13,7 @@ class T(unittest.TestCase):
              patch("aegis.tentacles.dns.resolve", side_effect=lambda n, t, *a: {"values": ["1.2.3.4"], "agree": True} if n == "brute1.x.test" and t == "A" else {"values": [], "agree": True}), \
              patch("aegis.wordlist.WORDS", ["brute1", "brute2"]), \
              patch("aegis.tentacles.email.check", return_value={"spf": None, "dmarc": None, "dkim": []}):
-            stats = runner.run_org(c, "o", log=lambda *_: 0, ct_fn=ctf, dns_fn=dnf, ip_fn=ipf, dom_fn=domf, brute=True, wb=True)
+            stats = runner.run_org(c, "o", log=lambda *_: 0, ct_fn=ctf, dns_fn=dnf, ip_fn=ipf, dom_fn=domf, brute=True, wb=True, allow_active=True)
         names = {r["value"] for r in c.execute("SELECT value FROM asset WHERE kind='domain'")}
         self.assertIn("old.x.test", names); self.assertIn("brute1.x.test", names); self.assertNotIn("brute2.x.test", names)
         kinds = {e["kind"] for e in diff.static_checks(c, 1)}
