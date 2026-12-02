@@ -294,9 +294,16 @@ def _run_source_checks(
             source_failed("http_tls", e, f"Web probe failed for {value}")
     # -- Brute‑force DNS lookup ---------------------------------------------
     # Crawler (active; operator-selected)
-    if allow_active and _source_enabled(enabled_sources, "crawler") and crawler_fn:
+    if allow_active and _source_enabled(enabled_sources, "crawler"):
         try:
-            crawler_fn(conn, asset)
+            if crawler_fn is not None:
+                crawler_fn(conn, asset)
+            else:
+                from .tentacles.crawler import CrawlerTentacle
+                pages = CrawlerTentacle(None).run(value)
+                for key, page_data in pages.items():
+                    if _observe(conn, asset_id, "crawler", key, page_data):
+                        stats["obs_new"] += 1
         except Exception as e:
             source_failed("crawler", e, f"Crawler failed for {value}")
     # DNS A lookup is passive inventory enrichment, not a port/service probe.
