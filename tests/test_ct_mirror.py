@@ -86,6 +86,10 @@ def test_ct_log_mirror_resumes_short_get_entries_responses(tmp_path, monkeypatch
             }],
         }],
     }
+    monkeypatch.setattr(
+        ct_mirror, "_request_json",
+        lambda url, **kwargs: log_list if url == ct_mirror.LOG_LIST_URL else None,
+    )
     assert ct_mirror.refresh_log_list(
         path=database,
         force=True,
