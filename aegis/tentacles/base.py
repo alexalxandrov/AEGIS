@@ -21,7 +21,7 @@ import abc
 import logging
 from typing import Any, Dict
 
-from ..db import connect
+from ..db import insert_observation
 
 log = logging.getLogger("aegis.tentacles.base")
 
@@ -60,21 +60,11 @@ class BaseTentacle(abc.ABC):
         """
 
     def record(self, asset_id: int, source: str, observations: Dict[str, Any]) -> None:
-        """Persist observations in the database.
-
-        Parameters
-        ----------
-        asset_id
-            Primary key of the asset.
-        source
-            The tentacle name – used for filtering in later stages.
-        observations
-            Mapping of key → value to be inserted.
-        """
+        """Persist changed observations and refresh confirmation timestamps."""
         for key, value in observations.items():
-            self.db.execute(
-                "INSERT OR REPLACE INTO observation (asset_id, source, key, value) VALUES (?, ?, ?, ?)",
-                (asset_id, source, key, str(value)),
+            insert_observation(
+                self.db, asset_id, source, key, value,
+                source_class=self.mode,
             )
         self.db.commit()
 
