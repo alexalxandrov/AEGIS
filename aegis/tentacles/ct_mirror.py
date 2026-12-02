@@ -9,6 +9,7 @@ Retry-After/exponential backoff.
 from __future__ import annotations
 
 import base64
+from email.utils import parsedate_to_datetime
 import hashlib
 import ipaddress
 import json
@@ -127,7 +128,7 @@ def status(path=None) -> dict[str, Any]:
             "certificates": certs,
             "names": names,
             "ready": selected > 0,
-            "complete_to_last_tree_head": selected > 0 and selected == caught_up,
+            "complete_to_reported_tree_size": selected > 0 and selected == caught_up,
             "metadata": meta,
         }
     finally:
@@ -152,14 +153,17 @@ def _request_json(url: str, *, params=None, timeout: float = 30.0, retries: int 
                 try:
                     delay = max(1.0, float(retry_header))
                 except (TypeError, ValueError):
-                    delay = min(300.0, 2.0 ** attempt * 5.0)
+                    try:
+                        retry_at = parsedate_to_datetime(retry_header)
+                        delay = max(1.0, retry_at.timestamp() - time.time())
+                    except (TypeError, ValueError, OverflowError):
+                        delay = min(300.0, 2.0 ** attempt * 5.0)
                 last_error = RuntimeError(
-                    f"CT log temporarily unavailable (HTTP {response.status_code}); "
-                    f"Retry-After/backoff={delay:g}s"
+                    f"CT_RATE_LIMIT HTTP {response.status_code} retry_after={int(delay)}s"
                 )
                 response.close()
                 response = None
-                if attempt + 1 >= retries:
+                if attempt + 1 >= retries or delay > 300:
                     break
                 time.sleep(delay)
                 continue
@@ -514,7 +518,8 @@ def sync_log(
     except Exception as exc:
         failure = _connect(path)
         try:
-            retry_seconds = 300 if "429" in str(exc) or "503" in str(exc) else 60
+            retry_match = re.search(r"retry_after=(\\d+)", str(exc))
+                retry_seconds = int(retry_match.group(1)) if retry_match else (300 if "429" in str(exc) or "503" in str(exc) else 60)
             failure.execute(
                 "UPDATE ct_log_state SET retry_after=?,last_error=? WHERE log_id=?",
                 (time.time() + retry_seconds, str(exc)[:500], log_id),
