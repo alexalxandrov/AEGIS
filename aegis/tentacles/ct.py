@@ -20,6 +20,32 @@ from .base import BaseTentacle
 
 log = logging.getLogger("aegis.tentacles.ct")
 
+
+def names_from_rows(rows, domain: str):
+    """Normalize crt.sh name_value rows to in-scope DNS names and certificates."""
+    import ipaddress
+
+    root = domain.strip().lower().rstrip(".")
+    found = {}
+    for row in rows or []:
+        raw = str(row.get("name_value") or "").strip()
+        for candidate in raw.splitlines():
+            name = candidate.strip().lower().rstrip(".").lstrip("*.")
+            if not name:
+                continue
+            try:
+                ipaddress.ip_address(name)
+                continue
+            except ValueError:
+                pass
+            if name == root or name.endswith("." + root):
+                entry = found.setdefault(name, {"certs": []})
+                entry["certs"].append(dict(row))
+    for entry in found.values():
+        entry["certs"].sort(key=lambda item: str(item.get("id", "")))
+    return found
+
+
 class CTLogsTentacle(BaseTentacle):
     name = "ct_logs"
     mode = "passive"
