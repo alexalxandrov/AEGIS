@@ -152,7 +152,7 @@ per-IP or domain-registration branches.
 
 - OSV: `aegis/tentacles/local_osv_db.py` imports the complete public multi-ecosystem
   all.zip snapshot into SQLite. Package/PURL/version matching is local-only;
-  the previous live querybatch path is no longer the default collector.
+  the live querybatch and per-vulnerability detail client have been removed; the runner reads the local SQLite snapshot only.
   The importer preserves the upstream advisory JSON and records matching
   affected packages. A HEAD ETag is used when available to avoid re-downloading
   an unchanged archive.
