@@ -27,7 +27,6 @@ DBIP_CITY_URL = "https://download.db-ip.com/free/dbip-city-lite-{year}-{month}.c
 DBIP_DOWNLOAD_PAGE = "https://db-ip.com/db/download/ip-to-city-lite"
 ATTRIBUTION = "IP Geolocation by DB-IP"
 ATTRIBUTION_URL = "https://db-ip.com"
-MAX_COMPRESSED_BYTES = 1024 * 1024 * 1024
 MIN_FREE_SPACE_BYTES = 3 * 1024 * 1024 * 1024
 MAX_LINE_BYTES = 64 * 1024
 IMPORT_BATCH_SIZE = 10_000
@@ -281,8 +280,6 @@ def _download(url, directory, timeout=900.0):
                 if not chunk:
                     continue
                 total += len(chunk)
-                if total > MAX_COMPRESSED_BYTES:
-                    raise ValueError("DB-IP City Lite archive exceeds 1 GiB safety ceiling")
                 digest.update(chunk)
                 stream.write(chunk)
         if total == 0:
