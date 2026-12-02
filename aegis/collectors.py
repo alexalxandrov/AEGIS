@@ -19,6 +19,7 @@ from .tentacles import whois as whois_tentacle
 from .tentacles import gov_advisories as gov_advisories_tentacle
 from .tentacles import vulnerability_intel as vulnerability_intel_tentacle
 from .tentacles import open_feeds as open_feeds_tentacle
+from .tentacles import common_crawl as common_crawl_tentacle
 
 log = logging.getLogger("aegis.collectors")
 
@@ -236,6 +237,21 @@ def public_government_advisories(limit: int = 300) -> CollectorItems:
 
 
 
+
+def common_crawl_urls(domain: str, limit: int = 200) -> CollectorItems:
+    """Discover archived URLs from the latest public Common Crawl index."""
+    try:
+        records = common_crawl_tentacle.historical_urls(domain, limit=limit)
+        items = [
+            {"key": "cdx", "asset_value": row["url"], "value": row}
+            for row in records if isinstance(row, dict) and row.get("url")
+        ]
+        return CollectorItems(items)
+    except Exception as exc:
+        log.warning("Common Crawl lookup failed for %s: %s", domain, type(exc).__name__)
+        return CollectorItems(source_errors=[_source_error("common_crawl", exc)])
+
+
 def vulnerability_enrichment(cve_ids) -> CollectorItems:
     """Enrich known CVE hints with public CIRCL records and FIRST EPSS scores."""
     try:
@@ -314,5 +330,5 @@ __all__ = [
     "CollectorItems", "certificate_names", "dns_records",
     "domain_registration", "domain_whois", "ip_intelligence",
     "cpe_vulnerabilities", "public_government_advisories",
-    "vulnerability_enrichment", "public_feed_matches",
+    "vulnerability_enrichment", "public_feed_matches", "common_crawl_urls",
 ]
