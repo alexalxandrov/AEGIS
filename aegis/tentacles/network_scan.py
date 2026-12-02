@@ -175,7 +175,6 @@ def sslscan_scan(
 def dns_records_scan(
     target: str,
     timeout: int | None = 30,
-    *,
 ) -> List[Dict[str, str]]:
     """Run a direct DNS query."""
     output = _run_tool(
@@ -187,7 +186,6 @@ def dns_records_scan(
 def traceroute_scan(
     target: str,
     timeout: int | None = 30,
-    *,
 ) -> List[Dict[str, str]]:
     """Run traceroute."""
     executable = _which("traceroute") or _which("tracepath")
@@ -203,7 +201,6 @@ def run_scan(
     target: str,
     run_id: int | None = None,
     timeout: int | None = 30,
-    *,
 ) -> list[dict[str, str]]:
     """Run the active scanner suite."""
     results: list[dict[str, str]] = []
