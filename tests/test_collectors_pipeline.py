@@ -143,12 +143,14 @@ class PassiveCollectorPipelineTests(unittest.TestCase):
         runner._email_cache.clear()
         with patch("aegis.runner.wordlist.WORDS", ["www"]), \
              patch("aegis.runner.dns.resolve", return_value={"values": ["192.0.2.44"]}) as resolve:
-            passive = runner.probe_org(
-                self.connection, "Pipeline test", enabled_sources={"dns"}
+            passive = runner.run_org(
+                self.connection, "Pipeline test", allow_active=False,
+                enabled_sources={"dns_brute"}
             )
             self.assertEqual(resolve.call_count, 0)
             active = runner.probe_org(
-                self.connection, "Pipeline test", enabled_sources={"dns_brute"}
+                self.connection, "Pipeline test", brute=True,
+                enabled_sources={"dns_brute"}
             )
         self.assertEqual(resolve.call_count, 1)
         self.assertGreaterEqual(active["assets_new"], 1)
