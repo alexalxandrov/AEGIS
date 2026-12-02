@@ -20,7 +20,6 @@ from .tentacles import gov_advisories as gov_advisories_tentacle
 from .tentacles import vulnerability_intel as vulnerability_intel_tentacle
 from .tentacles import open_feeds as open_feeds_tentacle
 from .tentacles import common_crawl as common_crawl_tentacle
-from .tentacles import doh as doh_tentacle
 from .tentacles import team_cymru as team_cymru_tentacle
 from .tentacles import sslbl as sslbl_tentacle
 from .tentacles import osv as osv_tentacle
@@ -107,7 +106,7 @@ def dns_records(domain: str) -> CollectorItems:
 
 
 def domain_registration(domain: str) -> CollectorItems:
-    """Fetch normalized RDAP registration metadata without hiding transport errors."""
+    """Fetch RDAP registration metadata; call only when explicitly enabled."""
     try:
         lookup_name = registrable(domain)
         if not lookup_name:
@@ -232,16 +231,6 @@ def osv_package_vulnerabilities(packages) -> CollectorItems:
         return CollectorItems(source_errors=[_source_error("osv", exc)])
 
 
-def doh_crosscheck(domain: str) -> CollectorItems:
-    """Compare A/AAAA answers from public Cloudflare and Google DoH resolvers."""
-    try:
-        payload = doh_tentacle.lookup(domain)
-        return CollectorItems([{"key": "comparison", "value": payload}], payload.get("source_errors") or [])
-    except Exception as exc:
-        log.warning("DoH cross-check failed for %s: %s", domain, type(exc).__name__)
-        return CollectorItems(source_errors=[_source_error("doh", exc)])
-
-
 def common_crawl_urls(domain: str, limit: int = 200) -> CollectorItems:
     """Discover archived URLs from the latest public Common Crawl index."""
     try:
@@ -257,7 +246,7 @@ def common_crawl_urls(domain: str, limit: int = 200) -> CollectorItems:
 
 
 def vulnerability_enrichment(cve_ids) -> CollectorItems:
-    """Enrich known CVE hints with public CIRCL records and FIRST EPSS scores."""
+    """Enrich known CVE hints from the local NVD/EPSS snapshot database."""
     try:
         payload = vulnerability_intel_tentacle.lookup_many(cve_ids, limit=20)
         items = [
@@ -341,7 +330,7 @@ def domain_whois(domain: str) -> CollectorItems:
 
 
 def cpe_vulnerabilities(cpe: str) -> CollectorItems:
-    """Enrich one observed CPE using NVD CVE API 2.0.
+    """Enrich one observed CPE using the local NVD 2.0 snapshot.
 
     Returned CVEs are NVD applicability matches, not proof that the
     corresponding host is exploitable; callers persist them as hints.
