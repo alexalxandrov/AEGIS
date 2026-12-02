@@ -33,6 +33,14 @@ REGISTRY: List[Dict[str, Any]] = [
         "meta": {"fixture": "example.com"},
     },
     {
+        "name": "Local NRO/RIR allocation statistics", "category": "routing",
+        "mode": "local", "requires_key": 0,
+        "url": "https://ftp.ripe.net/pub/stats/ripencc/nro-stats/latest/nro-delegated-stats",
+        "license_note": "Daily consolidated public delegated-extended records from the five RIRs; attribution and upstream file validation apply",
+        "capabilities": ["IPv4-allocation", "IPv6-allocation", "ASN-allocation", "registry", "country", "allocation-date", "offline-lookup"],
+        "meta": {"collector": "local_rir_stats", "api_key_required": False, "network_per_asset": False},
+    },
+    {
         "name": "Local IPtoASN snapshot", "category": "routing",
         "mode": "local", "requires_key": 0, "url": "https://iptoasn.com/data/ip2asn-combined.tsv.gz",
         "license_note": "Public-domain PDDL 1.0 combined IPv4/IPv6 ASN range database; download once for local SQLite lookups",
@@ -283,6 +291,13 @@ def check_source(source: Dict[str, Any], timeout: float = 8.0) -> tuple[bool, st
             return bool(count), f"local EPSS scores: {count}"
         except Exception as exc:
             return False, f"{type(exc).__name__}: {str(exc)[:180]}"
+    if name == "Local NRO/RIR allocation statistics":
+        try:
+            from .tentacles import rir_stats
+            snapshot = rir_stats.status()
+            return bool(snapshot.get("ready")), f"local RIR allocation records: {snapshot.get('records', 0)}"
+        except Exception as exc:
+            return False, f"{type(exc).__name__}: {str(exc)[:160]}"
     if name == "Local IPtoASN snapshot":
         try:
             from .tentacles import local_ip_asn
