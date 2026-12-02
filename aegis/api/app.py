@@ -18,7 +18,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from .. import ai_analyst, config, db, diff, exclusions, graph, jobs, scope, sources
+from .. import ai_analyst, config, db, diff, exclusions, graph, jobs, risk_engine, scope, sources
 
 
 class OrganizationCreate(BaseModel):
@@ -596,10 +596,56 @@ def create_app() -> FastAPI:
             )
         }
         open_count = sum(by_severity.values())
+        assessment_rows = connection.execute(
+            """SELECT ra.id,ra.asset_id,ra.finding_id,ra.score,ra.level,ra.rationale,
+                      ra.factors_json,ra.created,a.value asset_value,f.severity,f.kind
+               FROM risk_assessment ra
+               JOIN asset a ON a.id=ra.asset_id
+               LEFT JOIN finding f ON f.id=ra.finding_id
+               WHERE ra.org_id=? AND (f.id IS NULL OR f.state='open')
+               ORDER BY ra.score DESC,ra.id DESC LIMIT 50""",
+            (org_id,),
+        ).fetchall()
+        assessments = []
+        for row in assessment_rows:
+            item = dict(row)
+            try:
+                item["factors"] = json.loads(item.pop("factors_json") or "[]")
+            except (TypeError, ValueError, json.JSONDecodeError):
+                item["factors"] = []
+            assessments.append(item)
         return {
             "score": score, "level": _run_level(score), "open_findings": open_count,
             "by_severity": by_severity,
             "factors": [{"asset": value, "score": value_score} for value, value_score in top[:10]],
+            "assessments": assessments,
+        }
+
+    @app.post("/api/orgs/{org_id}/risk/reassess")
+    def reassess_org_risk(org_id: int, connection=Depends(get_db)):
+        _org_or_404(connection, org_id)
+        finding_ids = [
+            row["id"] for row in connection.execute(
+                """SELECT f.id FROM finding f JOIN asset a ON a.id=f.asset_id
+                   WHERE a.org_id=? AND f.state='open' ORDER BY f.id""",
+                (org_id,),
+            ).fetchall()
+        ]
+        assessments = []
+        try:
+            for finding_id in finding_ids:
+                result = risk_engine.assess_finding(connection, finding_id)
+                if result is not None:
+                    assessments.append(result)
+            connection.commit()
+        except Exception:
+            connection.rollback()
+            raise
+        return {
+            "org_id": org_id,
+            "assessed": len(assessments),
+            "assessment_ids": [item["finding_id"] for item in assessments],
+            "assessments": assessments,
         }
 
     @app.get("/api/orgs/{org_id}/changes")
