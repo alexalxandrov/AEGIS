@@ -21,9 +21,16 @@ class T(unittest.TestCase):
              patch("aegis.runner.ti.query_domain", return_value=None), \
              patch("aegis.runner.passive_dns.lookup", return_value=[]):
             runner._dns_cache.clear()
-            s1=runner.run_org(c,"o",**kw); s2=runner.run_org(c,"o",**kw); s3=runner.run_org(c,"o",**kw)
+            s1=runner.run_org(c,"o",**kw)
+            s2=runner.run_org(c,"o",**kw)
+            before_s3 = c.execute("SELECT COALESCE(MAX(id),0) FROM observation").fetchone()[0]
+            s3=runner.run_org(c,"o",**kw)
+            new_s3 = [dict(row) for row in c.execute(
+                "SELECT id,asset_id,source,key,value,evidence_hash FROM observation WHERE id>? ORDER BY id",
+                (before_s3,),
+            )]
         self.assertEqual(c.execute("SELECT scope FROM asset WHERE value='9.9.9.9'").fetchone()[0],"THIRD_PARTY")
-        self.assertGreater(s1["obs_new"],0); self.assertEqual(s2["assets_new"],0); self.assertEqual(s3["obs_new"],0); self.assertEqual(s3["assets_new"],0)
+        self.assertGreater(s1["obs_new"],0); self.assertEqual(s2["assets_new"],0); self.assertEqual(s3["obs_new"],0, f"stats={s3}, new_observations={new_s3}"); self.assertEqual(s3["assets_new"],0)
         self.assertEqual(c.execute("SELECT count(*) FROM edge WHERE rel='certificate_name'").fetchone()[0],9)
 
 
