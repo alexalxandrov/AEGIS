@@ -336,7 +336,7 @@ def _extract_names_from_tbs(tbs: bytes) -> tuple[str, list[tuple[str, str]]]:
                         continue
                     pair = rdn[seq_start:seq_end]
                     parts = _children(pair)
-                    if len(parts) >= 2 and pair[parts[0][1]:parts[0][2]] == b"\\x55\\x04\\x03":
+                    if len(parts) >= 2 and pair[parts[0][1]:parts[0][2]] == b"\x55\x04\x03":
                         subject_cn = _text_value(
                             parts[1][0], pair[parts[1][1]:parts[1][2]]
                         )[:500]
@@ -362,7 +362,7 @@ def _extract_names_from_tbs(tbs: bytes) -> tuple[str, list[tuple[str, str]]]:
                 if len(parts) < 2:
                     continue
                 oid = ext[parts[0][1]:parts[0][2]]
-                if oid != b"\\x55\\x1d\\x11":
+                if oid != b"\x55\x1d\x11":
                     continue
                 octet = next((part for part in parts[1:] if part[0] == 0x04), None)
                 if octet is None:
@@ -438,7 +438,7 @@ def parse_leaf_input(value: str) -> dict[str, Any] | None:
             fields = _children(outer)
             if not fields or fields[0][0] != 0x30:
                 return None
-            tbs = outer[fields[0][1]:fields[0][2]]
+            tbs = outer[:fields[0][2]]
             digest_input = cert_der
         elif entry_type == 1:
             if offset + 35 > len(leaf):
