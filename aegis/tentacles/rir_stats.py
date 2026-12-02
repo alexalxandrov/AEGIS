@@ -163,7 +163,7 @@ def import_file(file_path, *, path=None, sha256=None) -> dict[str, Any]:
                     continue
                 batch.append((
                     parsed[0], parsed[1], parsed[2], parsed[3],
-                    str(parsed[4]), str(parsed[5]), parsed[6],
+                    str(parsed[4]).zfill(39 if parsed[3] in (4, 6) else 10), str(parsed[5]).zfill(39 if parsed[3] in (4, 6) else 10), parsed[6],
                     parsed[7], parsed[8], parsed[9],
                 ))
                 if len(batch) >= 10_000:
@@ -285,7 +285,7 @@ def _lookup_conn(conn, resource_type: str, family: int, value: int):
            FROM rir_resource
            WHERE resource_type=? AND family=? AND start_num<=?
            ORDER BY length(start_num) DESC,start_num DESC LIMIT 1""",
-        (resource_type, family, str(value)),
+        (resource_type, family, str(value).zfill(39 if family in (4, 6) else 10)),
     ).fetchone()
     if row is None or value > int(row["end_num"]):
         return None
