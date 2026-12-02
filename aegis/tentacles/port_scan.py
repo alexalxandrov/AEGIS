@@ -4,6 +4,7 @@ Only confirmed open ports are stored. A timeout or filtered port is not
 misreported as a closed service.
 """
 
+import logging
 from typing import Any
 
 from .base import BaseTentacle
