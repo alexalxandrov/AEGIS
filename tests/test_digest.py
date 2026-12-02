@@ -26,6 +26,7 @@ class T2(unittest.TestCase):
 if __name__ == "__main__": unittest.main()
 
 
+class T3(unittest.TestCase):
     def test_severity_cannot_be_amplified_by_a_more_severe_second_citation(self):
         facts = {
             "F1": "[critical] CERT_EXPIRED: certificate expired",
