@@ -11,7 +11,7 @@ def test_tool_inventory_only_detects_local_binaries(monkeypatch):
     monkeypatch.setattr(tool_catalog.shutil, "which", fake_which)
     rows = tool_catalog.inventory()
 
-    assert len(rows) >= 35
+    assert len(rows) == len(tool_catalog.TOOLS)
     assert all("auth" in row and "purpose" in row for row in rows)
     assert next(row for row in rows if row["binary"] == "nmap")["installed"] is True
     assert all(row["installed"] is False for row in rows if row["binary"] != "nmap")
