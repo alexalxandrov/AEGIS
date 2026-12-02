@@ -138,9 +138,13 @@ def save(c, events):
         asset_id = int(e["asset_id"])
         evidence_ids = []
         for candidate in e.get("obs") or []:
-            try:
+            if isinstance(candidate, bool):
+                continue
+            if isinstance(candidate, int):
+                observation_id = candidate
+            elif isinstance(candidate, str) and candidate.isdecimal():
                 observation_id = int(candidate)
-            except (TypeError, ValueError):
+            else:
                 continue
             exists = c.execute(
                 "SELECT 1 FROM observation WHERE id=? AND asset_id=?",
