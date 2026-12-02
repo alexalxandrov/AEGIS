@@ -107,8 +107,14 @@ def resolve(name: str, rtype: str, resolvers=None, query_fn=None):
 
     if not any(per_resolver.values()) and "system" not in per_resolver:
         try:
-            answers = dns.resolver.resolve(name, rtype, lifetime=5)
-            values = [str(item.to_text().strip()) for item in answers]
+            if query_fn is not None:
+                answers = query_fn(name, rtype, "system")
+            else:
+                answers = dns.resolver.resolve(name, rtype, lifetime=5)
+            values = [] if answers is None else [
+                str(item.to_text().strip()) if hasattr(item, "to_text") else str(item).strip()
+                for item in answers
+            ]
         except Exception:
             values = []
         per_resolver["system"] = values
