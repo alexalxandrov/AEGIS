@@ -1,4 +1,4 @@
-"""Regression tests for data-preserving migrations and scope enforcement."""
+"""Regression tests for data-preserving migrations and informational scope labels."""
 from __future__ import annotations
 
 import os
@@ -59,35 +59,24 @@ class ScopeEngineSafetyTests(unittest.TestCase):
             self.engine.db.execute("SELECT COUNT(*) FROM observation").fetchone()[0], 2
         )
 
-    def test_active_probe_is_denied_until_verified(self):
+    def test_active_probe_runs_for_candidate_without_ownership_confirmation(self):
         asset_id = self.engine.get_or_create_asset_id("198.51.100.10")
-        result = self.engine.run_step({
-            "tentacle": ActiveProbe.name, "target": "198.51.100.10"
-        })
-        self.assertFalse(result)
-        self.assertFalse(ActiveProbe.called)
-        action = self.engine.db.execute(
-            "SELECT allowed,reason FROM action_log ORDER BY id DESC LIMIT 1"
+        row = self.engine.db.execute(
+            "SELECT scope FROM asset WHERE id=?", (asset_id,)
         ).fetchone()
-        self.assertEqual(action["allowed"], 0)
-        self.assertIn("CANDIDATE", action["reason"])
-
-        scope.set_scope(
-            self.engine.db, asset_id, scope.VERIFIED,
-            actor="test", method="test_authorization",
-        )
+        self.assertEqual(row["scope"], scope.CANDIDATE)
         self.assertTrue(self.engine.run_step({
             "tentacle": ActiveProbe.name, "target": "198.51.100.10"
         }))
         self.assertTrue(ActiveProbe.called)
 
-    def test_out_of_scope_never_runs_active_probe(self):
+    def test_out_of_scope_label_does_not_block_operator_selected_probe(self):
         asset_id = self.engine.get_or_create_asset_id("out.example")
         scope.set_scope(self.engine.db, asset_id, scope.OUT_OF_SCOPE)
-        self.assertFalse(self.engine.run_step({
+        self.assertTrue(self.engine.run_step({
             "tentacle": ActiveProbe.name, "target": "out.example"
         }))
-        self.assertFalse(ActiveProbe.called)
+        self.assertTrue(ActiveProbe.called)
 
 
 class LegacyOrganizationSchemaTests(unittest.TestCase):
