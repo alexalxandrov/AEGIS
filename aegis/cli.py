@@ -272,7 +272,7 @@ def do_scan(org, hours=48, use_llm=True, limit=300, brute=False, active=False):
         # scope labels are informational and do not gate the collection.
         if active:
             result["active"] = runner.probe_org(
-                connection, org, enabled_sources={"http_tls"}
+                connection, org, enabled_sources={"http_tls", "network_scan"}
             )
         org_id = _org_id(connection, org)
         new = diff.save(
