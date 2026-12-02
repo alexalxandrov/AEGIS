@@ -86,17 +86,24 @@ def test_lookup_many_groups_ipv4_ipv6_and_filters_non_global_addresses():
     assert result["source_errors"] == []
 
 
-def test_lookup_many_rejects_mixed_family_inside_bulk_request_and_caps_results():
+def test_lookup_many_uses_250_only_as_wire_batch_size_and_processes_all_ips():
     assert team_cymru.MAX_ADDRESSES == 250
-    with patch.object(team_cymru.socket, "create_connection") as connect:
-        result = team_cymru.lookup_many([
-            "127.0.0.1",
-            "192.168.0.1",
-            "not-an-ip",
-        ])
-    assert result["items"] == []
+    addresses = [
+        str(__import__("ipaddress").ip_address(0x08080000 + index))
+        for index in range(1, 252)
+    ]
+    sockets = [FakeSocket(b"AS | IP | BGP Prefix | CC | Registry | Allocated | AS Name\\n")
+               for _ in range(2)]
+    with patch.object(
+        team_cymru.socket, "create_connection", side_effect=sockets
+    ) as connect:
+        result = team_cymru.lookup_many(addresses, limit=250)
+
+    assert connect.call_count == 2
+    assert len(result["unmapped"]) == 251
     assert result["source_errors"] == []
-    connect.assert_not_called()
+    assert sockets[0].sent.decode("ascii").count("\\n") == 252
+    assert sockets[1].sent.decode("ascii").count("\\n") == 3
 
 
 def test_collector_and_runner_store_team_cymru_graph_evidence_with_four_hour_cache():
