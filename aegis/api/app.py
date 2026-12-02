@@ -18,7 +18,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from .. import ai_analyst, config, db, diff, exclusions, graph, jobs, risk_engine, scope, sources
+from .. import ai_advanced, ai_analyst, config, db, diff, exclusions, graph, jobs, risk_engine, scope, sources
 
 
 class OrganizationCreate(BaseModel):
@@ -1000,7 +1000,7 @@ def create_app() -> FastAPI:
     @app.post("/api/ai/ask")
     def ai_ask(payload: AIQuestion, connection=Depends(get_db)):
         _org_or_404(connection, payload.org_id)
-        return ai_analyst.ask(connection, payload.org_id, payload.question)
+        return ai_advanced.ask_with_tools(connection, payload.org_id, payload.question)
 
     @app.post("/api/ai/explain/{finding_id}")
     def ai_explain(finding_id: int, connection=Depends(get_db)):
