@@ -1,374 +1,207 @@
-"""Utility for performing simple network scans.
-
-The module exposes :func:`run_network_scan` which accepts an IP address or
-hostname and performs a light port scan using either *naabu* (JSON output) or
-*nmap* (XML).  The function normalises the output into a list of dictionaries
-containing ``target``, ``port`` and ``state`` keys.
-
-The implementation is intentionally simple – it only cares about the
-information needed by the rest of the project and keeps external
-dependencies minimal.
-"""
-
+"""Bounded network scanning helpers."""
 from __future__ import annotations
 
-from dataclasses import dataclass
-from pathlib import Path
+import ipaddress
 import json
-import os
-import subprocess
 import shutil
+import subprocess
+import xml.etree.ElementTree as ET
+from itertools import islice
 from typing import Dict, List
 
-__all__ = [
-    "run_network_scan",
-    "detect_subnet",
-    "scan_subnet",
-    "run_scan",  # new orchestrator
-    "subfinder_scan",
-    "nmap_scan",
-    "sslscan_scan",
-    "dns_records_scan",
-    "traceroute_scan",
-]
 
 
-def _which(tool: str) -> Path | None:
-    """Return the full path to *tool* or ``None`` if it is not available."""
-    path = shutil.which(tool)
-    return Path(path) if path else None
+def _which(command: str) -> str | None:
+    return shutil.which(command)
 
 
-@dataclass
-class ScanResult:
-    target: str
-    port: str
-    state: str
-    service: str = ""
-
-
-def run_network_scan(target: str, timeout: int | None = None) -> List[Dict[str, str]]:
-    """Run a quick port scan against *target*.
-
-    Parameters
-    ----------
-    target:
-        IP address, hostname or URL to scan.
-    timeout:
-        Seconds to wait for the scan command. ``None`` means no timeout.
-    """
-
-    # Detect which scanner is available.
-    scanner = None
-    if _which("naabu"):
-        scanner = "naabu"
-    elif _which("nmap"):
-        scanner = "nmap"
-    else:
-        raise RuntimeError(
-            "Neither naabu nor nmap is installed – please install one to enable network scanning."
-        )
-
-    # Build command.
-    if scanner == "naabu":
-        cmd = ["naabu", "-host", target, "-j", "-"]
-    else:  # nmap
-        cmd = ["nmap", "-oX", "-", target]
-
+def _run_tool(
+    command: str,
+    arguments: list[str],
+    timeout: int | None = 30,
+    input_text: str | None = None,
+) -> str:
+    executable = _which(command)
+    if not executable:
+        raise FileNotFoundError(command)
+    bounded_timeout = 30 if timeout is None else max(1, min(int(timeout), 180))
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
-    except subprocess.TimeoutExpired as exc:  # pragma: no cover – defensive
-        raise RuntimeError(f"Network scan timed out after {timeout} seconds") from exc
-
-    if result.returncode != 0:
-        if os.getenv("AEGIS_DEBUG"):
-            print("[DEBUG] scan command output:")
-            print("stdout:\n", result.stdout)
-            print("stderr:\n", result.stderr)
-        raise RuntimeError(
-            f"Network scan failed (rc={result.returncode}): {result.stderr.strip()}"
+        result = subprocess.run(
+            [executable, *arguments],
+            input=input_text,
+            text=True,
+            capture_output=True,
+            timeout=bounded_timeout,
+            check=False,
         )
-
-    scans: List[ScanResult] = []
-
-    if scanner == "naabu":
-        for line in result.stdout.splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                entry = json.loads(line)
-            except json.JSONDecodeError as e:  # pragma: no cover – defensive
-                raise RuntimeError(f"Failed to parse naabu JSON output: {e}")
-            scans.append(
-                ScanResult(
-                    target=target,
-                    port=str(entry.get("port")),
-                    state=entry.get("status", "open"),
-                    service=entry.get("service", ""),
-                )
-            )
-    else:  # nmap
-        import xml.etree.ElementTree as ET
-
-        root = ET.fromstring(result.stdout)
-        for host in root.findall("./host"):
-            for port in host.findall("./ports/port"):
-                portid = port.get("portid")
-                state = (
-                    port.find("state").get("state")
-                    if port.find("state") is not None
-                    else "unknown"
-                )
-                service_elem = port.find("service")
-                svc_name = service_elem.get("name") if service_elem is not None else ""
-                scans.append(
-                    ScanResult(
-                        target=target,
-                        port=str(portid),
-                        state=state,
-                        service=svc_name,
-                    )
-                )
-
-    return [s.__dict__ for s in scans]
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"{command} timed out after {bounded_timeout}s") from exc
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or "").strip()
+        raise RuntimeError(f"{command} exited with status {result.returncode}: {detail[:500]}")
+    return result.stdout or ""
 
 
 def detect_subnet(cidr: str, max_hosts: int | None = None) -> str:
-    """Return a CIDR that is suitable for scanning.
-
-    Parameters
-    ----------
-    cidr:
-        Input network in CIDR notation. ``ipaddress.ip_network`` is used for
-        parsing and normalisation.
-    max_hosts:
-        When ``None`` the input is returned unchanged.  When a number is
-        supplied the network is truncated to a ``/24`` block if it contains
-        more hosts than ``max_hosts``.  The behaviour is intentionally simple
-        and deterministic: it always returns a ``/24`` subnet for oversized
-        networks.  This matches the expectations of the test suite.
-    """
-    import ipaddress
+    """Return a deterministic subnet with no more than max_hosts addresses."""
     network = ipaddress.ip_network(cidr, strict=False)
-    if max_hosts is None or network.num_addresses <= max_hosts:
+    if max_hosts is None:
         return str(network)
-    try:
-        # ``subnets`` returns a generator of subnets with the requested
-        # ``new_prefix``.  For oversized networks we pick the first one.
-        subnets = list(network.subnets(new_prefix=24))
-        return str(subnets[0])
-    except Exception:
+    if max_hosts < 1:
+        raise ValueError("max_hosts must be positive")
+    if network.num_addresses <= max_hosts:
         return str(network)
+    host_bits = max(0, (max_hosts - 1).bit_length())
+    new_prefix = max(network.prefixlen, network.max_prefixlen - host_bits)
+    if new_prefix <= network.prefixlen:
+        return str(network)
+    return str(next(network.subnets(new_prefix=new_prefix)))
 
 
-def _is_loopback(network: "ipaddress.IPv4Network") -> bool:
-    """Return ``True`` if the network overlaps with 127.0.0.0/8."""
-    import ipaddress
-    return any(addr in ipaddress.IPv4Network("127.0.0.0/8") for addr in network.hosts())
-
-
-def scan_subnet(subnet: str, max_hosts: int | None = None, timeout: int | None = None) -> List[Dict[str, str]]:
-    """Scan a network or host and return the aggregated results.
-
-    Parameters
-    ----------
-    subnet:
-        CIDR notation or single IP address.
-    max_hosts:
-        Optional limit on the number of hosts to scan.  If the network is
-        larger than this limit it is truncated using :func:`detect_subnet`.
-    timeout:
-        Passed directly to :func:`run_network_scan`.  ``0`` forces a timeout
-        and is used by the test suite to validate error handling.
-    """
-    import ipaddress
-    try:
-        network = ipaddress.ip_network(subnet, strict=False)
-    except Exception as exc:  # pragma: no cover – defensive
-        raise ValueError(f"Invalid network specifier {subnet!r}") from exc
-    if _is_loopback(network):
-        return []
-    truncated_cidr = detect_subnet(subnet, max_hosts)
-    truncated = ipaddress.ip_network(truncated_cidr, strict=False)
-    if truncated.num_addresses == 1:
-        return run_network_scan(str(truncated.network_address), timeout=timeout)
+def _parse_nmap_xml(payload: str) -> List[Dict[str, str]]:
     results: List[Dict[str, str]] = []
-    for host in truncated.hosts():
-        results.extend(run_network_scan(str(host), timeout=timeout))
-    return results
-
-
-# ---------------------------------------------------------------------------
-#  NEW: Helper functions for advanced reconnaissance
-# ---------------------------------------------------------------------------
-def _run_tool(tool: str, args: list[str], timeout: int | None = None) -> str:
-    """Run an external command and return its stdout.
-
-    If the executable is missing, an empty string is returned.  Errors are
-    silently swallowed so that optional scanners do not break the entire
-    pipeline.  ``AEGIS_DEBUG`` can be set to emit diagnostic output.
-    """
-    if not _which(tool):  # pragma: no cover – optional tool
-        return ""
-    cmd = [tool] + args
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
-    except subprocess.TimeoutExpired as exc:  # pragma: no cover – defensive
-        raise RuntimeError(f"{tool} timed out after {timeout} seconds") from exc
-    if result.returncode != 0:
-        if os.getenv("AEGIS_DEBUG"):
-            print(f"[DEBUG] {tool} returned non‑zero rc={result.returncode}")
-            print("stdout:\n", result.stdout)
-            print("stderr:\n", result.stderr)
-        return ""
-    return result.stdout
-
-
-def subfinder_scan(target: str, timeout: int | None = None) -> list[dict[str, str]]:
-    """Discover subdomains using *subfinder*.
-
-    Returns a list of dictionaries containing the discovered subdomain and
-    the original *target*.
-    """
-    output = _run_tool("subfinder", ["-silent", "-d", target, "-oJ"], timeout)
-    if not output:
-        return []
-    results: list[dict[str, str]] = []
-    for line in output.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            entry = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        results.append({"target": target, "subdomain": entry.get("domain", "")})
-    return results
-
-
-def nmap_scan(target: str, timeout: int | None = None) -> list[dict[str, str]]:
-    """Perform a lightweight Nmap service scan.
-
-    Parses the XML output into a list of port/service dictionaries.
-    """
-    output = _run_tool("nmap", ["-sV", "-oX", "-", target], timeout)
-    if not output:
-        return []
-    scans: list[ScanResult] = []
-    try:
-        import xml.etree.ElementTree as ET
-        root = ET.fromstring(output)
-    except Exception:  # pragma: no cover – defensive
-        return []
-    for host in root.findall("./host"):
+        root = ET.fromstring(payload or "<nmaprun />")
+    except ET.ParseError:
+        return results
+    for host in root.findall("host"):
+        address = host.find("address")
+        host_value = address.attrib.get("addr", "") if address is not None else ""
         for port in host.findall("./ports/port"):
-            portid = port.get("portid")
-            state = (
-                port.find("state").get("state") if port.find("state") is not None else "unknown"
-            )
-            service_elem = port.find("service")
-            svc_name = service_elem.get("name") if service_elem is not None else ""
-            scans.append(
-                ScanResult(
-                    target=target,
-                    port=str(portid),
-                    state=state,
-                    service=svc_name,
-                )
-            )
-    return [s.__dict__ for s in scans]
+            state = port.find("state")
+            if state is None or state.attrib.get("state") != "open":
+                continue
+            service = port.find("service")
+            results.append({
+                "host": host_value,
+                "port": port.attrib.get("portid", ""),
+                "protocol": port.attrib.get("protocol", ""),
+                "service": service.attrib.get("name", "") if service is not None else "",
+                "product": service.attrib.get("product", "") if service is not None else "",
+                "version": service.attrib.get("version", "") if service is not None else "",
+            })
+    return results
 
 
-def sslscan_scan(target: str, timeout: int | None = None) -> list[dict[str, str]]:
-    """Extract SSL/TLS certificate information.
+def run_network_scan(
+    target: str,
+    timeout: int | None = 30,
+) -> List[Dict[str, str]]:
+    """Run a bounded top-ports scan against one target."""
+    naabu = _which("naabu")
+    nmap = _which("nmap")
+    if naabu:
+        output = _run_tool(
+            "naabu",
+            ["-host", target, "-top-ports", "1000", "-json", "-silent"],
+            timeout,
+        )
+        results: List[Dict[str, str]] = []
+        for line in output.splitlines():
+            try:
+                item = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            results.append({
+                "host": str(item.get("host") or item.get("ip") or target),
+                "port": str(item.get("port") or ""),
+                "protocol": str(item.get("protocol") or "tcp"),
+                "service": str(item.get("service") or ""),
+                "product": "",
+                "version": "",
+            })
+        return results
+    if nmap:
+        output = _run_tool(
+            "nmap",
+            ["-Pn", "-n", "-sT", "--top-ports", "1000", "--max-retries", "1", "--open", "-oX", "-", target],
+            timeout,
+        )
+        return _parse_nmap_xml(output)
+    raise FileNotFoundError("Neither naabu nor nmap is installed")
 
-    Returns a list with a single dictionary containing the common name,
-    issuer and expiry date.  If the tool is missing or the output cannot be
-    parsed, an empty list is returned.
-    """
-    output = _run_tool("sslscan", ["--no-failed", target], timeout)
-    if not output:
-        return []
-    cn = issuer = expires = ""
-    for line in output.splitlines():
-        if line.startswith("Common Name:"):
-            cn = line.split(":", 1)[1].strip()
-        elif line.startswith("Issuer:"):
-            issuer = line.split(":", 1)[1].strip()
-        elif line.startswith("Expires:"):
-            expires = line.split(":", 1)[1].strip()
-        if cn and issuer and expires:
-            break
-    if not (cn and issuer and expires):
-        return []
-    return [{"target": target, "common_name": cn, "issuer": issuer, "expires": expires}]
+
+def scan_subnet(
+    subnet: str,
+    max_hosts: int | None = 256,
+    timeout: int | None = 30,
+) -> List[Dict[str, str]]:
+    """Scan at most 4096 hosts."""
+    limit = 256 if max_hosts is None else int(max_hosts)
+    if not 1 <= limit <= 4096:
+        raise ValueError("max_hosts must be between 1 and 4096")
+    requested = ipaddress.ip_network(subnet, strict=False)
+    bounded = ipaddress.ip_network(detect_subnet(str(requested), limit), strict=False)
+    hosts = [str(host) for host in islice(bounded.hosts(), limit)]
+    if bounded.num_addresses == 1:
+        hosts = [str(bounded.network_address)]
+    results: List[Dict[str, str]] = []
+    for host in hosts:
+        results.extend(run_network_scan(host, timeout=timeout))
+    return results
 
 
-def dns_records_scan(target: str, timeout: int | None = None) -> list[dict[str, str]]:
-    """Retrieve DNS records for *target* via ``dig``.
+def nmap_scan(
+    target: str,
+    timeout: int | None = 30,
+) -> List[Dict[str, str]]:
+    """Run a service/version scan with nmap."""
+    output = _run_tool(
+        "nmap", ["-Pn", "-n", "-sV", "--version-light", "--top-ports", "1000", "--max-retries", "1", "--open", "-oX", "-", target], timeout
+    )
+    return _parse_nmap_xml(output)
 
-    Parses the answer section and returns a list of dictionaries with the
-    record type and value.
-    """
-    output = _run_tool("dig", ["+nocmd", "+noall", "+answer", target], timeout)
-    if not output:
-        return []
-    records: list[dict[str, str]] = []
-    for line in output.splitlines():
-        parts = line.split()
-        if len(parts) < 5:
+
+def sslscan_scan(
+    target: str,
+    timeout: int | None = 30,
+) -> List[Dict[str, str]]:
+    """Run sslscan for one host."""
+    output = _run_tool("sslscan", ["--no-colour", "--no-failed", target], timeout)
+    return [{"host": target, "output": output[:20000]}] if output.strip() else []
+
+
+def dns_records_scan(
+    target: str,
+    timeout: int | None = 30,
+) -> List[Dict[str, str]]:
+    """Run a direct DNS query."""
+    output = _run_tool(
+        "dig", ["+time=3", "+tries=1", "+nocmd", "+noall", "+answer", target], timeout
+    )
+    return [{"host": target, "answer": line.strip()} for line in output.splitlines() if line.strip()]
+
+
+def traceroute_scan(
+    target: str,
+    timeout: int | None = 30,
+) -> List[Dict[str, str]]:
+    """Run traceroute."""
+    executable = _which("traceroute") or _which("tracepath")
+    if not executable:
+        raise FileNotFoundError("traceroute")
+    command = "traceroute" if executable.endswith("traceroute") else "tracepath"
+    args = ["-n", target] if command == "traceroute" else ["-n", target]
+    output = _run_tool(command, args, timeout)
+    return [{"host": target, "hop": line.strip()} for line in output.splitlines() if line.strip()]
+
+
+def run_scan(
+    target: str,
+    run_id: int | None = None,
+    timeout: int | None = 30,
+) -> list[dict[str, str]]:
+    """Run the active scanner suite."""
+    results: list[dict[str, str]] = []
+    for collector in (nmap_scan, sslscan_scan, dns_records_scan, traceroute_scan):
+        try:
+            results.extend(collector(target, timeout=timeout))
+        except FileNotFoundError:
             continue
-        name, ttl, cls, rtype, value = parts[:5]
-        records.append({"name": name, "type": rtype, "value": value})
-    return records
+    return results
 
 
-def traceroute_scan(target: str, timeout: int | None = None) -> list[dict[str, str]]:
-    """Perform a traceroute and return hop information.
-
-    Each hop is represented as a dictionary with the hop number and IP.
-    """
-    output = _run_tool("traceroute", ["-n", target], timeout)
-    if not output:
-        return []
-    hops: list[dict[str, str]] = []
-    for line in output.splitlines():
-        line = line.strip()
-        if not line or line.lower().startswith("traceroute"):
-            continue
-        parts = line.split()
-        if len(parts) < 2:
-            continue
-        hop = parts[0]
-        ip = parts[1]
-        hops.append({"hop": hop, "ip": ip})
-    return hops
-
-
-def run_scan(target: str, run_id: int | None = None, timeout: int | None = None) -> list[dict[str, str]]:
-    """Orchestrate all advanced network reconnaissance methods.
-
-    The function aggregates results from the sub‑tools, annotates each entry
-    with a ``source`` key and optionally attaches a ``run_id``.
-    """
-    all_results: list[dict[str, str]] = []
-    for entry in subfinder_scan(target, timeout):
-        entry["source"] = "subfinder"
-        all_results.append(entry)
-    for entry in nmap_scan(target, timeout):
-        entry["source"] = "nmap"
-        all_results.append(entry)
-    for entry in sslscan_scan(target, timeout):
-        entry["source"] = "sslscan"
-        all_results.append(entry)
-    for entry in dns_records_scan(target, timeout):
-        entry["source"] = "dig"
-        all_results.append(entry)
-    for entry in traceroute_scan(target, timeout):
-        entry["source"] = "traceroute"
-        all_results.append(entry)
-    if run_id is not None:
-        for entry in all_results:
-            entry["run_id"] = run_id
-    return all_results
+__all__ = [
+    "detect_subnet", "scan_subnet", "run_network_scan", "nmap_scan",
+    "sslscan_scan", "dns_records_scan", "traceroute_scan", "run_scan",
+]

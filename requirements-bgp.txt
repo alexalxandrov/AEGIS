@@ -1,0 +1,2 @@
+# Optional dependency for RIPE RIS MRT archive parsing
+pybgpkit-parser>=0.7.0

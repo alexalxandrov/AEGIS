@@ -1,60 +1,120 @@
-# README.md
-# AEGIS – Autonomous Edge Security System
+# AEGIS — Autonomous External Graph Intelligence System
 
-AEGIS is a lightweight, **agent‑based** reconnaissance framework written in Python.  It is designed to run locally on a single machine, scan a target IP or domain, and produce a structured set of observations that can be later fed into an LLM for analysis.
+AEGIS — локальная agentless EASM-система: пассивное обнаружение внешних активов, выбираемые оператором активные проверки, временной граф наблюдений, мониторинг изменений, объяснимые findings и локальный AI Analyst на Ollama.
 
-## Features
+Система работает со стороны оператора. На стороне организации не устанавливаются агенты, сенсоры или другое ПО. Данные и SQLite-хранилище остаются локальными; внешним службам отправляются только необходимые запросы к открытым источникам и разрешённым целям.
 
-* **Passive & active tentacles** – DNS, WHOIS, CT‑logs, port scan, TLS, HTTP, crawler.
-* **SQLite storage** – all assets, observations and findings are persisted in a single database file.
-* **Live console logs** – every step is printed to the terminal while it executes.
-* **Plan‑driven execution** – JSON plans describe a sequence of tentacles.
-* **Extensible** – add new tentacles by subclassing `BaseTentacle` and registering them.
-* **Unit‑tested** – a small test suite ensures core components work.
+## Основные принципы
 
-## Installation
+1. **Scope-first execution.** Активные сборщики разрешены только для активов с `VERIFIED` scope; проверка выполняется на уровне движка и runner непосредственно перед действием. Exclusions блокируют активную работу. Кандидаты и сторонние активы остаются доступны для пассивного обогащения.
+2. **Evidence-first.** Наблюдения хранят источник, время, confidence и ссылку/хэш доказательства. Повтор одинакового значения обновляет last_confirmed; новая запись появляется при изменении значения.
+3. **Passive first.** CT, DNS, локальные IP→ASN/RIR/GeoIP/NVD/EPSS/OSV snapshots и открытые репутационные feeds дают первичную картину. Сетевые источники с пользовательскими квотами и per-object lookup API удаляются или заменяются локальными выгрузками. Активные проверки включаются отдельно и дополнительно требуют `VERIFIED` scope.
+4. **LLM is not the source of truth.** Ollama анализирует нормализованные данные и цитирует реальные asset/observation/finding IDs. LLM не создаёт факты и не запускает сетевые действия.
+5. **Local-first, no Docker.** Python, SQLite, FastAPI, React/Vite и необязательная локальная Ollama. Для работы ядра не требуются Redis, облачная БД или платная подписка.
 
-```bash
-# clone the repo
-git clone https://github.com/yourorg/aegis
-cd aegis
-# create venv (optional but recommended)
-python3 -m venv .venv
-source .venv/bin/activate
-# install dependencies
-pip install -r requirements.txt
-# ensure required system libraries for dns & httpx are present
-```
+## Быстрый запуск
 
-## Usage
+Требуется Python 3.10+.
 
-```bash
-# Run a scan on a domain or IP
-python3 starter.py example.com
-```
+    git clone https://github.com/alexalxandrov/AEGIS.git
+    cd AEGIS
+    python3 -m venv .venv
+    source .venv/bin/activate
+    python -m pip install -r requirements.txt
+    python starter.py --sync-local-all-full
+    python starter.py example.com --no-llm
 
-The scan will run all built‑in tentacles sequentially.  Results are written to `data/aegis.db`.
+На Windows PowerShell активируйте окружение командой .venv\Scripts\Activate.ps1.
 
-## Extending the Engine
+Starter принимает несколько целей:
 
-To add a new tentacle:
-1. Create a new module in `aegis/tentacles/`.
-2. Subclass `BaseTentacle` and implement `run`.
-3. In `aegis/engine.py`, register the tentacle (e.g. in `__init__`).
-4. Add it to the default plan in `starter.py` if desired.
+    python starter.py 127.0.0.1 1.1.1.1 8.8.8.8 --no-llm
 
-## Testing
+По умолчанию выполняются только пассивные коллекторы. Для активных проверок используйте `--active`; каждый актив должен иметь `VERIFIED` scope. Добавление цели через аргумент или seed само по себе не подтверждает разрешение на активную проверку.
 
-```bash
-pytest
-```
+### Активные проверки
 
-The test suite covers the engine’s CRUD operations and a dummy tentacle.
+    python starter.py 127.0.0.1 --active --no-llm
 
-## Contributing
+Флаг `--active` выбирает активные щупальца, но не отменяет scope-контроль: движок запускает их только для активов, которые оператор явно отметил как `VERIFIED`. Статусы `CANDIDATE`, `THIRD_PARTY`, `OUT_OF_SCOPE` и активы из exclusions блокируют активные проверки. Само значение `VERIFIED` — операторская аттестация, а не автоматическое доказательство владения.
 
-Feel free to submit PRs.  Please follow the style guidelines and add tests for any new functionality.
+В активных модулях есть сетевые проверки. Перед запуском учитывайте лимиты, интенсивность и ограничения сетевых проверок в concept.txt и roadmap.txt.
 
----
+## Локальная конфигурация
 
-© 2026 AEGIS Contributors.  MIT License.
+- AEGIS_DATA — каталог БД и локальных данных (по умолчанию ./data).
+- AEGIS_HOST / AEGIS_PORT — адрес и порт локального API (по умолчанию 127.0.0.1:8000).
+- OLLAMA_URL — адрес локальной/домашней Ollama (по умолчанию http://127.0.0.1:11434).
+- AEGIS_MODEL — модель Ollama (по умолчанию gpt-oss:20b).
+- AEGIS_UA — честный User-Agent для HTTP-коллекторов.
+
+Не помещайте API-ключи, приватные данные или содержимое секретов в Git. Настройки секретов должны передаваться через окружение.
+
+## Единый AI-агент на Ollama
+
+`AI.py` и AI Analyst используют один runtime Ollama. При запуске агент ожидает доступности настроенной модели до 15 минут, прогревает её, затем выполняет циклы пассивного сбора и анализа. По умолчанию следующий цикл начинается через 15 минут.
+
+~~~bash
+python3 AI.py --help
+python3 AI.py --target example.org --once
+python3 AI.py --target example.org --interval 900
+~~~
+
+Цели должны быть явно переданы оператором либо заранее иметь `VERIFIED` scope в локальной базе. Для включения активных инструментов требуется `--allow-active`, а сама цель всё равно должна иметь `VERIFIED` scope. Без этого флага агент использует только пассивные сборщики и read-only инструменты AEGIS.
+
+Параметры Ollama остаются в существующих переменных `OLLAMA_URL` и `AEGIS_MODEL`; файл конфигурации и адрес подключения не изменяются скриптом агента. При удалённом Ollama endpoint агент только подключается к нему и не запускает там процессы.
+## Certificate intelligence
+
+AEGIS enriches selected CT logs with X.509 metadata and correlates SAN domains
+and IPs into the temporal graph. The scoped --collect-intel bundle combines
+DNS history, CT ingestion, TLS leaf retrieval, system trust-chain and hostname
+verification, expiry analysis, reverse DNS, local ASN/GeoIP enrichment and
+abuse.ch SSLBL SHA-1 correlation. TLS handshakes are restricted to public DNS
+A/AAAA endpoints for names inside explicit root domains; out-of-root SAN names
+are graph-only. OCSP/CRL URLs are catalogued but not queried automatically.
+
+See RUN.md for commands, scope behavior and evidence semantics.
+
+## Собственная история DNS и BGP
+
+Помимо snapshot-источников AEGIS умеет накапливать временную историю DNS и маршрутизации:
+
+- `--sync-dns-history` опрашивает A/AAAA/CNAME/NS/MX/TXT/SOA/CAA/SRV/DS/DNSKEY для заданного корневого домена, известных доменов из инвентаря и выбранного локального CT mirror. Сохраняются добавления/удаления записей, TTL, resolver и время; произвольного лимита на число имён или событий нет.
+- `--sync-bgp-ris` индексирует официальные RIPE RIS MRT update/RIB archives локальным BGPKIT parser. Фильтр обязательно задаётся через `--bgp-prefix`; история хранит BGP announcements/withdrawals, peer, AS path, origin ASN и URL архива. Синхронизация возобновляется по уже обработанным файлам; размер batch не обрезает общий набор.
+
+Для BGP-парсера установите дополнительную зависимость: `python -m pip install -r requirements-bgp.txt`.
+
+Примеры и ограничения приведены в [RUN.md](RUN.md). Эти сборщики используют открытые архивы/обычные DNS-запросы и не обходят ограничения или правила операторов источников.
+
+## Архитектура
+
+- aegis/db.py — SQLite schema, миграции, observations, очередь.
+- aegis/scope.py — состояния scope, exclusions и журнал активных решений.
+- aegis/engine.py — реестр и исполнитель планов щупалец.
+- aegis/runner.py / aegis/jobs.py — сбор источников, scan runs и фоновые задачи.
+- aegis/tentacles/local_vuln_db.py — локальные снимки NVD 2.0 и FIRST EPSS.
+- aegis/tentacles/local_ip_asn.py — локальная IPv4/IPv6 IPtoASN база.
+- aegis/tentacles/rir_stats.py — локальный индекс делегирования IPv4/IPv6/ASN по данным NRO/RIR.
+- aegis/tentacles/local_geoip.py — локальная DB-IP City Lite geolocation база (CC BY 4.0, обязательная атрибуция).
+- aegis/tentacles/local_osv_db.py — полная локальная OSV база по экосистемам и пакетам.
+- aegis/tentacles/ct_mirror.py — возобновляемое зеркало выбранных Certificate Transparency logs.
+- aegis/store.py, aegis/graph.py, aegis/diff.py — граф, история, изменения.
+- aegis/ai_analyst.py, aegis/digest.py — локальный аналитик и цитируемые дайджесты.
+- aegis/risk_engine.py — explainable risk scoring.
+- aegis/api/ — локальный FastAPI backend; web/ сохранён в репозитории, но разработка UI/сайта отложена.
+
+## Проверки
+
+    python -m pytest
+    npm --prefix web install
+    npm --prefix web run build
+
+Сейчас проект находится в активной фазе восстановления: IMPLEMENTATION_STATUS.md содержит проверенные несоответствия текущего кода концепции и последовательность исправлений. Не считайте отдельный успешный запуск starter подтверждением завершённости roadmap.
+
+## Документы проекта
+
+- concept.txt — архитектура, границы безопасности и продуктовые требования.
+- first_idea.txt — пользовательские сценарии и продуктовое видение.
+- competitors_analyse.txt — позиционирование и конкуренты.
+- roadmap.txt — фазы, критерии готовности и контрольные точки.
+- IMPLEMENTATION_STATUS.md — фактическое состояние реализации.

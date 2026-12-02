@@ -66,14 +66,14 @@ export function AssetDetailPanel({ assetId }: { assetId: number }) {
             </select>
             <input
               className="input flex-1 min-w-[8rem]"
-              placeholder="Note (optional)"
+              placeholder={selectedScope === "VERIFIED" ? "Authorization note (required)" : "Note (optional)"}
               value={note}
               onChange={(e) => setNote(e.target.value)}
             />
             <button
               type="button"
               className="btn-primary"
-              disabled={mutation.isPending}
+              disabled={mutation.isPending || (selectedScope === "VERIFIED" && !note.trim())}
               onClick={() => mutation.mutate()}
             >
               Apply

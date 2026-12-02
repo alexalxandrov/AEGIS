@@ -1,41 +1,57 @@
-"""CVE lookup using the NVD REST API.
+"""Offline NVD 2.0 query helpers.
 
-The :func:`lookup(product, version)` function retrieves CVE entries
-for the given *product* and *version*.  The implementation
-currently performs a keyword search in the NVD database and
-returns a list of CVE identifiers and short descriptions.
+All lookups read the local SQLite snapshot. Network access is only used by the
+explicit sync command in local_vuln_db; CPE/CVE lookups never call NVD APIs.
 """
+from __future__ import annotations
 
-import httpx
-import logging
+from . import local_vuln_db
 
-logger = logging.getLogger("aegis.tentacles.cve")
+# Kept as a compatibility marker for callers that previously displayed this
+# constant. It is intentionally not an HTTP endpoint.
+NVD_CVE_API = "local://nvd-2.0"
+CVSS_METRIC_ORDER = (
+    "cvssMetricV40",
+    "cvssMetricV31",
+    "cvssMetricV30",
+    "cvssMetricV2",
+)
 
-__all__ = ["lookup", "cve"]
 
-def lookup(product: str, version: str):
-    """Return CVE data for *product* and *version* using the NVD API."""
-    try:
-        query = f"{product}"
-        url = f"https://services.nvd.nist.gov/rest/json/cve/1.0?keyword={query}&resultsPerPage=200"
-        resp = httpx.get(url, timeout=30)
-        if resp.status_code != 200:
-            logger.warning("NVD API returned %s for product %s", resp.status_code, product)
-            return []
-        data = resp.json()
-        cve_list = []
-        for item in data.get("result", {}).get("CVE_Items", []):
-            cve_id = item.get("cve", {}).get("CVE_data_meta", {}).get("ID")
-            description = (
-                item.get("cve", {})
-                .get("description", {})
-                .get("description_data", [{}])[0]
-                .get("value")
-            )
-            cve_list.append({"id": cve_id, "description": description})
-        return cve_list
-    except Exception as exc:
-        logger.warning("CVE lookup error for %s %s: %s", product, version, exc)
-        return []
+def _validate_cpe(cpe: str) -> list[str]:
+    parts = str(cpe or "").strip().split(":")
+    if len(parts) != 13 or parts[:2] != ["cpe", "2.3"]:
+        raise ValueError("a well-formed CPE 2.3 name is required")
+    if any(parts[index] in {"", "*"} for index in (2, 3, 4, 5)):
+        raise ValueError("CPE part, vendor, product and version must be specified")
+    if any(any(ch.isspace() for ch in parts[index]) for index in (2, 3, 4, 5)):
+        raise ValueError("CPE components must not contain whitespace")
+    return parts
+
+
+def _extract_cve(item: dict) -> dict | None:
+    cve = item.get("cve") if isinstance(item, dict) else None
+    if not isinstance(cve, dict):
+        return None
+    # Shared parser is used by the importer; this wrapper preserves the old
+    # function signature for tests and integrations.
+    record = local_vuln_db._extract_cve(cve)
+    return record
+
+
+def lookup_cpe(cpe: str, results_per_page: int | None = None) -> dict:
+    """Find NVD CVEs using the local NVD snapshot; never make a network call."""
+    _validate_cpe(cpe)
+    return local_vuln_db.lookup_cpe(
+        cpe, results_per_page=results_per_page
+    )
+
+
+def lookup(product: str, version: str = ""):
+    """Search CVE descriptions already present in the local NVD snapshot."""
+    return local_vuln_db.lookup(product, version)
+
 
 cve = lookup
+
+__all__ = ["lookup", "lookup_cpe", "cve", "NVD_CVE_API"]

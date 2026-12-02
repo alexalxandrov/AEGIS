@@ -1,5 +1,6 @@
 """Пассивная проверка почтовой защиты домена: SPF, DMARC, DKIM-селекторы (частые)."""
 from . import dns as dnsmod
+from .. import config
 from ..tentacle import Tentacle
 
 DKIM_SELECTORS = ["google", "selector1", "selector2", "default", "k1", "s1", "dkim"]
@@ -14,15 +15,26 @@ class Email(Tentacle):
 
     @staticmethod
     def check(name):
-        out = {"spf": None, "dmarc": None, "dkim": []}
-        for v in dnsmod.resolve(name, "TXT")["values"]:
-            if v.strip('"').lower().startswith("v=spf1"):
-                out["spf"] = v.strip('"')
-        for v in dnsmod.resolve("_dmarc." + name, "TXT")["values"]:
-            if v.strip('"').lower().startswith("v=dmarc1"):
-                out["dmarc"] = v.strip('"')
+        def policy_record(query_name, prefix):
+            result = dnsmod.resolve(query_name, "TXT", config.DNS_RESOLVERS)
+            for value in result.get("values", []):
+                normalized = value.strip('"')
+                if normalized.lower().startswith(prefix):
+                    return normalized
+            errors = result.get("errors") or {}
+            # A timeout, NXDOMAIN or resolver failure is not evidence that a
+            # policy is absent. Only a completed TXT lookup can prove absence.
+            if any(error != "no_answer" for error in errors.values()):
+                return {"status": "unknown", "errors": errors}
+            return {"status": "missing"}
+
+        out = {
+            "spf": policy_record(name, "v=spf1"),
+            "dmarc": policy_record("_dmarc." + name, "v=dmarc1"),
+            "dkim": [],
+        }
         for sel in DKIM_SELECTORS:
-            if dnsmod.resolve(f"{sel}._domainkey.{name}", "TXT")["values"]:
+            if dnsmod.resolve(f"{sel}._domainkey.{name}", "TXT", config.DNS_RESOLVERS).get("values"):
                 out["dkim"].append(sel)
         return out
 

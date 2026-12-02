@@ -20,7 +20,10 @@ patched/mocked in the tests.
 
 from __future__ import annotations
 
+import ipaddress
 import logging
+import os
+import re
 import sqlite3
 from typing import Callable, Dict, List, Tuple
 import json
@@ -29,17 +32,17 @@ import time
 
 import aegis.store as store
 import aegis.sources as sources
-import aegis.scope as scope
 from aegis.tentacles import dns, ct, email, web, active_dns
 from aegis.tentacles import email as email_tentacle
-from aegis import config
-from . import scope
+from aegis import config, scope
 from aegis.tentacles import web as web_tentacle
-from aegis.wordlist import WORDS
+from aegis import wordlist
+from aegis import collectors
 # Additional stubs for the expanded feature set
-from aegis.tentacles import ti, passive_dns, whois, webscan, shodan, cve, subdomain
+from aegis.tentacles import ti, passive_dns, webscan, cve
 import shutil
 import urllib.request
+import urllib.parse
 
 # Simple logger configuration for debugging – not used by the tests directly.
 LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s %(message)s"
@@ -72,37 +75,54 @@ def _insert_asset(
     asset was freshly created.
     """
     cursor = conn.cursor()
+    raw_value = (value or "").strip()
+    if kind == "package":
+        normalized_value = raw_value
+    elif kind in {"cve_hint", "cve", "asn"}:
+        normalized_value = raw_value.upper()
+    else:
+        normalized_value = raw_value.lower().rstrip(".")
+    if kind == "asn":
+        # ASNs are case-insensitive identifiers but use canonical AS12345 form.
+        existing = conn.execute(
+            "SELECT id,value FROM asset WHERE org_id=? AND kind=? AND LOWER(value)=LOWER(?)",
+            (org_id, kind, normalized_value),
+        ).fetchone()
+        if existing:
+            if existing["value"] != normalized_value:
+                conflict = conn.execute(
+                    "SELECT 1 FROM asset WHERE org_id=? AND kind=? AND value=? AND id<>?",
+                    (org_id, kind, normalized_value, existing["id"]),
+                ).fetchone()
+                if not conflict:
+                    conn.execute(
+                        "UPDATE asset SET value=? WHERE id=?",
+                        (normalized_value, existing["id"]),
+                    )
+                    conn.commit()
+            return int(existing["id"]), False
     cursor.execute(
         "INSERT OR IGNORE INTO asset(org_id, kind, value, scope) VALUES(?,?,?,?)",
-        (org_id, kind, value, scope),
+        (org_id, kind, normalized_value, (scope or "CANDIDATE").upper()),
     )
+    is_new = cursor.rowcount == 1
     conn.commit()
-    cursor.execute("SELECT id FROM asset WHERE org_id=? AND kind=? AND value=?", (org_id, kind, value))
+    cursor.execute("SELECT id FROM asset WHERE org_id=? AND kind=? AND value=?", (org_id, kind, normalized_value))
     row = cursor.fetchone()
     asset_id = row["id"] if row else None
-    is_new = cursor.rowcount == 1
     return asset_id, is_new
 
 
-def _observe(conn: sqlite3.Connection, asset_id: int, name: str, key: str, value: str) -> bool:
-    """Record an observation for an asset.
-
-    The function returns ``True`` if the observation was newly inserted.
-    """
-    cursor = conn.cursor()
-    # Convert non-string values (e.g., dict, list) to JSON string
-    if not isinstance(value, str):
-        try:
-            value = json.dumps(value, sort_keys=True, ensure_ascii=False)
-        except Exception:
-            value = str(value)
-    cursor.execute(
-        "INSERT OR IGNORE INTO observation(asset_id, source, key, value) VALUES(?,?,?,?)",
-        (asset_id, name, key, value),
+def _observe(
+    conn: sqlite3.Connection, asset_id: int, name: str, key: str,
+    value: str, allow_empty: bool = True,
+) -> bool:
+    """Record a value only when it changes; identical polls refresh last_confirmed."""
+    changed = store.observe(
+        conn, asset_id, name, key, value, allow_empty=allow_empty
     )
     conn.commit()
-    # Determine if the observation was newly inserted
-    return cursor.rowcount == 1
+    return changed
 
 
 def cached_dns(name: str, rtype: str, resolvers: Tuple[str, ...]) -> dict:
@@ -119,6 +139,7 @@ def cached_dns(name: str, rtype: str, resolvers: Tuple[str, ...]) -> dict:
     receive the same object, satisfying the unit test that compares object
     identity.
     """
+    resolvers = tuple(resolvers or getattr(config, "DNS_RESOLVERS", ()))
     key = (name, rtype, resolvers)
     now = time.time()
     entry = _dns_cache.get(key)
@@ -128,10 +149,91 @@ def cached_dns(name: str, rtype: str, resolvers: Tuple[str, ...]) -> dict:
         ttl = getattr(_dns_resolver, "ttl", 300)
         if now - ts < ttl:
             return result
-    # Cache miss or expired
+    # Cache miss or expired. Negative DNS answers are cacheable, but
+    # transient resolver failures are not: retaining a timeout for the full
+    # TTL would hide a recovered resolver from subsequent scans.
     result = dns.resolve(name, rtype, resolvers)
-    _dns_cache[key] = (result, now)
+    errors = result.get("errors", {}) if isinstance(result, dict) else {}
+    hard_failure = any(
+        str(error).lower() not in {"no_answer", "nxdomain"}
+        for error in (errors or {}).values()
+    )
+    if not hard_failure:
+        _dns_cache[key] = (result, now)
+    else:
+        _dns_cache.pop(key, None)
     return result
+
+
+_CVE_HINT_RE = re.compile(r"^CVE-[0-9]{4}-[0-9]{4,}$", re.IGNORECASE)
+
+
+def _normalize_intel_hostname(value: object) -> str | None:
+    """Normalize a DNS hostname returned by public passive-intelligence sources."""
+    raw = str(value or "").strip().lower().rstrip(".")
+    if not raw or len(raw) > 253 or any(ch in raw for ch in ("@", "/", "\\", ":")):
+        return None
+    if raw.startswith("*.") or "*" in raw:
+        return None
+    try:
+        ipaddress.ip_address(raw)
+        return None
+    except ValueError:
+        pass
+    try:
+        normalized = raw.encode("idna").decode("ascii")
+    except UnicodeError:
+        return None
+    labels = normalized.split(".")
+    if len(labels) < 2:
+        return None
+    for label in labels:
+        if (
+            not label or len(label) > 63
+            or not label[0].isalnum() or not label[-1].isalnum()
+            or any(not (char.isalnum() or char == "-") for char in label)
+        ):
+            return None
+    return normalized
+def _expand_ip_intelligence_graph(
+    conn: sqlite3.Connection,
+    org_id: int,
+    ip_asset_id: int,
+    source_key: str,
+    payload: object,
+    stats: dict,
+) -> None:
+    """Turn passive IP intelligence into graph nodes linked to its evidence."""
+    if not isinstance(payload, dict):
+        return
+    observation = conn.execute(
+        """SELECT id FROM observation
+           WHERE asset_id=? AND source='intel' AND key=?
+           ORDER BY id DESC LIMIT 1""",
+        (ip_asset_id, source_key),
+    ).fetchone()
+    if not observation:
+        return
+    evidence_id = int(observation["id"])
+
+    if source_key == "local_ip2asn":
+        if payload.get("unmapped"):
+            return
+        try:
+            asn_number = int(payload.get("asn"))
+        except (TypeError, ValueError):
+            return
+        if not 1 <= asn_number <= 4294967295:
+            return
+        asn_id, created = _insert_asset(
+            conn, org_id, "asn", f"AS{asn_number}", scope="THIRD_PARTY"
+        )
+        if created:
+            stats["assets_new"] += 1
+        store.edge(
+            conn, ip_asset_id, asn_id, "local_ip2asn_origin_asn",
+            confidence=0.9, obs_ids=[evidence_id],
+        )
 
 
 def cached_email(email: str) -> List[dict]:
@@ -148,6 +250,11 @@ def cached_email(email: str) -> List[dict]:
     return result
 
 
+def _source_enabled(enabled_sources: set[str] | None, name: str) -> bool:
+    """None keeps legacy all-source behavior; a set is an exact selection."""
+    return enabled_sources is None or name in enabled_sources
+
+
 def _run_source_checks(
     conn: sqlite3.Connection,
     asset_id: int,
@@ -162,12 +269,33 @@ def _run_source_checks(
     brute: bool,
     wb: bool,
     log: Callable | None,
+    allow_active: bool = False,
+    enabled_sources: set[str] | None = None,
+    real_sources: bool = False,
 ):
     """Internal helper that performs source checks for a single asset.
 
     It returns a stats dict with ``obs_new`` and ``assets_new`` counts.
     """
-    stats: Dict[str, int] = {"obs_new": 0, "assets_new": 0}
+    stats: Dict[str, Any] = {"obs_new": 0, "assets_new": 0, "source_errors": []}
+
+    def source_failed(source_name: str, error: Exception, message: str) -> None:
+        stats["source_errors"].append({
+            "source": source_name,
+            "error": type(error).__name__,
+            "message": str(error)[:240],
+        })
+        logger.exception(message)
+
+    def record_collector_errors(result, fallback_source: str) -> None:
+        for item in getattr(result, "source_errors", []) or []:
+            if not isinstance(item, dict):
+                continue
+            stats["source_errors"].append({
+                "source": str(item.get("source") or fallback_source),
+                "error": str(item.get("error") or "SourceError"),
+                "message": str(item.get("message") or "collector reported a source error")[:240],
+            })
     # Retrieve the organization ID for the current asset; this is required when
     # inserting new assets such as IPs discovered during the probe.  The asset
     # table contains the ``org_id`` column, but the ``_run_source_checks`` helper
@@ -177,139 +305,180 @@ def _run_source_checks(
     org_row = cursor.fetchone()
     org_id = org_row["org_id"] if org_row else None
     asset = conn.execute("SELECT * FROM asset WHERE id=?", (asset_id,)).fetchone()
-    # Require active probe and log action
-    try:
-        scope.require_active(conn, asset_id, actor="operator", action="probe")
-    except Exception as e:
-        raise
-    if ip_fn:
+    # -- Certificate Transparency (passive) ---------------------------------
+    if ct_fn and _source_enabled(enabled_sources, "crt.sh"):
         try:
-            ip_res = ip_fn(value)
-            for item in ip_res:
-                if item.get("key") == "bgp" and isinstance(item.get("value"), dict):
-                    prefix = item["value"].get("prefix")
-                    if prefix:
-                        # For tests we only use the first IP in the prefix
-                        ip_addr = prefix.split("/")[0]
-                        aid, is_new = _insert_asset(conn, org_id, "ip", ip_addr, scope="THIRD_PARTY")
-                        if is_new:
-                            stats["assets_new"] += 1
-                        if _observe(conn, asset_id, "bgp", ip_addr, ip_addr):
-                            stats["obs_new"] += 1
-        except Exception as e:  # pragma: no cover - defensive
-            logger.exception("IP callback failed: %s", e)
-    # -- DOM callback (RDAP) -------------------------------------------------
-    if dom_fn:
-        try:
-            dom_res = dom_fn(value)
-            for item in dom_res:
-                if item.get("key") == "rdap" and isinstance(item.get("value"), dict):
-                    if _observe(conn, asset_id, "rdap", item["key"], item["value"]):
+            ct_res = ct_fn(conn, asset)
+            record_collector_errors(ct_res, "crt.sh")
+            ct_res = ct_res or []
+            ct_payloads: Dict[str, Any] = {}
+            for item in ct_res:
+                key = str(item.get("key") or "ct")
+                discovered = item.get("asset_value")
+                if discovered:
+                    host_payload = ct_payloads.setdefault(key, {})
+                    host_payload[str(discovered).lower().rstrip(".")] = item.get("value")
+                    discovered_id, is_new = _insert_asset(
+                        conn, org_id, "domain", discovered, scope="CANDIDATE"
+                    )
+                    if is_new:
+                        stats["assets_new"] += 1
+                    edge_created = conn.execute(
+                        "SELECT 1 FROM edge WHERE src=? AND dst=? AND rel=?",
+                        (asset_id, discovered_id, "certificate_name"),
+                    ).fetchone() is None
+                    store.edge(conn, asset_id, discovered_id, "certificate_name")
+                    if edge_created:
                         stats["obs_new"] += 1
-        except Exception as e:  # pragma: no cover - defensive
-            logger.exception("DOM probe failed for %s: %s", value, e)
-# -- CT callback -------------------------------------------------------
-        if ct_fn:
-            try:
-                ct_res = ct_fn(conn, asset)
-                for item in ct_res:
-                    if _observe(conn, asset_id, "ct", item.get("key"), item.get("value")):
-                        stats["obs_new"] += 1
-                    # Handle discovered domain from CT
-                    discovered = item.get("asset_value")
-                    if discovered:
-                        did, is_new = _insert_asset(conn, org_id, "domain", discovered, scope="VERIFIED")
-                        if is_new:
-                            stats["assets_new"] += 1
-                        # Insert edge if not present
-                        cursor.execute("INSERT OR IGNORE INTO edge(src, dst, rel) VALUES(?,?,?)", (asset_id, did, "resolves_to"))
-                        conn.commit()
-                        # Count edge insertion only if new
-                        if cursor.rowcount == 1:
-                            stats["obs_new"] += 1
-            except Exception as e:  # pragma: no cover - defensive
-                logger.exception("CT probe failed: %s", e)
-    # -- Email check --------------------------------------------------------
-    if email_fn:
+                else:
+                    if key not in ct_payloads:
+                        ct_payloads[key] = item.get("value")
+                    elif isinstance(ct_payloads[key], list):
+                        ct_payloads[key].append(item.get("value"))
+                    else:
+                        ct_payloads[key] = [ct_payloads[key], item.get("value")]
+
+            # One deterministic snapshot per source/key. Multiple certificate
+            # rows must not alternate under the same observation key.
+            for key, payload in ct_payloads.items():
+                if isinstance(payload, dict):
+                    payload = {host: payload[host] for host in sorted(payload)}
+                elif isinstance(payload, list):
+                    payload = sorted(
+                        payload,
+                        key=lambda value: json.dumps(
+                            value, sort_keys=True, ensure_ascii=False, default=str
+                        ),
+                    )
+                if _observe(conn, asset_id, "ct", key, payload):
+                    stats["obs_new"] += 1
+        except Exception as e:
+            source_failed("crt.sh", e, f"CT collection failed for {value}")
+
+    # -- Email policy checks (passive TXT lookups) -------------------------
+    if _source_enabled(enabled_sources, "email_policy") and email_fn is None:
+        email_fn = email_tentacle.check
+    if email_fn and _source_enabled(enabled_sources, "email_policy"):
         try:
             email_res = email_fn(value)
             for k, v in email_res.items():
                 if _observe(conn, asset_id, "email", k, v):
                     stats["obs_new"] += 1
         except Exception as e:  # pragma: no cover - defensive
-            logger.exception("Email check failed for %s: %s", value, e)
-    # -- Web probe ----------------------------------------------------------
-    if web_fn:
-            if web_fn:
-                try:
-                    web_res = web_fn(conn, asset)
-                    for k, v in web_res.items():
-                        if _observe(conn, asset_id, "web", k, v):
-                            stats["obs_new"] += 1
-                except Exception as e:
-                    logger.exception("Web probe failed for %s: %s", value, e)
-    # -- Brute‑force DNS lookup ---------------------------------------------
-    # Crawler
-    if crawler_fn:
+            source_failed("email_policy", e, f"Email check failed for {value}")
+    # -- Operator-selected bounded port scan -------------------------------
+    if allow_active and _source_enabled(enabled_sources, "network_scan"):
         try:
-            crawler_fn(conn, asset)
+            from .tentacles import network_scan
+            port_results = network_scan.run_network_scan(value)
+            if _observe(conn, asset_id, "network_scan", "ports", port_results, allow_empty=True):
+                stats["obs_new"] += 1
         except Exception as e:
-            logger.exception("Crawler failed for %s: %s", value, e)
-    # DNS query
-    if dns_fn:
-        dns_res = dns_fn(conn, asset)
-        for item in dns_res:
-            if isinstance(item.get("value"), list):
-                for ip in item["value"]:
-                    aid, is_new = _insert_asset(conn, org_id, "ip", ip, scope="THIRD_PARTY")
-                    if is_new:
-                        stats["assets_new"] += 1
-                    if _observe(conn, asset_id, "dns_A", ip, ip):
+            source_failed("network_scan", e, f"Network scan failed for {value}")
+
+    # -- Operator-selected active web probe ---------------------------------
+    if allow_active and _source_enabled(enabled_sources, "http_tls") and web_fn:
+        try:
+            web_res = web_fn(conn, asset)
+            if isinstance(web_res, dict):
+                web_items = web_res.items()
+            else:
+                web_items = ((item.get("key", "result"), item.get("value")) for item in web_res or [])
+            for k, v in web_items:
+                if _observe(conn, asset_id, "web", k, v):
+                    stats["obs_new"] += 1
+        except Exception as e:
+            source_failed("http_tls", e, f"Web probe failed for {value}")
+    # -- Brute‑force DNS lookup ---------------------------------------------
+    # Crawler (active; operator-selected)
+    if allow_active and _source_enabled(enabled_sources, "crawler"):
+        try:
+            if crawler_fn is not None:
+                crawler_fn(conn, asset)
+            else:
+                from .tentacles.crawler import CrawlerTentacle
+                pages = CrawlerTentacle(None).run(value)
+                for key, page_data in pages.items():
+                    if _observe(conn, asset_id, "crawler", key, page_data):
                         stats["obs_new"] += 1
-        else:
-            # Perform a minimal active DNS lookup
-            ips = active_dns.query_domain(value)
-            for ip in ips:
-                aid, is_new = _insert_asset(conn, org_id, "ip", ip, scope="THIRD_PARTY")
+        except Exception as e:
+            source_failed("crawler", e, f"Crawler failed for {value}")
+    # DNS A lookup is passive inventory enrichment, not a port/service probe.
+    # It runs for every domain seed even when no custom DNS callback is supplied.
+    if _source_enabled(enabled_sources, "dns"):
+        try:
+            dns_result = cached_dns(
+                value, "A", tuple(getattr(config, "DNS_RESOLVERS", ()))
+            )
+            for ip in dns_result.get("values", []):
+                ip_asset_id, is_new = _insert_asset(
+                    conn, org_id, "ip", ip, scope="THIRD_PARTY"
+                )
                 if is_new:
                     stats["assets_new"] += 1
                 if _observe(conn, asset_id, "dns_A", ip, ip):
                     stats["obs_new"] += 1
-        if brute:
-            try:
-                # Brute‑force DNS lookup
-                for word in WORDS:
-                    sub = f"{word}.{value}"
-                    print(f"Brute resolving {sub}")
-                    try:
-                        res = dns.resolve(sub, "A")
-                        print("dns.resolve returned", res)
-                        if res.get("values"):
-                            aid, is_new = _insert_asset(conn, org_id, "domain", sub, scope="VERIFIED")
-                            if is_new:
-                                stats["assets_new"] += 1
-                            if _observe(conn, aid, "dns_brute", "A", sub):
-                                stats["obs_new"] += 1
-                    except Exception:
-                        continue
-            except Exception as e:  # pragma: no cover - defensive
-                logger.exception("Brute DNS failed for %s: %s", value, e)
-            try:
-                dns.resolve(value, "A")
-            except Exception:
-                pass
-    
-    if wb:
+                store.edge(conn, asset_id, ip_asset_id, "resolves_to")
+        except Exception:
+            source_failed("dns", RuntimeError("DNS resolver failure"), f"Passive DNS resolution failed for {value}")
+
+    # Optional passive DNS record collection. A/AAAA values become IP assets;
+    # all other record types remain observations on the queried domain.
+    if dns_fn and _source_enabled(enabled_sources, "dns"):
         try:
-            hosts = wayback.hosts(value)
-            for host in hosts:
-                aid, is_new = _insert_asset(conn, org_id, "domain", host, scope="VERIFIED")
-                if is_new:
-                    stats["assets_new"] += 1
-                if _observe(conn, aid, "wayback", "hosts", host):
-                    stats["obs_new"] += 1
-        except Exception as e:  # pragma: no cover - defensive
-            logger.exception("Wayback failed for %s: %s", value, e)
+            dns_res = dns_fn(conn, asset)
+            record_collector_errors(dns_res, "dns")
+            dns_res = dns_res or []
+            for item in dns_res:
+                key = str(item.get("key") or "dns")
+                value_data = item.get("value")
+                if key.lower() in {"a", "dns_a", "aaaa", "dns_aaaa"}:
+                    values = value_data if isinstance(value_data, list) else [value_data]
+                    record_key = "dns_AAAA" if "aaaa" in key.lower() else "dns_A"
+                    for ip in values:
+                        if not ip:
+                            continue
+                        try:
+                            import ipaddress
+                            parsed_ip = ipaddress.ip_address(str(ip).strip())
+                        except ValueError:
+                            continue
+                        if (record_key == "dns_AAAA") != (parsed_ip.version == 6):
+                            continue
+                        normalized_ip = str(parsed_ip)
+                        ip_asset_id, is_new = _insert_asset(
+                            conn, org_id, "ip", normalized_ip, scope="THIRD_PARTY"
+                        )
+                        if is_new:
+                            stats["assets_new"] += 1
+                        if _observe(conn, asset_id, record_key, normalized_ip, normalized_ip):
+                            stats["obs_new"] += 1
+                        store.edge(conn, asset_id, ip_asset_id, "resolves_to")
+                elif value_data not in (None, [], {}, ""):
+                    if _observe(conn, asset_id, "dns", key, value_data):
+                        stats["obs_new"] += 1
+        except Exception as e:
+            source_failed("dns", e, f"Passive DNS record collection failed for {value}")
+
+    if brute and allow_active and (_source_enabled(enabled_sources, "dns_brute") or _source_enabled(enabled_sources, "dns")):
+        try:
+            for word in wordlist.WORDS:
+                sub = f"{word}.{value}"
+                try:
+                    result = dns.resolve(sub, "A")
+                    if result.get("values"):
+                        discovered_id, is_new = _insert_asset(
+                            conn, org_id, "domain", sub, scope="CANDIDATE"
+                        )
+                        if is_new:
+                            stats["assets_new"] += 1
+                        store.edge(conn, asset_id, discovered_id, "has_subdomain")
+                        if _observe(conn, discovered_id, "dns_brute", "A", result["values"]):
+                            stats["obs_new"] += 1
+                except Exception:
+                    continue
+        except Exception as e:
+            source_failed("dns_brute", e, f"Brute DNS failed for {value}")
 
         # ------------------------------------------------------------------
         # Generic probe – simply record that a probe was attempted.  The
@@ -326,31 +495,39 @@ def _run_source_checks(
     # ------------------------------------------------------------------
     try:
         # Threat‑intelligence lookup – domain level
-        ti_data = ti.query_domain(value)
+        ti_data = ti.query_domain(value) if real_sources and _source_enabled(enabled_sources, "threat_intel") else None
         if ti_data:
-            _observe(conn, asset_id, "ti_domain", "data", ti_data)
-            stats["obs_new"] += 1
+            if _observe(conn, asset_id, "ti_domain", "data", ti_data):
+                stats["obs_new"] += 1
     except Exception:
-        logger.exception("TI domain lookup failed for %s", value)
+        source_failed("threat_intel", RuntimeError("threat intelligence lookup failed"), f"TI domain lookup failed for {value}")
 
     try:
         # Passive DNS – resolve domain to IPs
-        ips = passive_dns.lookup(value)
+        ips = passive_dns.lookup(value) if real_sources and _source_enabled(enabled_sources, "passive_dns") else []
         if ips:
             for ip in ips:
-                _observe(conn, asset_id, "dns_passive", "ip", ip)
-                stats["obs_new"] += 1
+                if _observe(conn, asset_id, "dns_passive", "ip", ip):
+                    stats["obs_new"] += 1
     except Exception:
-        logger.exception("Passive DNS lookup failed for %s", value)
+        source_failed("passive_dns", RuntimeError("passive DNS lookup failed"), f"Passive DNS lookup failed for {value}")
 
-    try:
-        # Web technology scan – placeholder
-        tech = webscan.scan(value)
-        if tech:
-            _observe(conn, asset_id, "web_tech", "data", tech)
-            stats["obs_new"] += 1
-    except Exception:
-        logger.exception("Web scan failed for %s", value)
+    if allow_active and _source_enabled(enabled_sources, "http_tls") and web_fn is None:
+        # Use the project's evidence-oriented HTTP/TLS probes. They record only
+        # response metadata and certificate facts; response bodies are not stored.
+        try:
+            https = web_tentacle.probe_https(value)
+            http = https.get("http")
+            tls = https.get("tls")
+            if http is not None and _observe(conn, asset_id, "web", "http_443", http):
+                stats["obs_new"] += 1
+            if tls is not None and _observe(conn, asset_id, "web", "tls", tls):
+                stats["obs_new"] += 1
+            http80 = web_tentacle.probe_http(value)
+            if http80 is not None and _observe(conn, asset_id, "web", "http_80", http80):
+                stats["obs_new"] += 1
+        except Exception as e:
+            source_failed("http_tls", e, f"HTTP/TLS probe failed for {value}")
 
     return stats
 
@@ -369,8 +546,11 @@ def run_org(
     wb: bool = False,
     limit: int | None = None,
     log: Callable | None = None,
+    allow_active: bool = False,
+    real_sources: bool = False,
+    enabled_sources: set[str] | None = None,
 ):
-    """Probe all assets belonging to *org_name*.
+    """Collect data for assets belonging to *org_name*. Active probes are opt-in.
 
     The function supports optional callbacks for CT, DNS, IP, DOM, email and web
     probes.  It iterates over the organization's assets, performs source
@@ -381,18 +561,55 @@ def run_org(
     cur.execute("SELECT id FROM organization WHERE name=?", (org_name,))
     org_row = cur.fetchone()
     if not org_row:
-        return {"obs_new": 0, "assets_new": 0}
+        return {"obs_new": 0, "assets_new": 0, "source_errors": []}
     org_id = org_row["id"]
+    if real_sources:
+        if _source_enabled(enabled_sources, "crt.sh") and ct_fn is None:
+            ct_fn = lambda _conn, asset: collectors.certificate_names(asset["value"])
+        if _source_enabled(enabled_sources, "dns") and dns_fn is None:
+            dns_fn = lambda _conn, asset: collectors.dns_records(asset["value"])
+    # Seeds are the operator's inventory entry point. Materialize them before
+    # collection, without promoting unverified seeds into active scope.
+    for seed_row in cur.execute(
+        "SELECT kind,value,verified FROM seed WHERE org_id=?", (org_id,)
+    ).fetchall():
+        seed_scope = "VERIFIED" if seed_row["verified"] else "CANDIDATE"
+        _insert_asset(conn, org_id, seed_row["kind"], seed_row["value"], seed_scope)
+    # Passive enrichment iterates over the complete persisted inventory.
+    # The legacy limit parameter is reserved for operator-selected active work.
     assets = cur.execute(
-        "SELECT id, kind, value, scope FROM asset WHERE org_id=?", (org_id,)
+        "SELECT id, kind, value, scope FROM asset WHERE org_id=? ORDER BY id", (org_id,)
     ).fetchall()
-    total_stats: Dict[str, int] = {"obs_new": 0, "assets_new": 0}
+    total_stats: Dict[str, Any] = {"obs_new": 0, "assets_new": 0, "source_errors": []}
     for asset_row in assets:
         asset_id, kind, value, asset_scope = asset_row["id"], asset_row["kind"], asset_row["value"], asset_row["scope"]
-        if asset_scope != "VERIFIED":
-                continue
+        if kind == "ip":
+            continue
         if kind != "domain":
             continue
+        active_allowed = False
+        if allow_active:
+            try:
+                scope.require_active(
+                    conn, asset_id, actor="runner", action="domain_active_probes"
+                )
+                active_allowed = True
+            except scope.ScopeDenied as exc:
+                total_stats["active_scope_denied"] = total_stats.get("active_scope_denied", 0) + 1
+                selected_active = (
+                    set(enabled_sources) if enabled_sources is not None
+                    else {"network_scan", "http_tls", "crawler", "dns_brute"}
+                )
+                for source_name in sorted(
+                    selected_active & {"network_scan", "http_tls", "crawler", "dns_brute"}
+                ):
+                    total_stats["source_errors"].append({
+                        "source": source_name,
+                        "error": "ScopeDenied",
+                        "message": str(exc)[:240],
+                        "asset": value,
+                    })
+
         stats = _run_source_checks(
             conn,
             asset_id,
@@ -407,9 +624,802 @@ def run_org(
             brute,
             wb,
             log,
+            allow_active=active_allowed,
+            enabled_sources=enabled_sources,
+            real_sources=real_sources,
         )
         total_stats["obs_new"] += stats["obs_new"]
         total_stats["assets_new"] += stats["assets_new"]
+        total_stats["source_errors"].extend(stats.get("source_errors", []))
+
+        # Active network scans retain an explicit per-run work budget. Passive
+    # local IP/ASN/RIR enrichment below always consumes the full IP inventory.
+    if allow_active and _source_enabled(enabled_sources, "network_scan"):
+        ip_rows = cur.execute(
+            "SELECT id,value FROM asset WHERE org_id=? AND kind='ip' ORDER BY id",
+            (org_id,),
+        ).fetchall()
+        active_ip_rows = (
+            ip_rows[:max(0, int(limit))] if limit is not None else ip_rows
+        )
+        for ip_row in active_ip_rows:
+            try:
+                scope.require_active(
+                    conn,
+                    int(ip_row["id"]),
+                    actor="runner",
+                    action="network_scan",
+                )
+            except scope.ScopeDenied as exc:
+                total_stats["active_scope_denied"] = total_stats.get("active_scope_denied", 0) + 1
+                total_stats["source_errors"].append({
+                    "source": "network_scan",
+                    "error": "ScopeDenied",
+                    "message": str(exc)[:240],
+                    "asset": str(ip_row["value"]),
+                })
+                continue
+            try:
+                from .tentacles import network_scan
+                port_results = network_scan.run_network_scan(ip_row["value"])
+                if _observe(conn, ip_row["id"], "network_scan", "ports", port_results, allow_empty=True):
+                    total_stats["obs_new"] += 1
+            except Exception as exc:
+                total_stats["source_errors"].append({
+                    "source": "network_scan",
+                    "error": type(exc).__name__,
+                    "message": str(exc)[:240],
+                })
+                logger.exception("Network scan failed for IP %s", ip_row["value"])
+        total_stats["network_scan_checked"] = len(active_ip_rows)
+
+    # Local IP-to-ASN matching is an indexed SQLite lookup. No IP is
+    # transmitted to a public service and no per-scan provider quota applies.
+    if real_sources and _source_enabled(enabled_sources, "local_ip2asn"):
+        local_ip_rows = conn.execute(
+            "SELECT id,value FROM asset WHERE org_id=? AND kind='ip' ORDER BY id",
+            (org_id,),
+        ).fetchall()
+        if not local_ip_rows:
+            total_stats.setdefault("source_skipped", []).append("local_ip2asn")
+        else:
+            try:
+                result = collectors.local_ip_asn_mappings(
+                    [row["value"] for row in local_ip_rows]
+                )
+                for error in getattr(result, "source_errors", []) or []:
+                    if isinstance(error, dict):
+                        total_stats["source_errors"].append({
+                            "source": str(error.get("source") or "local_ip2asn"),
+                            "error": str(error.get("error") or "SourceError"),
+                            "message": str(error.get("message") or "Local IP-to-ASN lookup failed")[:240],
+                        })
+                ip_id_by_value = {str(row["value"]): int(row["id"]) for row in local_ip_rows}
+                for item in result:
+                    ip_value = str(item.get("asset_value") or "")
+                    ip_id = ip_id_by_value.get(ip_value)
+                    value_payload = item.get("value")
+                    if ip_id is None or not isinstance(value_payload, dict):
+                        continue
+                    if _observe(
+                        conn, ip_id, "intel", "local_ip2asn",
+                        value_payload, allow_empty=True,
+                    ):
+                        total_stats["obs_new"] += 1
+                    _expand_ip_intelligence_graph(
+                        conn, org_id, ip_id, "local_ip2asn", value_payload, total_stats
+                    )
+                total_stats["local_ip2asn_checked"] = len(local_ip_rows)
+            except Exception as exc:
+                total_stats["source_errors"].append({
+                    "source": "local_ip2asn", "error": type(exc).__name__,
+                    "message": str(exc)[:240],
+                })
+                logger.exception("Local IP-to-ASN lookup failed")
+
+    # Local RIR allocation data provides registry/country/status evidence
+    # for every public inventory IP without per-address network requests.
+    if real_sources and _source_enabled(enabled_sources, "local_rir_stats"):
+        rir_ip_rows = conn.execute(
+            "SELECT id,value FROM asset WHERE org_id=? AND kind='ip' ORDER BY id",
+            (org_id,),
+        ).fetchall()
+        if not rir_ip_rows:
+            total_stats.setdefault("source_skipped", []).append("local_rir_stats")
+        else:
+            try:
+                rir_result = collectors.local_rir_stats_mappings(
+                    [row["value"] for row in rir_ip_rows]
+                )
+                for error in getattr(rir_result, "source_errors", []) or []:
+                    if isinstance(error, dict):
+                        total_stats["source_errors"].append({
+                            "source": str(error.get("source") or "local_rir_stats"),
+                            "error": str(error.get("error") or "SourceError"),
+                            "message": str(error.get("message") or "Local RIR lookup failed")[:240],
+                        })
+                ip_id_by_value = {str(row["value"]): int(row["id"]) for row in rir_ip_rows}
+                for item in rir_result:
+                    ip_value = str(item.get("asset_value") or "")
+                    ip_id = ip_id_by_value.get(ip_value)
+                    payload = item.get("value")
+                    if ip_id is None or not isinstance(payload, dict):
+                        continue
+                    if _observe(
+                        conn, ip_id, "rir_stats", "allocation", payload,
+                        allow_empty=True,
+                    ):
+                        total_stats["obs_new"] += 1
+                total_stats["local_rir_stats_checked"] = len(rir_ip_rows)
+            except Exception as exc:
+                total_stats["source_errors"].append({
+                    "source": "local_rir_stats", "error": type(exc).__name__,
+                    "message": str(exc)[:240],
+                })
+                logger.exception("Local RIR allocation lookup failed")
+
+    # Local DB-IP City Lite enrichment adds approximate country/region/city
+    # and coordinates without sending inventory IPs to a geolocation API.
+    if real_sources and _source_enabled(enabled_sources, "local_geoip"):
+        geo_ip_rows = conn.execute(
+            "SELECT id,value FROM asset WHERE org_id=? AND kind='ip' ORDER BY id",
+            (org_id,),
+        ).fetchall()
+        if not geo_ip_rows:
+            total_stats.setdefault("source_skipped", []).append("local_geoip")
+        else:
+            try:
+                geo_result = collectors.local_geoip_mappings(
+                    [row["value"] for row in geo_ip_rows]
+                )
+                for error in getattr(geo_result, "source_errors", []) or []:
+                    if isinstance(error, dict):
+                        total_stats["source_errors"].append({
+                            "source": str(error.get("source") or "local_geoip"),
+                            "error": str(error.get("error") or "SourceError"),
+                            "message": str(error.get("message") or "Local GeoIP lookup failed")[:240],
+                        })
+                ip_id_by_value = {str(row["value"]): int(row["id"]) for row in geo_ip_rows}
+                for item in geo_result:
+                    ip_value = str(item.get("asset_value") or "")
+                    ip_id = ip_id_by_value.get(ip_value)
+                    payload = item.get("value")
+                    if ip_id is None or not isinstance(payload, dict):
+                        continue
+                    if _observe(
+                        conn, ip_id, "geoip", "geolocation", payload,
+                        allow_empty=True,
+                    ):
+                        total_stats["obs_new"] += 1
+                total_stats["local_geoip_checked"] = len(geo_ip_rows)
+            except Exception as exc:
+                total_stats["source_errors"].append({
+                    "source": "local_geoip", "error": type(exc).__name__,
+                    "message": str(exc)[:240],
+                })
+                logger.exception("Local GeoIP lookup failed")
+
+    # Optional NVD enrichment is a separate passive source. It consumes only
+    # CPE hints already stored by the public IP-intelligence collector; it
+    # never scans hosts or promotes a CVE match to a confirmed finding.
+    if real_sources and _source_enabled(enabled_sources, "nvd"):
+        cpe_rows = conn.execute(
+            """SELECT id,value FROM asset
+               WHERE org_id=? AND kind='cpe_hint' ORDER BY id""",
+            (org_id,),
+        ).fetchall()
+        if not cpe_rows:
+            total_stats.setdefault("source_skipped", []).append("nvd")
+        else:
+            total_stats["nvd_checked"] = 0
+            total_stats["nvd_cached"] = 0
+            for cpe_row in cpe_rows:
+                cached = conn.execute(
+                    """SELECT id,last_confirmed FROM observation
+                       WHERE asset_id=? AND source='nvd' AND key='cves'
+                       ORDER BY id DESC LIMIT 1""",
+                    (cpe_row["id"],),
+                ).fetchone()
+                now = time.time()
+                if (
+                    cached is not None
+                    and cached["last_confirmed"] is not None
+                    and now - float(cached["last_confirmed"]) < 86400
+                ):
+                    total_stats["nvd_cached"] += 1
+                    continue
+
+                try:
+                    result = collectors.cpe_vulnerabilities(cpe_row["value"])
+                    for error in getattr(result, "source_errors", []) or []:
+                        if not isinstance(error, dict):
+                            continue
+                        total_stats["source_errors"].append({
+                            "source": str(error.get("source") or "nvd"),
+                            "error": str(error.get("error") or "SourceError"),
+                            "message": str(error.get("message") or "NVD lookup failed")[:240],
+                            "asset": cpe_row["value"],
+                        })
+
+                    for item in result:
+                        key = str(item.get("key") or "cves")
+                        if _observe(
+                            conn, cpe_row["id"], "nvd", key, item.get("value"),
+                            allow_empty=True,
+                        ):
+                            total_stats["obs_new"] += 1
+
+                        if key != "cves":
+                            continue
+                        observation = conn.execute(
+                            """SELECT id FROM observation
+                               WHERE asset_id=? AND source='nvd' AND key='cves'
+                               ORDER BY id DESC LIMIT 1""",
+                            (cpe_row["id"],),
+                        ).fetchone()
+                        if not observation:
+                            continue
+                        evidence_id = int(observation["id"])
+                        payload = item.get("value")
+                        if not isinstance(payload, dict):
+                            continue
+                        for vulnerability in (payload.get("items") or []):
+                            if not isinstance(vulnerability, dict):
+                                continue
+                            cve_id_value = str(vulnerability.get("id") or "").strip().upper()
+                            if not _CVE_HINT_RE.fullmatch(cve_id_value):
+                                continue
+                            cve_asset_id, created = _insert_asset(
+                                conn, org_id, "cve_hint", cve_id_value,
+                                scope="THIRD_PARTY",
+                            )
+                            if created:
+                                total_stats["assets_new"] += 1
+                            store.edge(
+                                conn, cpe_row["id"], cve_asset_id, "nvd_cve_match",
+                                confidence=0.7, obs_ids=[evidence_id],
+                            )
+                    total_stats["nvd_checked"] += 1
+                except Exception as e:
+                    total_stats["source_errors"].append({
+                        "source": "nvd",
+                        "error": type(e).__name__,
+                        "message": str(e)[:240],
+                        "asset": cpe_row["value"],
+                    })
+                    logger.exception("NVD CPE enrichment failed for %s", cpe_row["value"])
+
+    # Public CVE intelligence is attached only to pre-existing CVE hints.
+    # EPSS is a prioritization probability, not proof of exploitability.
+    if real_sources and _source_enabled(enabled_sources, "vuln_intel"):
+        cve_rows = conn.execute(
+            """SELECT id,value FROM asset
+               WHERE org_id=? AND kind IN ('cve_hint','cve') ORDER BY id""",
+            (org_id,),
+        ).fetchall()
+        due_rows = []
+        for cve_row in cve_rows:
+            cached = conn.execute(
+                """SELECT last_confirmed FROM observation
+                   WHERE asset_id=? AND source='vuln_intel' AND key='enrichment'
+                   ORDER BY id DESC LIMIT 1""",
+                (cve_row["id"],),
+            ).fetchone()
+            if cached is None or cached["last_confirmed"] is None or time.time() - float(cached["last_confirmed"]) >= 86400:
+                due_rows.append(cve_row)
+            else:
+                total_stats["vuln_intel_cached"] = total_stats.get("vuln_intel_cached", 0) + 1
+        if not cve_rows:
+            total_stats.setdefault("source_skipped", []).append("vuln_intel")
+        elif due_rows:
+            try:
+                result = collectors.vulnerability_enrichment([row["value"] for row in due_rows])
+                for error in getattr(result, "source_errors", []) or []:
+                    if isinstance(error, dict):
+                        total_stats["source_errors"].append({
+                            "source": str(error.get("source") or "vuln_intel"),
+                            "error": str(error.get("error") or "SourceError"),
+                            "message": str(error.get("message") or "vulnerability lookup failed")[:240],
+                            "asset": error.get("cve"),
+                        })
+                id_by_cve = {str(row["value"]).upper(): int(row["id"]) for row in due_rows}
+                for item in result:
+                    cve_value = str(item.get("asset_value") or "").upper()
+                    target_id = id_by_cve.get(cve_value)
+                    if target_id is None:
+                        continue
+                    if _observe(conn, target_id, "vuln_intel", "enrichment", item.get("value"), allow_empty=True):
+                        total_stats["obs_new"] += 1
+                    total_stats["vuln_intel_checked"] = total_stats.get("vuln_intel_checked", 0) + 1
+            except Exception as exc:
+                total_stats["source_errors"].append({
+                    "source": "vuln_intel", "error": type(exc).__name__,
+                    "message": str(exc)[:240],
+                })
+                logger.exception("Public CVE enrichment failed")
+
+    # Local OSV snapshot checks run only when package inventory is present.
+    # Values must be package URLs (pkg:...) or recognized package identifiers.
+    if real_sources and _source_enabled(enabled_sources, "osv_packages"):
+        package_rows = conn.execute(
+            """SELECT id,value FROM asset WHERE org_id=? AND kind='package'
+               ORDER BY id""",
+            (org_id,),
+        ).fetchall()
+        due_packages = []
+        for package_row in package_rows:
+            cached = conn.execute(
+                """SELECT last_confirmed FROM observation
+                   WHERE asset_id=? AND source='osv' AND key='package_vulnerabilities'
+                   ORDER BY id DESC LIMIT 1""",
+                (package_row["id"],),
+            ).fetchone()
+            if (
+                cached is None or cached["last_confirmed"] is None
+                or time.time() - float(cached["last_confirmed"]) >= 86400
+            ):
+                due_packages.append(package_row)
+            else:
+                total_stats["osv_cached"] = total_stats.get("osv_cached", 0) + 1
+        if not package_rows:
+            total_stats.setdefault("source_skipped", []).append("osv_packages")
+        elif due_packages:
+            try:
+                result = collectors.osv_package_vulnerabilities(
+                    [row["value"] for row in due_packages]
+                )
+                for error in getattr(result, "source_errors", []) or []:
+                    if isinstance(error, dict):
+                        total_stats["source_errors"].append({
+                            "source": str(error.get("source") or "osv"),
+                            "error": str(error.get("error") or "SourceError"),
+                            "message": str(error.get("message") or "OSV lookup failed")[:240],
+                        })
+                package_id_by_value = {str(row["value"]): int(row["id"]) for row in due_packages}
+                for item in result:
+                    package_value = str(item.get("asset_value") or "")
+                    package_id = package_id_by_value.get(package_value)
+                    payload = item.get("value")
+                    if package_id is None or not isinstance(payload, dict):
+                        continue
+                    if _observe(
+                        conn, package_id, "osv", "package_vulnerabilities",
+                        payload, allow_empty=True,
+                    ):
+                        total_stats["obs_new"] += 1
+                    evidence = conn.execute(
+                        """SELECT id FROM observation
+                           WHERE asset_id=? AND source='osv' AND key='package_vulnerabilities'
+                           ORDER BY id DESC LIMIT 1""",
+                        (package_id,),
+                    ).fetchone()
+                    evidence_ids = [int(evidence["id"])] if evidence else []
+                    for vulnerability in (payload.get("vulnerabilities") or []):
+                        if not isinstance(vulnerability, dict):
+                            continue
+                        aliases = [
+                            str(alias).upper()
+                            for alias in (vulnerability.get("aliases") or [])
+                            if _CVE_HINT_RE.fullmatch(str(alias).upper())
+                        ]
+                        for cve_id_value in aliases:
+                            cve_asset_id, created = _insert_asset(
+                                conn, org_id, "cve_hint", cve_id_value,
+                                scope="THIRD_PARTY",
+                            )
+                            if created:
+                                total_stats["assets_new"] += 1
+                            store.edge(
+                                conn, package_id, cve_asset_id,
+                                "osv_package_vulnerability", confidence=0.8,
+                                obs_ids=evidence_ids,
+                            )
+                total_stats["osv_checked"] = len(due_packages)
+            except Exception as exc:
+                total_stats["source_errors"].append({
+                    "source": "osv", "error": type(exc).__name__,
+                    "message": str(exc)[:240],
+                })
+                logger.exception("Local OSV package vulnerability check failed")
+
+    # No-key IP reputation feeds are matched locally against the inventory.
+    # Listed addresses are never contacted and matches remain intelligence hints.
+    if real_sources and _source_enabled(enabled_sources, "public_feeds"):
+        ip_rows = conn.execute(
+            "SELECT id,value FROM asset WHERE org_id=? AND kind='ip' ORDER BY id",
+            (org_id,),
+        ).fetchall()
+        if not ip_rows:
+            total_stats.setdefault("source_skipped", []).append("public_feeds")
+        else:
+            feed_id, feed_created = _insert_asset(
+                conn, org_id, "intel_feed", "public-ip-reputation", scope="THIRD_PARTY"
+            )
+            if feed_created:
+                total_stats["assets_new"] += 1
+            try:
+                result = collectors.public_feed_matches(
+                    [row["value"] for row in ip_rows],
+                    cache_dir=config.DATA_DIR / "public_feeds",
+                )
+                for error in getattr(result, "source_errors", []) or []:
+                    if isinstance(error, dict):
+                        total_stats["source_errors"].append({
+                            "source": str(error.get("source") or "public_feeds"),
+                            "error": str(error.get("error") or "SourceError"),
+                            "message": str(error.get("message") or "public feed failed")[:240],
+                        })
+                for item in result:
+                    report = item.get("value")
+                    if not isinstance(report, dict):
+                        continue
+                    # Cache age/status changes on every poll; store only stable
+                    # feed metadata plus matches so unchanged runs are idempotent.
+                    stable_report = {
+                        "matches": report.get("matches") or [],
+                        "feeds": [
+                            {
+                                "source": feed.get("source"),
+                                "name": feed.get("name"),
+                                "entries": feed.get("entries"),
+                                "attribution": feed.get("attribution"),
+                            }
+                            for feed in (report.get("feeds") or [])
+                            if isinstance(feed, dict)
+                        ],
+                    }
+                    if _observe(conn, feed_id, "public_feeds", "feed_report", stable_report, allow_empty=True):
+                        total_stats["obs_new"] += 1
+                    ip_id_by_value = {str(row["value"]): int(row["id"]) for row in ip_rows}
+                    for match in (report.get("matches") or []):
+                        if not isinstance(match, dict):
+                            continue
+                        target_id = ip_id_by_value.get(str(match.get("ip") or ""))
+                        source_key = str(match.get("source") or "unknown")[:80]
+                        if target_id is None:
+                            continue
+                        if _observe(conn, target_id, "public_feeds", source_key, match, allow_empty=True):
+                            total_stats["obs_new"] += 1
+                        evidence = conn.execute(
+                            """SELECT id FROM observation WHERE asset_id=?
+                               AND source='public_feeds' AND key=?
+                               ORDER BY id DESC LIMIT 1""",
+                            (target_id, source_key),
+                        ).fetchone()
+                        store.edge(
+                            conn, target_id, feed_id, "listed_in_public_feed",
+                            confidence=0.7,
+                            obs_ids=[int(evidence["id"])] if evidence else [],
+                        )
+                    total_stats["public_feed_matches"] = len(report.get("matches") or [])
+            except Exception as exc:
+                total_stats["source_errors"].append({
+                    "source": "public_feeds", "error": type(exc).__name__,
+                    "message": str(exc)[:240],
+                })
+                logger.exception("Public IOC feed correlation failed")
+
+    # Public government advisories: CISA KEV + CISA alerts + NSA public
+    # advisory catalogue. This is global source intelligence, not a target scan.
+    if real_sources and _source_enabled(enabled_sources, "gov_advisories"):
+        feed_id, feed_created = _insert_asset(
+            conn, org_id, "intel_feed", "government-advisories", scope="THIRD_PARTY"
+        )
+        if feed_created:
+            total_stats["assets_new"] += 1
+        previous = conn.execute(
+            """SELECT id,last_confirmed FROM observation
+               WHERE asset_id=? AND source='gov_advisories' AND key='public_advisories'
+               ORDER BY id DESC LIMIT 1""",
+            (feed_id,),
+        ).fetchone()
+        now = time.time()
+        if previous is None or previous["last_confirmed"] is None or now - float(previous["last_confirmed"]) >= 12 * 3600:
+            try:
+                result = collectors.public_government_advisories()
+                for error in getattr(result, "source_errors", []) or []:
+                    total_stats["source_errors"].append({
+                        "source": str(error.get("source") or "gov_advisories"),
+                        "error": str(error.get("error") or "SourceError"),
+                        "message": str(error.get("message") or "public advisory source failed")[:240],
+                    })
+                for item in result:
+                    key = str(item.get("key") or "public_advisories")
+                    payload = item.get("value")
+                    if not isinstance(payload, dict):
+                        continue
+                    if _observe(conn, feed_id, "gov_advisories", key, payload, allow_empty=True):
+                        total_stats["obs_new"] += 1
+                    evidence = conn.execute(
+                        """SELECT id FROM observation WHERE asset_id=?
+                           AND source='gov_advisories' AND key=?
+                           ORDER BY id DESC LIMIT 1""",
+                        (feed_id, key),
+                    ).fetchone()
+                    evidence_ids = [int(evidence["id"])] if evidence else []
+                    for record in (payload.get("kev") or []):
+                        if not isinstance(record, dict):
+                            continue
+                        cve_value = str(record.get("cve") or "").upper()
+                        if not _CVE_HINT_RE.fullmatch(cve_value):
+                            continue
+                        cve_asset_id, created = _insert_asset(
+                            conn, org_id, "cve_hint", cve_value, scope="THIRD_PARTY"
+                        )
+                        if created:
+                            total_stats["assets_new"] += 1
+                        store.edge(
+                            conn, feed_id, cve_asset_id, "cisa_kev_listed",
+                            confidence=0.95, obs_ids=evidence_ids,
+                        )
+                    for record in (payload.get("advisories") or []):
+                        if not isinstance(record, dict):
+                            continue
+                        advisory_url = str(record.get("url") or "").strip()
+                        parsed_url = urllib.parse.urlparse(advisory_url)
+                        if parsed_url.scheme != "https" or not parsed_url.hostname:
+                            continue
+                        advisory_id, created = _insert_asset(
+                            conn, org_id, "advisory", advisory_url, scope="THIRD_PARTY"
+                        )
+                        if created:
+                            total_stats["assets_new"] += 1
+                        store.edge(
+                            conn, feed_id, advisory_id, "publishes_advisory",
+                            confidence=0.9, obs_ids=evidence_ids,
+                        )
+                    for record in (payload.get("cia_documents") or []):
+                        if not isinstance(record, dict):
+                            continue
+                        document_url = str(record.get("url") or "").strip()
+                        parsed_url = urllib.parse.urlparse(document_url)
+                        if parsed_url.scheme != "https" or parsed_url.hostname != "www.cia.gov":
+                            continue
+                        document_id, created = _insert_asset(
+                            conn, org_id, "public_document", document_url, scope="THIRD_PARTY"
+                        )
+                        if created:
+                            total_stats["assets_new"] += 1
+                        store.edge(
+                            conn, feed_id, document_id, "cia_foia_document",
+                            confidence=0.9, obs_ids=evidence_ids,
+                        )
+            except Exception as exc:
+                total_stats["source_errors"].append({
+                    "source": "gov_advisories",
+                    "error": type(exc).__name__,
+                    "message": str(exc)[:240],
+                })
+                logger.exception("Public government advisory collection failed")
+
+    # Reverse DNS is passive metadata enrichment. Only globally routable
+    # IPs are sent to public resolvers; private, loopback, link-local,
+    # documentation and other special-purpose ranges are excluded.
+    if real_sources and _source_enabled(enabled_sources, "dns"):
+        ptr_rows = conn.execute(
+            """SELECT id,value FROM asset
+               WHERE org_id=? AND kind='ip' ORDER BY id""",
+            (org_id,),
+        ).fetchall()
+        for ip_row in ptr_rows:
+            try:
+                address = ipaddress.ip_address(str(ip_row["value"]))
+            except ValueError:
+                continue
+            if not address.is_global:
+                continue
+            try:
+                response = cached_dns(
+                    address.reverse_pointer,
+                    "PTR",
+                    tuple(getattr(config, "DNS_RESOLVERS", ())),
+                )
+                resolver_errors = response.get("errors", {}) if isinstance(response, dict) else {}
+                for resolver_name, error in (resolver_errors or {}).items():
+                    error_name = str(error).lower()
+                    if error_name in {"no_answer", "nxdomain"}:
+                        continue
+                    total_stats["source_errors"].append({
+                        "source": "dns",
+                        "error": error_name,
+                        "message": f"PTR {address} via {resolver_name}: {error_name}",
+                        "asset": str(address),
+                    })
+
+                hostnames = sorted({
+                    hostname
+                    for value in (response.get("values", []) if isinstance(response, dict) else [])
+                    if (hostname := _normalize_intel_hostname(value))
+                })
+                if not hostnames:
+                    continue
+                if _observe(conn, ip_row["id"], "dns", "dns_PTR", hostnames):
+                    total_stats["obs_new"] += 1
+                observation = conn.execute(
+                    """SELECT id FROM observation
+                       WHERE asset_id=? AND source='dns' AND key='dns_PTR'
+                       ORDER BY id DESC LIMIT 1""",
+                    (ip_row["id"],),
+                ).fetchone()
+                evidence_ids = [int(observation["id"])] if observation else []
+                for hostname in hostnames:
+                    hostname_id, created = _insert_asset(
+                        conn, org_id, "domain", hostname, scope="THIRD_PARTY"
+                    )
+                    if created:
+                        total_stats["assets_new"] += 1
+                    store.edge(
+                        conn, ip_row["id"], hostname_id, "reverse_resolves_to",
+                        confidence=0.75, obs_ids=evidence_ids,
+                    )
+            except Exception as exc:
+                total_stats["source_errors"].append({
+                    "source": "dns",
+                    "error": type(exc).__name__,
+                    "message": str(exc)[:240],
+                    "asset": str(address),
+                })
+                logger.exception("Reverse DNS failed for %s", address)
+
+    # SSLBL is a passive correlation step over TLS certificate evidence
+    # collected by an earlier/current operator-selected http_tls probe. It
+    # never opens a connection to target hosts; the only network fetch is the
+    # public certificate SHA-1 blacklist (cached for ten minutes).
+    if real_sources and _source_enabled(enabled_sources, "sslbl_cert"):
+        tls_rows = conn.execute(
+            """SELECT a.id AS asset_id,a.value AS asset_value,o.id AS observation_id,o.value
+               FROM observation o
+               JOIN asset a ON a.id=o.asset_id
+               WHERE a.org_id=? AND a.kind='domain'
+                 AND o.source='web' AND o.key='tls'
+               ORDER BY o.id DESC""",
+            (org_id,),
+        ).fetchall()
+        latest_by_asset = {}
+        for row in tls_rows:
+            asset_key = int(row["asset_id"])
+            if asset_key in latest_by_asset:
+                continue
+            try:
+                tls_payload = json.loads(row["value"] or "{}")
+            except (TypeError, json.JSONDecodeError):
+                continue
+            fingerprint = str(
+                tls_payload.get("sha1_fingerprint") or ""
+            ).strip().lower()
+            if re.fullmatch(r"[a-f0-9]{40}", fingerprint):
+                latest_by_asset[asset_key] = {
+                    "asset_id": asset_key,
+                    "asset_value": str(row["asset_value"]),
+                    "observation_id": int(row["observation_id"]),
+                    "fingerprint": fingerprint,
+                }
+
+        if not latest_by_asset:
+            total_stats["sslbl_cert_skipped"] = "no stored TLS certificate fingerprints"
+        else:
+            feed_id, feed_created = _insert_asset(
+                conn, org_id, "intel_feed", "sslbl-certificate-sha1",
+                scope="THIRD_PARTY",
+            )
+            if feed_created:
+                total_stats["assets_new"] += 1
+            try:
+                cached_feed = conn.execute(
+                    """SELECT value,last_confirmed FROM observation
+                       WHERE asset_id=? AND source="sslbl_cert" AND key="feed_report"
+                       ORDER BY id DESC LIMIT 1""",
+                    (feed_id,),
+                ).fetchone()
+                report = None
+                if (
+                    cached_feed is not None
+                    and cached_feed["last_confirmed"] is not None
+                    and time.time() - float(cached_feed["last_confirmed"]) < 10 * 60
+                ):
+                    try:
+                        cached_payload = json.loads(cached_feed["value"] or "{}")
+                        if isinstance(cached_payload, dict) and isinstance(cached_payload.get("matches"), list):
+                            report = cached_payload
+                            total_stats["sslbl_cert_cached"] = total_stats.get("sslbl_cert_cached", 0) + 1
+                    except (TypeError, json.JSONDecodeError):
+                        report = None
+
+                if report is None:
+                    matches = collectors.sslbl_certificate_matches(
+                        [item["fingerprint"] for item in latest_by_asset.values()],
+                        cache_dir=config.DATA_DIR / "public_feeds",
+                    )
+                    for error in getattr(matches, "source_errors", []) or []:
+                        if isinstance(error, dict):
+                            total_stats["source_errors"].append({
+                                "source": str(error.get("source") or "sslbl_cert"),
+                                "error": str(error.get("error") or "SourceError"),
+                                "message": str(error.get("message") or "SSLBL certificate feed failed")[:240],
+                            })
+                    report = {}
+                    for item in matches:
+                        value = item.get("value")
+                        if isinstance(value, dict):
+                            report = value
+                            break
+                    if not report:
+                        report = {"matches": [], "feed": None}
+                    feed_status = report.get("feed") or {}
+                    stable_report = {
+                        "matches": report.get("matches") or [],
+                        "feed": {
+                            "source": feed_status.get("source") or "sslbl_certificate_sha1",
+                            "name": feed_status.get("name") or "abuse.ch SSLBL certificate blacklist",
+                            "entries": feed_status.get("entries"),
+                            "attribution": feed_status.get("attribution") or "abuse.ch SSLBL",
+                        },
+                    }
+                    if _observe(
+                        conn, feed_id, "sslbl_cert", "feed_report",
+                        stable_report, allow_empty=True,
+                    ):
+                        total_stats["obs_new"] += 1
+
+                
+                match_by_fingerprint = {
+                    str(match.get("sha1_fingerprint") or "").lower(): match
+                    for match in (report.get("matches") or [])
+                    if isinstance(match, dict)
+                    and re.fullmatch(
+                        r"[a-f0-9]{40}",
+                        str(match.get("sha1_fingerprint") or "").lower(),
+                    )
+                }
+                total_stats["sslbl_cert_checked"] = len(latest_by_asset)
+                total_stats["sslbl_cert_matches"] = len(match_by_fingerprint)
+                for evidence in latest_by_asset.values():
+                    match = match_by_fingerprint.get(evidence["fingerprint"])
+                    if not match:
+                        continue
+                    certificate_id, created = _insert_asset(
+                        conn, org_id, "certificate_sha1", evidence["fingerprint"],
+                        scope="THIRD_PARTY",
+                    )
+                    if created:
+                        total_stats["assets_new"] += 1
+                    store.edge(
+                        conn, evidence["asset_id"], certificate_id,
+                        "presents_tls_certificate", confidence=0.95,
+                        obs_ids=[evidence["observation_id"]],
+                    )
+                    if _observe(
+                        conn, certificate_id, "sslbl_cert", "blacklist_entry",
+                        match, allow_empty=True,
+                    ):
+                        total_stats["obs_new"] += 1
+                    match_observation = conn.execute(
+                        """SELECT id FROM observation WHERE asset_id=?
+                           AND source='sslbl_cert' AND key='blacklist_entry'
+                           ORDER BY id DESC LIMIT 1""",
+                        (certificate_id,),
+                    ).fetchone()
+                    match_evidence_ids = (
+                        [int(match_observation["id"])] if match_observation else []
+                    )
+                    store.edge(
+                        conn, certificate_id, feed_id,
+                        "listed_in_sslbl_certificate_blacklist",
+                        confidence=0.95, obs_ids=match_evidence_ids,
+                    )
+                    store.edge(
+                        conn, evidence["asset_id"], feed_id,
+                        "presents_sslbl_listed_certificate",
+                        confidence=0.95,
+                        obs_ids=[evidence["observation_id"]] + match_evidence_ids,
+                    )
+            except Exception as exc:
+                total_stats["source_errors"].append({
+                    "source": "sslbl_cert", "error": type(exc).__name__,
+                    "message": str(exc)[:240],
+                })
+                logger.exception("SSLBL certificate correlation failed")
+
     return total_stats
 
 
@@ -427,12 +1437,13 @@ def probe_org(
     wb: bool = False,
     limit: int | None = None,
     log: Callable | None = None,
+    real_sources: bool = False,
+    enabled_sources: set[str] | None = None,
 ):
-    """Simplified probe implementation used by the unit tests.
+    """Run passive collectors across inventory and active collectors only for VERIFIED assets.
 
-    This helper mirrors the behaviour of :func:`run_org` but operates on the
-    subset of assets that are marked as active (``scope=1``).  The callback
-    functions are optional stubs used by the tests.
+    Scope is checked at each target immediately before active work. Candidate,
+    third-party and excluded assets remain available for passive enrichment.
     """
     return run_org(
         conn,
@@ -448,4 +1459,7 @@ def probe_org(
         wb=wb,
         limit=limit,
         log=log,
+        allow_active=True,
+        real_sources=real_sources,
+        enabled_sources=enabled_sources,
     )

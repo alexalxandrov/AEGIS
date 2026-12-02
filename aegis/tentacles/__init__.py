@@ -8,25 +8,19 @@ sub‑modules in this package, so you can refer to a tentacle by its ``name``.
 
 from .base import BaseTentacle
 from .dns import DNSTentacle, ActiveDNSBruteTentacle
-from .whois import WHOISTentacle
 from .port_scan import PortScanTentacle
 from .tls import TLSTentacle
 from .http import HTTPTentacle
 from .crawler import CrawlerTentacle
 from .ct import CTLogsTentacle
-from .bgp import BGP
-from .rdap import RDAPTentacle
 
 __all__ = [
     "BaseTentacle",
     "DNSTentacle",
     "ActiveDNSBruteTentacle",
-    "WHOISTentacle",
     "PortScanTentacle",
     "TLSTentacle",
     "HTTPTentacle",
     "CrawlerTentacle",
     "CTLogsTentacle",
-    "BGP",
-    "RDAPTentacle",
 ]

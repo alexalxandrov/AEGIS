@@ -1,79 +1,80 @@
-"""Unit tests for :mod:`aegis.tentacles.network_scan`.
+"""Unit tests for bounded network scanner helpers.
 
-The test suite verifies the behaviour of the helper functions that
-normalise CIDR strings, truncate large networks, skip loopback scans and
-handle timeouts.  The actual external scanners are only invoked if they
-are available on the test runner; otherwise the tests are skipped.
+Scanner execution is mocked; tests never probe public addresses.
 """
-
-import os
-import shutil
-import sys
-import time
-from pathlib import Path
-from typing import List, Dict
+import subprocess
+from unittest.mock import patch
 
 import pytest
 
-from aegis.tentacles.network_scan import (
-    detect_subnet,
-    scan_subnet,
-    run_network_scan,
-)
+from aegis.tentacles import network_scan
+from aegis.tentacles.port_scan import PortScanTentacle
 
 
-def _scanner_available() -> bool:
-    return shutil.which("naabu") or shutil.which("nmap")
+def test_run_network_scan_single_ip_is_mocked():
+    completed = subprocess.CompletedProcess(
+        args=["nmap"], returncode=0, stdout="<nmaprun></nmaprun>", stderr=""
+    )
+    with patch(
+        "aegis.tentacles.network_scan._which",
+        side_effect=lambda tool: "/usr/bin/nmap" if tool == "nmap" else None,
+    ), patch("aegis.tentacles.network_scan.subprocess.run", return_value=completed):
+        assert network_scan.run_network_scan("192.0.2.10") == []
 
 
-@pytest.mark.skipif(not _scanner_available(), reason="naabu or nmap not installed")
-def test_run_network_scan_single_ip() -> None:
-    """Run a scan against the loopback interface.
-
-    The test expects at least an empty list (no ports found).  The scan
-    should not raise an exception.
-    """
-
-    results = run_network_scan("127.0.0.1")
-    assert isinstance(results, list)
-    # On a typical CI environment the scan will return no services.
-    assert all(isinstance(r, dict) for r in results)
+def test_detect_subnet_truncation():
+    assert network_scan.detect_subnet("10.0.0.0/8", max_hosts=200) == "10.0.0.0/24"
+    assert network_scan.detect_subnet("192.168.1.0/24") == "192.168.1.0/24"
 
 
-def test_detect_subnet_truncation() -> None:
-    """Large networks are truncated to a /24 prefix when ``max_hosts`` is
-    provided.
-    """
-
-    large_cidr = "10.0.0.0/8"
-    truncated = detect_subnet(large_cidr, max_hosts=200)
-    assert truncated == "10.0.0.0/24"
-    # A normal CIDR remains unchanged.
-    single_cidr = "192.168.1.0/24"
-    assert detect_subnet(single_cidr) == single_cidr
+def test_detect_subnet_handles_ipv6():
+    assert network_scan.detect_subnet("2001:db8::/64", max_hosts=256) == "2001:db8::/120"
 
 
-def test_scan_subnet_loopback_avoidance() -> None:
-    """Scanning the loopback range should return an empty list and skip
-    invoking the external scanner.
-    """
-
-    # Use a small subnet that falls inside 127.0.0.0/8.
-    loopback_subnet = "127.0.0.0/30"
-    results = scan_subnet(loopback_subnet, max_hosts=2)
-    assert results == []
+def test_scan_subnet_does_not_silently_skip_explicit_loopback_targets():
+    with patch("aegis.tentacles.network_scan.run_network_scan", side_effect=lambda host, timeout: [{"host": host}]) as scan:
+        ipv4 = network_scan.scan_subnet("127.0.0.0/30", max_hosts=2)
+        ipv6 = network_scan.scan_subnet("::1/128", max_hosts=2)
+    assert ipv4 == [{"host": "127.0.0.0"}, {"host": "127.0.0.1"}]
+    assert ipv6 == [{"host": "::1"}]
+    assert scan.call_count == 3
 
 
-@pytest.mark.skipif(not _scanner_available(), reason="naabu or nmap not installed")
-def test_scan_subnet_timeout() -> None:
-    """If a scan takes longer than the timeout, a RuntimeError should be
-    raised.
-    """
+def test_port_scan_tentacle_uses_shared_bounded_adapter():
+    with patch(
+        "aegis.tentacles.port_scan.run_network_scan",
+        return_value=[
+            {"host": "192.0.2.10", "port": "443", "protocol": "tcp"},
+            {"host": "192.0.2.10", "port": "80", "protocol": "tcp"},
+        ],
+    ) as scan:
+        result = PortScanTentacle(None).run("192.0.2.10")
+    scan.assert_called_once_with("192.0.2.10", timeout=30)
+    assert result["scan_status"] == "completed"
+    assert result["open_ports"] == [80, 443]
 
-    # Use an IP that is unlikely to have any open ports to force a quick
-    # completion.  We set an absurdly low timeout to trigger the
-    # ``TimeoutExpired`` handling.
-    with pytest.raises(RuntimeError):
-        # Use a non‑loopback IP to exercise the scan logic; the zero timeout
-        # will trigger the ``TimeoutExpired`` path.
-        scan_subnet("8.8.8.8", timeout=0)
+
+def test_port_scan_unavailable_is_not_reported_as_closed():
+    with patch(
+        "aegis.tentacles.port_scan.run_network_scan",
+        side_effect=FileNotFoundError("nmap"),
+    ):
+        result = PortScanTentacle(None).run("192.0.2.10")
+    assert result == {"scan_status": "unavailable", "error": "nmap"}
+
+
+def test_scan_subnet_applies_hard_host_cap():
+    with pytest.raises(ValueError):
+        network_scan.scan_subnet("192.0.2.0/24", max_hosts=4097)
+
+
+def test_scan_subnet_timeout_is_mocked():
+    def timeout(*args, **kwargs):
+        raise subprocess.TimeoutExpired(cmd="nmap", timeout=0)
+
+    with patch(
+        "aegis.tentacles.network_scan._which",
+        side_effect=lambda tool: "/usr/bin/nmap" if tool == "nmap" else None,
+    ), patch("aegis.tentacles.network_scan.subprocess.run", side_effect=timeout):
+        with pytest.raises(RuntimeError):
+            network_scan.scan_subnet("192.0.2.10", max_hosts=1, timeout=0)

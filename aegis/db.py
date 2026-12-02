@@ -1,237 +1,573 @@
-# aegis/db.py
-"""SQLite helper functions for the AEGIS framework.
+"""Persistent SQLite storage and additive, data-preserving migrations for AEGIS."""
+from __future__ import annotations
 
-The database contains four tables used by the core engine:
+import hashlib
+import json
+import os
+import sqlite3
+import time
+from pathlib import Path
+from typing import Any
 
-* ``asset`` – unique assets (domain, IP, subdomain, etc.)
-* ``observation`` – raw observations made by tentacles
-* ``finding`` – structured findings produced by the AI analyst
-* ``state`` – key/value store for arbitrary engine state (e.g. current plan index)
+from . import config
 
-All functions are intentionally lightweight – the engine owns a single
-connection and keeps it open for the duration of a run.
+SCHEMA_VERSION = 1
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS organization (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE,
+    created REAL NOT NULL DEFAULT (CAST(strftime('%s','now') AS REAL))
+);
+CREATE TABLE IF NOT EXISTS seed (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, org_id INTEGER NOT NULL, kind TEXT NOT NULL,
+    value TEXT NOT NULL, verified INTEGER NOT NULL DEFAULT 0, created REAL,
+    UNIQUE(org_id, kind, value)
+);
+CREATE TABLE IF NOT EXISTS asset (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, org_id INTEGER, kind TEXT NOT NULL,
+    value TEXT NOT NULL, scope TEXT NOT NULL DEFAULT 'CANDIDATE',
+    existence_conf REAL NOT NULL DEFAULT 0, attribution_conf REAL NOT NULL DEFAULT 0,
+    first_seen REAL, last_seen REAL, is_alive INTEGER NOT NULL DEFAULT 1,
+    verified_by TEXT, verified_at REAL, verified_method TEXT,
+    UNIQUE(org_id, kind, value)
+);
+CREATE TABLE IF NOT EXISTS observation (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, asset_id INTEGER NOT NULL,
+    source TEXT NOT NULL, source_class TEXT, key TEXT NOT NULL, value TEXT,
+    confidence REAL NOT NULL DEFAULT 0.5, evidence_ref TEXT, evidence_hash TEXT,
+    first_seen REAL, last_confirmed REAL, ttl REAL
+);
+CREATE TABLE IF NOT EXISTS edge (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, src INTEGER NOT NULL, dst INTEGER NOT NULL,
+    rel TEXT NOT NULL, first_seen REAL, last_seen REAL,
+    confidence REAL NOT NULL DEFAULT 0.5, obs_ids TEXT, UNIQUE(src, dst, rel)
+);
+CREATE TABLE IF NOT EXISTS finding (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, asset_id INTEGER, kind TEXT, type TEXT,
+    severity TEXT NOT NULL DEFAULT 'info', state TEXT NOT NULL DEFAULT 'open',
+    text TEXT, description TEXT, obs_ids TEXT NOT NULL DEFAULT '[]', created REAL,
+    created_at TEXT, confidence REAL, evidence TEXT, rationale TEXT, recommendation TEXT,
+    note TEXT, is_hypothesis INTEGER NOT NULL DEFAULT 0, proof_class TEXT
+);
+CREATE TABLE IF NOT EXISTS task (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, payload TEXT,
+    status TEXT NOT NULL DEFAULT 'queued', run_id INTEGER, run_after REAL NOT NULL DEFAULT 0,
+    attempts INTEGER NOT NULL DEFAULT 0, error TEXT, created REAL, finished REAL
+);
+CREATE TABLE IF NOT EXISTS source_health (
+    source TEXT PRIMARY KEY, ok INTEGER, checked REAL, note TEXT
+);
+CREATE TABLE IF NOT EXISTS source_registry (
+    name TEXT PRIMARY KEY, category TEXT, mode TEXT, available INTEGER NOT NULL DEFAULT 0,
+    version TEXT, last_ok REAL, last_error TEXT, requires_key INTEGER NOT NULL DEFAULT 0,
+    license_note TEXT, capabilities TEXT, meta_json TEXT
+);
+CREATE TABLE IF NOT EXISTS action_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, actor TEXT, action TEXT,
+    target TEXT, allowed INTEGER NOT NULL, reason TEXT
+);
+CREATE TABLE IF NOT EXISTS scan_run (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, org_id INTEGER NOT NULL,
+    mode TEXT NOT NULL DEFAULT 'passive', status TEXT NOT NULL DEFAULT 'queued',
+    stage TEXT DEFAULT 'queued', sources_json TEXT, stats_json TEXT, created REAL,
+    started REAL, progress_done INTEGER NOT NULL DEFAULT 0,
+    progress_total INTEGER NOT NULL DEFAULT 0, cancel_requested INTEGER NOT NULL DEFAULT 0,
+    finished REAL, error TEXT, message TEXT, scan_type TEXT
+);
+CREATE TABLE IF NOT EXISTS scan_task (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, run_id INTEGER NOT NULL, source TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'queued', message TEXT, started REAL, finished REAL
+);
+CREATE TABLE IF NOT EXISTS change_event (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, org_id INTEGER NOT NULL, asset_id INTEGER,
+    kind TEXT NOT NULL, severity TEXT, before_json TEXT, after_json TEXT, text TEXT,
+    obs_ids TEXT NOT NULL DEFAULT '[]', run_id INTEGER, created REAL,
+    event_type TEXT, message TEXT
+);
+CREATE TABLE IF NOT EXISTS scope_decision (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, asset_id INTEGER NOT NULL, old_scope TEXT,
+    new_scope TEXT NOT NULL, actor TEXT, method TEXT, note TEXT, created REAL
+);
+CREATE TABLE IF NOT EXISTS exclusion (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, org_id INTEGER NOT NULL, pattern TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'domain', note TEXT, created REAL,
+    UNIQUE(org_id, kind, pattern)
+);
+CREATE TABLE IF NOT EXISTS evidence (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, finding_id INTEGER NOT NULL,
+    evidence_text TEXT NOT NULL, sha256 TEXT, content_type TEXT, created REAL
+);
+CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS app_setting (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS ai_analysis (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, org_id INTEGER, kind TEXT, question TEXT,
+    answer TEXT, cites_json TEXT, model TEXT, created REAL
+);
+CREATE TABLE IF NOT EXISTS orchestrator_state (
+    key TEXT PRIMARY KEY, value TEXT
+);
+CREATE TABLE IF NOT EXISTS orchestrator_step (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT, step_index INTEGER,
+    module TEXT, step_name TEXT, args TEXT, kwargs TEXT, result TEXT,
+    start_ts REAL, end_ts REAL, ts REAL, status TEXT
+);
+CREATE TABLE IF NOT EXISTS risk_assessment (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, org_id INTEGER NOT NULL, asset_id INTEGER,
+    finding_id INTEGER, score REAL NOT NULL, level TEXT NOT NULL,
+    rationale TEXT, factors_json TEXT, created REAL NOT NULL
+);
 """
 
-import sqlite3
-import json
+def _table_exists(conn: sqlite3.Connection, name: str) -> bool:
+    return conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)
+    ).fetchone() is not None
 
-from pathlib import Path
-from .config import DB_PATH, DATA_DIR
-from typing import Iterable, Tuple, Any
 
-# ---------------------------------------------------------------------------
-# Connection helpers
-# ---------------------------------------------------------------------------
+def _columns(conn: sqlite3.Connection, table: str) -> dict[str, sqlite3.Row]:
+    return {row["name"]: row for row in conn.execute(f"PRAGMA table_info({table})")}
 
-def connect(db_path: Path | None = None) -> sqlite3.Connection:
-    """Return a sqlite3 connection to *db_path*.
 
-    If *db_path* is ``None`` the default path from :mod:`aegis.config`
-    is used.  The database schema is automatically initialised the first
-    time a connection is created.
-    """
-    db_path = db_path or DB_PATH
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(db_path), detect_types=sqlite3.PARSE_DECLTYPES)
+def _add_columns(conn: sqlite3.Connection, table: str, definitions: dict[str, str]) -> None:
+    existing = _columns(conn, table)
+    for name, definition in definitions.items():
+        if name not in existing:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
+
+
+def _rebuild_observation_history(conn: sqlite3.Connection) -> None:
+    """Remove the old one-row-per-property constraint without losing rows."""
+    if not _table_exists(conn, "observation"):
+        return
+    indexes = conn.execute("PRAGMA index_list(observation)").fetchall()
+    legacy_unique = False
+    for index in indexes:
+        if not index["unique"]:
+            continue
+        cols = [r["name"] for r in conn.execute(f"PRAGMA index_info('{index['name']}')")]
+        if cols == ["asset_id", "source", "key"]:
+            legacy_unique = True
+            break
+    if not legacy_unique:
+        return
+
+    old_cols = _columns(conn, "observation")
+    conn.execute("ALTER TABLE observation RENAME TO observation_legacy_migration")
+    conn.execute("""
+        CREATE TABLE observation (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, asset_id INTEGER NOT NULL,
+            source TEXT NOT NULL, source_class TEXT, key TEXT NOT NULL, value TEXT,
+            confidence REAL NOT NULL DEFAULT 0.5, evidence_ref TEXT, evidence_hash TEXT,
+            first_seen REAL, last_confirmed REAL, ttl REAL
+        )
+    """)
+    ts = "CAST(strftime('%s', timestamp) AS REAL)" if "timestamp" in old_cols else "NULL"
+    conn.execute(
+        f"""INSERT INTO observation
+            (id,asset_id,source,key,value,first_seen,last_confirmed)
+            SELECT id,asset_id,source,key,value,COALESCE({ts},?),COALESCE({ts},?)
+            FROM observation_legacy_migration""",
+        (time.time(), time.time()),
+    )
+    conn.execute("DROP TABLE observation_legacy_migration")
+
+
+def _rebuild_legacy_findings(conn: sqlite3.Connection) -> None:
+    """Normalize the earliest starter findings table while preserving its rows."""
+    if not _table_exists(conn, "finding"):
+        return
+    cols = _columns(conn, "finding")
+    if "kind" in cols and "text" in cols and (
+        "type" not in cols or cols["type"]["notnull"] == 0
+    ):
+        return
+
+    conn.execute("ALTER TABLE finding RENAME TO finding_legacy_migration")
+    conn.execute("""
+        CREATE TABLE finding (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, asset_id INTEGER, kind TEXT, type TEXT,
+            severity TEXT NOT NULL DEFAULT 'info', state TEXT NOT NULL DEFAULT 'open',
+            text TEXT, description TEXT, obs_ids TEXT NOT NULL DEFAULT '[]', created REAL,
+            created_at TEXT, confidence REAL, evidence TEXT, rationale TEXT,
+            recommendation TEXT, is_hypothesis INTEGER NOT NULL DEFAULT 0, proof_class TEXT
+        )
+    """)
+    present = set(cols)
+
+    def col(name: str, fallback: str = "NULL") -> str:
+        return name if name in present else fallback
+
+    if {"kind", "type"}.issubset(present):
+        kind_expr = "COALESCE(kind,type)"
+    else:
+        kind_expr = col("kind", col("type", "'legacy'"))
+    if {"text", "description"}.issubset(present):
+        text_expr = "COALESCE(text,description)"
+    else:
+        text_expr = col("text", col("description", "''"))
+    if {"created", "created_at"}.issubset(present):
+        created_expr = "COALESCE(created,CAST(strftime('%s',created_at) AS REAL))"
+    else:
+        created_expr = col("created", (
+            "CAST(strftime('%s',created_at) AS REAL)"
+            if "created_at" in present else "NULL"
+        ))
+    fields = [
+        "id", "asset_id", "kind", "type", "severity", "state", "text", "description",
+        "obs_ids", "created", "created_at", "confidence", "evidence", "rationale",
+        "recommendation", "is_hypothesis", "proof_class",
+    ]
+    values = [
+        col("id"), col("asset_id"), kind_expr, col("type"), col("severity", "'info'"),
+        col("state", "'open'"), text_expr, col("description"), col("obs_ids", "'[]'"),
+        created_expr, col("created_at"), col("confidence"), col("evidence"),
+        col("rationale"), col("recommendation"), col("is_hypothesis", "0"),
+        col("proof_class"),
+    ]
+    conn.execute(
+        f"INSERT INTO finding ({','.join(fields)}) SELECT {','.join(values)} FROM finding_legacy_migration"
+    )
+    conn.execute("DROP TABLE finding_legacy_migration")
+
+
+def _ensure_organization_created_default(conn: sqlite3.Connection) -> None:
+    """Rebuild only when needed so inserts may omit the created timestamp."""
+    if not _table_exists(conn, "organization"):
+        return
+    columns = _columns(conn, "organization")
+    created = columns.get("created")
+    if created is not None and created["dflt_value"] is not None:
+        return
+
+    # SQLite cannot ADD COLUMN with a non-constant default expression. Rebuild
+    # and copy rows instead; this also fixes nullable legacy created columns.
+    id_expr = "id" if "id" in columns else "NULL"
+    name_expr = "name" if "name" in columns else "''"
+    if "created" in columns:
+        created_expr = "COALESCE(created,CAST(strftime('%s','now') AS REAL))"
+    else:
+        created_expr = "CAST(strftime('%s','now') AS REAL)"
+    conn.execute("ALTER TABLE organization RENAME TO organization_legacy_migration")
+    conn.execute("""
+        CREATE TABLE organization (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE,
+            created REAL NOT NULL DEFAULT (CAST(strftime('%s','now') AS REAL))
+        )
+    """)
+    conn.execute(
+        "INSERT INTO organization(id,name,created) "
+        f"SELECT {id_expr},{name_expr},{created_expr} FROM organization_legacy_migration"
+    )
+    conn.execute("DROP TABLE organization_legacy_migration")
+
+
+def migrate(conn: sqlite3.Connection) -> None:
+    """Apply idempotent additive migrations and preserve existing observations/findings."""
+    conn.execute("PRAGMA foreign_keys=OFF")
+    conn.executescript(SCHEMA)
+    _ensure_organization_created_default(conn)
+    _add_columns(conn, "asset", {
+        "existence_conf": "REAL NOT NULL DEFAULT 0", "attribution_conf": "REAL NOT NULL DEFAULT 0",
+        "first_seen": "REAL", "last_seen": "REAL", "is_alive": "INTEGER NOT NULL DEFAULT 1",
+        "verified_by": "TEXT", "verified_at": "REAL", "verified_method": "TEXT",
+    })
+    _add_columns(conn, "observation", {
+        "source_class": "TEXT", "confidence": "REAL NOT NULL DEFAULT 0.5",
+        "evidence_ref": "TEXT", "evidence_hash": "TEXT", "first_seen": "REAL",
+        "last_confirmed": "REAL", "ttl": "REAL",
+    })
+    _add_columns(conn, "task", {"attempts": "INTEGER NOT NULL DEFAULT 0", "created": "REAL"})
+    _add_columns(conn, "scan_run", {
+        "started": "REAL", "message": "TEXT", "scan_type": "TEXT"
+    })
+    _add_columns(conn, "seed", {"created": "REAL"})
+    _add_columns(conn, "edge", {"confidence": "REAL NOT NULL DEFAULT 0.5", "obs_ids": "TEXT"})
+    _add_columns(conn, "exclusion", {"created": "REAL"})
+    _add_columns(conn, "evidence", {"sha256": "TEXT", "content_type": "TEXT"})
+    _add_columns(conn, "ai_analysis", {
+        "kind": "TEXT", "question": "TEXT", "answer": "TEXT",
+        "cites_json": "TEXT", "model": "TEXT", "created": "REAL",
+    })
+    _add_columns(conn, "change_event", {
+        "event_type": "TEXT", "message": "TEXT"
+    })
+    _add_columns(conn, "orchestrator_step", {
+        "step_name": "TEXT", "ts": "REAL"
+    })
+
+    _rebuild_observation_history(conn)
+    _rebuild_legacy_findings(conn)
+    _add_columns(conn, "finding", {
+        "kind": "TEXT", "type": "TEXT", "severity": "TEXT NOT NULL DEFAULT 'info'",
+        "state": "TEXT NOT NULL DEFAULT 'open'", "text": "TEXT", "description": "TEXT",
+        "obs_ids": "TEXT NOT NULL DEFAULT '[]'", "created": "REAL", "created_at": "TEXT",
+        "confidence": "REAL", "evidence": "TEXT", "rationale": "TEXT",
+        "recommendation": "TEXT", "note": "TEXT",
+        "is_hypothesis": "INTEGER NOT NULL DEFAULT 0",
+        "proof_class": "TEXT",
+    })
+    conn.execute("UPDATE asset SET scope=UPPER(scope) WHERE scope IS NOT NULL")
+    conn.execute("UPDATE asset SET scope='CANDIDATE' WHERE scope IS NULL OR scope=''")
+    conn.execute("UPDATE finding SET kind=COALESCE(kind,type,'legacy'),type=COALESCE(type,kind,'legacy')")
+    conn.execute("UPDATE finding SET text=COALESCE(text,description,''),description=COALESCE(description,text,'')")
+    conn.execute("UPDATE finding SET obs_ids='[]' WHERE obs_ids IS NULL OR obs_ids=''")
+
+    # Indexes are deliberately created after old tables have been upgraded.
+    conn.execute("CREATE INDEX IF NOT EXISTS ix_asset_org_kind ON asset(org_id,kind)")
+    conn.execute("CREATE INDEX IF NOT EXISTS ix_observation_asset_source_key ON observation(asset_id,source,key,id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS ix_finding_asset_state ON finding(asset_id,state)")
+    conn.execute("CREATE INDEX IF NOT EXISTS ix_change_org_created ON change_event(org_id,created)")
+    conn.execute("CREATE INDEX IF NOT EXISTS ix_task_claim ON task(status,run_after,id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS ix_scan_task_run ON scan_task(run_id,id)")
+    conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+    conn.commit()
+    conn.execute("PRAGMA foreign_keys=ON")
+
+
+def init_schema(conn: sqlite3.Connection) -> None:
+    migrate(conn)
+
+
+def _backup_before_migration(
+    conn: sqlite3.Connection, path_text: str
+) -> Path | None:
+    """Create a versioned SQLite backup before changing an existing database."""
+    if path_text == ":memory:":
+        return None
+    path = Path(path_text).expanduser()
+    if not path.is_file() or path.stat().st_size == 0:
+        return None
+    current_version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+    if current_version >= SCHEMA_VERSION:
+        return None
+    backup_path = path.with_name(path.name + f".pre-v{SCHEMA_VERSION}.bak")
+    if backup_path.exists():
+        return backup_path
+    backup_path.parent.mkdir(parents=True, exist_ok=True)
+    backup_conn = sqlite3.connect(str(backup_path))
+    try:
+        conn.backup(backup_conn)
+        backup_conn.commit()
+    finally:
+        backup_conn.close()
+    return backup_path
+
+
+def connect(db_path: Path | str | None = None) -> sqlite3.Connection:
+    if db_path is None:
+        data_override = os.environ.get("AEGIS_DATA")
+        path: Path | str = (
+            Path(data_override).expanduser() / "aegis.db"
+            if data_override else config.DB_PATH
+        )
+    else:
+        path = db_path
+    path_text = str(path)
+    if path_text != ":memory:":
+        Path(path_text).expanduser().resolve().parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(
+        path_text, timeout=30, check_same_thread=False,
+        detect_types=sqlite3.PARSE_DECLTYPES,
+    )
     conn.row_factory = sqlite3.Row
-    # Ensure tables exist on first connection
+    conn.execute("PRAGMA busy_timeout=30000")
+    if path_text != ":memory:":
+        conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA foreign_keys=ON")
+    _backup_before_migration(conn, path_text)
     init_schema(conn)
     return conn
 
-# ---------------------------------------------------------------------------
-# Schema creation
-# ---------------------------------------------------------------------------
 
-def init_schema(conn: sqlite3.Connection) -> None:
-    """Create all tables if they do not already exist.
+def row_to_dict(row: sqlite3.Row | None) -> dict | None:
+    return dict(row) if row is not None else None
 
-    The schema is intentionally minimal; it can be expanded later if the
-    project grows.
-    """
-    conn.executescript(
-        """
-        CREATE TABLE IF NOT EXISTS asset (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            org_id INTEGER,
-            kind TEXT NOT NULL,
-            value TEXT NOT NULL,
-            scope TEXT,
-            UNIQUE(org_id, kind, value)
-        );
 
-        CREATE TABLE IF NOT EXISTS observation (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            asset_id INTEGER NOT NULL,
-            source TEXT NOT NULL,
-            key TEXT NOT NULL,
-            value TEXT,
-            timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
-            UNIQUE(asset_id, source, key)
-        );
-
-        CREATE TABLE IF NOT EXISTS finding (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            asset_id INTEGER NOT NULL,
-            type TEXT NOT NULL,
-            description TEXT,
-            confidence REAL,
-            evidence TEXT,
-            created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-        );
-
-        CREATE TABLE IF NOT EXISTS state (
-            key TEXT PRIMARY KEY,
-            value TEXT
-        );
-
-        CREATE TABLE IF NOT EXISTS task (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            kind TEXT NOT NULL,
-            payload TEXT,
-            status TEXT NOT NULL,
-            run_id INTEGER,
-            run_after INTEGER,
-            error TEXT,
-            finished REAL
-        );
-
-        -- Tables used by the job scheduler.
-        CREATE TABLE IF NOT EXISTS scan_run (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            org_id INTEGER,
-            mode TEXT,
-            status TEXT,
-            stage TEXT,
-            sources_json TEXT,
-            stats_json TEXT,
-            created REAL,
-            progress_done INTEGER,
-            progress_total INTEGER,
-            cancel_requested INTEGER DEFAULT 0,
-            finished REAL,
-            error TEXT
-        );
-
-        CREATE TABLE IF NOT EXISTS scan_task (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            run_id INTEGER,
-            source TEXT,
-            status TEXT,
-            message TEXT,
-            started REAL,
-            finished REAL
-        );
-        """
+def insert_asset(
+    conn: sqlite3.Connection, org_id: int, kind: str, value: str,
+    scope: str | None = None,
+) -> tuple[int, bool]:
+    """Discovered assets default to CANDIDATE; verification is never implicit."""
+    value = (value or "").strip()
+    state = (scope or "CANDIDATE").upper()
+    now = time.time()
+    cur = conn.execute(
+        """INSERT OR IGNORE INTO asset(org_id,kind,value,scope,first_seen,last_seen,is_alive)
+           VALUES(?,?,?,?,?,?,1)""",
+        (org_id, kind, value, state, now, now),
     )
-    conn.commit()
+    row = conn.execute(
+        "SELECT id FROM asset WHERE org_id IS ? AND kind=? AND value=?",
+        (org_id, kind, value),
+    ).fetchone()
+    return int(row["id"]), cur.rowcount == 1
 
 
-# ---------------------------------------------------------------------------
-# Simple helpers for asset/observation CRUD
-# ---------------------------------------------------------------------------
-
-def insert_asset(conn: sqlite3.Connection, org_id: int, kind: str, value: str, scope: str | None = None) -> Tuple[int, bool]:
-    """Insert an asset and return ``(id, is_new)``."""
-    cur = conn.cursor()
-    cur.execute(
-        "INSERT OR IGNORE INTO asset (org_id, kind, value, scope) VALUES (?, ?, ?, ?)",
-        (org_id, kind, value, scope),
+def insert_observation(
+    conn: sqlite3.Connection, asset_id: int, source: str, key: str, value: Any,
+    *, source_class: str | None = None, confidence: float = 0.5,
+    evidence_ref: str | None = None, ttl: float | None = None,
+) -> bool:
+    """Append only changes; identical polls refresh last_confirmed."""
+    serialized = value if isinstance(value, str) else json.dumps(
+        value, sort_keys=True, ensure_ascii=False, default=str
     )
-    conn.commit()
-    cur.execute("SELECT id FROM asset WHERE org_id=? AND kind=? AND value=?", (org_id, kind, value))
-    row = cur.fetchone()
-    return row["id"], cur.rowcount == 1
-
-
-def insert_observation(conn: sqlite3.Connection, asset_id: int, source: str, key: str, value: str) -> None:
-    """Persist a single observation."""
+    digest = hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+    now = time.time()
+    previous = conn.execute(
+        """SELECT id,evidence_hash,value FROM observation
+           WHERE asset_id=? AND source=? AND key=? ORDER BY id DESC LIMIT 1""",
+        (asset_id, source, key),
+    ).fetchone()
+    if previous and (
+        previous["evidence_hash"] == digest
+        or (previous["evidence_hash"] is None and previous["value"] == serialized)
+    ):
+        conn.execute("UPDATE observation SET last_confirmed=? WHERE id=?", (now, previous["id"]))
+        return False
     conn.execute(
-        "INSERT OR REPLACE INTO observation (asset_id, source, key, value) VALUES (?, ?, ?, ?)",
-        (asset_id, source, key, value),
+        """INSERT INTO observation
+           (asset_id,source,source_class,key,value,confidence,evidence_ref,evidence_hash,
+            first_seen,last_confirmed,ttl) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+        (asset_id, source, source_class, key, serialized, confidence,
+         evidence_ref, digest, now, now, ttl),
+    )
+    return True
+
+
+def enqueue(
+    conn: sqlite3.Connection, kind: str, payload: Any = None,
+    run_after: float = 0, run_id: int | None = None,
+) -> int:
+    cur = conn.execute(
+        """INSERT INTO task(kind,payload,status,run_id,run_after,attempts,created)
+           VALUES(?,?,'queued',?,?,0,?)""",
+        (kind, json.dumps(payload or {}, ensure_ascii=False, default=str),
+         run_id, run_after, time.time()),
     )
     conn.commit()
+    return int(cur.lastrowid)
 
 
+def claim(
+    conn: sqlite3.Connection,
+    run_id: int | None = None,
+    kind: str | None = None,
+    *,
+    strict_run_id: bool = False,
+) -> dict | None:
+    """Atomically lease one eligible task.
 
-# ---------------------------------------------------------------------------
-# Task queue helpers
-# ---------------------------------------------------------------------------
-
-def enqueue(conn: sqlite3.Connection, kind: str, payload: dict, run_after: int = 0, run_id: int | None = None) -> int:
-    """Insert a new task and return its ID.
-
-    *kind* – name of the task (e.g. ``"scan"``).
-    *payload* – JSON‑serialisable dictionary with task data.
-    *run_after* – epoch timestamp when the task may start.  Defaults to 0
-    (immediate).
-    *run_id* – optional job run identifier.
+    The general queue preserves its legacy behavior: a run-specific claim first
+    prefers that run's task, then may fall back to an unassigned task. Scan
+    workers pass strict_run_id=True so they can never consume another queue.
     """
-    cur = conn.cursor()
-    cur.execute(
-        """INSERT INTO task (kind, payload, status, run_id, run_after)
-           VALUES (?, ?, 'queued', ?, ?)""",
-        (kind, json.dumps(payload), run_id, run_after),
+    savepoint = "aegis_claim_task"
+    conn.execute(f"SAVEPOINT {savepoint}")
+    try:
+        now = time.time()
+        base = ["status='queued'", "run_after<=?"]
+        params: list[Any] = [now]
+        if kind is not None:
+            base.append("kind=?")
+            params.append(kind)
+
+        if run_id is None:
+            clauses = [*base, "run_id IS NULL"]
+            row = conn.execute(
+                f"SELECT * FROM task WHERE {' AND '.join(clauses)} ORDER BY id LIMIT 1",
+                params,
+            ).fetchone()
+        elif strict_run_id:
+            clauses = [*base, "run_id=?"]
+            row = conn.execute(
+                f"SELECT * FROM task WHERE {' AND '.join(clauses)} ORDER BY id LIMIT 1",
+                [*params, run_id],
+            ).fetchone()
+        else:
+            clauses = [*base, "run_id=?"]
+            row = conn.execute(
+                f"SELECT * FROM task WHERE {' AND '.join(clauses)} ORDER BY id LIMIT 1",
+                [*params, run_id],
+            ).fetchone()
+            if row is None:
+                clauses = [*base, "run_id IS NULL"]
+                row = conn.execute(
+                    f"SELECT * FROM task WHERE {' AND '.join(clauses)} ORDER BY id LIMIT 1",
+                    params,
+                ).fetchone()
+
+        if row is None:
+            conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+            return None
+        changed = conn.execute(
+            "UPDATE task SET status='running',attempts=attempts+1 WHERE id=? AND status='queued'",
+            (row["id"],),
+        ).rowcount
+        if not changed:
+            conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+            return None
+        claimed = dict(row)
+        conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+        return claimed
+    except Exception:
+        conn.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+        conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+        raise
+
+
+def finish(conn: sqlite3.Connection, task_id: int, error: str | None = None) -> None:
+    conn.execute(
+        "UPDATE task SET status=?,error=?,finished=? WHERE id=?",
+        ("failed" if error else "done", error, time.time(), task_id),
     )
     conn.commit()
-    return cur.lastrowid
 
 
-def claim(conn: sqlite3.Connection) -> dict | None:
-    """Atomically claim the oldest queued task.
-
-    Returns a plain dict with the task data or ``None`` if no task
-    is queued.
-    """
-    cur = conn.cursor()
-    cur.execute("SELECT * FROM task WHERE status='queued' ORDER BY id LIMIT 1")
-    row = cur.fetchone()
-    if not row:
-        return None
-    cur.execute("UPDATE task SET status='running' WHERE id=?", (row["id"],))
-    conn.commit()
-    return dict(row)
-
-
-def finish(conn: sqlite3.Connection, task_id: int, *, error: str | None = None) -> None:
-    """Mark a task as finished.
-
-    If *error* is provided the task is marked ``failed`` and the error
-    string is stored; otherwise it is marked ``done``.
-    """
-    status = "failed" if error else "done"
-    cur = conn.cursor()
-    cur.execute(
-        """UPDATE task SET status=?, error=?, finished=CURRENT_TIMESTAMP
-           WHERE id=?""",
-        (status, error, task_id),
+def setting_set(conn: sqlite3.Connection, key: str, value: Any) -> None:
+    serialized = json.dumps(value, ensure_ascii=False, default=str)
+    conn.execute(
+        "INSERT INTO state(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        (key, serialized),
+    )
+    conn.execute(
+        "INSERT INTO app_setting(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        (key, serialized),
     )
     conn.commit()
 
 
-def setting_set(conn: sqlite3.Connection, key: str, value: dict) -> None:
-    """Persist a JSON value in the key/value store."""
-    cur = conn.cursor()
-    cur.execute(
-        """INSERT OR REPLACE INTO state (key, value) VALUES (?, ?)""",
-        (key, json.dumps(value)),
-    )
-    conn.commit()
-
-
-def setting_get(conn: sqlite3.Connection, key: str, *, default: Any | None = None) -> Any | None:
-    cur = conn.cursor()
-    cur.execute("SELECT value FROM state WHERE key=?", (key,))
-    row = cur.fetchone()
-    if not row:
+def setting_get(conn: sqlite3.Connection, key: str, *, default: Any = None) -> Any:
+    row = conn.execute("SELECT value FROM state WHERE key=?", (key,)).fetchone()
+    if row is None:
+        row = conn.execute("SELECT value FROM app_setting WHERE key=?", (key,)).fetchone()
+    if row is None:
         return default
-    return json.loads(row["value"])
+    try:
+        return json.loads(row["value"])
+    except (TypeError, json.JSONDecodeError):
+        return row["value"]
 
 
-def row_to_dict(row: sqlite3.Row) -> dict:
-    """Convert a ``sqlite3.Row`` to a plain ``dict``.
+def store_evidence(conn: sqlite3.Connection, finding_id: int, evidence_text: str) -> int:
+    digest = hashlib.sha256(evidence_text.encode("utf-8")).hexdigest()
+    cur = conn.execute(
+        "INSERT INTO evidence(finding_id,evidence_text,sha256,created) VALUES(?,?,?,?)",
+        (finding_id, evidence_text, digest, time.time()),
+    )
+    conn.commit()
+    return int(cur.lastrowid)
 
-    ``row_factory`` already returns a mapping; this helper just casts to
-    ``dict`` for type safety.
-    """
-    return dict(row)
 
+def get_evidence(conn: sqlite3.Connection, finding_id: int) -> list[str]:
+    rows = conn.execute(
+        "SELECT evidence_text FROM evidence WHERE finding_id=? ORDER BY id", (finding_id,)
+    ).fetchall()
+    return [row["evidence_text"] for row in rows]
+
+
+__all__ = [
+    "SCHEMA", "SCHEMA_VERSION", "connect", "init_schema", "migrate", "row_to_dict",
+    "insert_asset", "insert_observation", "enqueue", "claim", "finish",
+    "setting_set", "setting_get", "store_evidence", "get_evidence",
+]

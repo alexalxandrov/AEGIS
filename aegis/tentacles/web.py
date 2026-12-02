@@ -1,5 +1,5 @@
 """Активные HTTP/TLS-пробы: один GET / на порт. ТОЛЬКО через scope.require_active (VERIFIED)."""
-import http.client, ssl, re, datetime
+import http.client, ssl, re, datetime, hashlib
 from .. import config
 from ..tentacle import Tentacle
 
@@ -23,15 +23,41 @@ def probe_https(host, port=443, timeout=None):
     try:
         conn = http.client.HTTPSConnection(host, port, timeout=t, context=ssl.create_default_context())
         out["http"] = _fetch(conn, host); s = conn.sock; c = s.getpeercert()
+        certificate_der = s.getpeercert(binary_form=True)
         out["tls"] = {"issuer": _name(c.get("issuer", ())), "subject": _name(c.get("subject", ())), "serial": c.get("serialNumber", ""),
                       "not_after": datetime.datetime.fromtimestamp(ssl.cert_time_to_seconds(c["notAfter"]), datetime.timezone.utc).isoformat(),
-                      "san": sorted(v.lower() for k, v in c.get("subjectAltName", ()) if k == "DNS"), "version": s.version(), "valid": True}
+                      "san": sorted(v.lower() for k, v in c.get("subjectAltName", ()) if k == "DNS"),
+                      "version": s.version(), "valid": True,
+                      "sha1_fingerprint": hashlib.sha1(certificate_der).hexdigest() if certificate_der else None,
+                      "sha256_fingerprint": hashlib.sha256(certificate_der).hexdigest() if certificate_der else None}
         conn.close()
     except ssl.SSLCertVerificationError as e:
         out["tls"] = {"valid": False, "error": e.verify_message}
         try:  # заголовки всё равно собираем, но без проверки сертификата
             u = ssl.create_default_context(); u.check_hostname = False; u.verify_mode = ssl.CERT_NONE
-            conn = http.client.HTTPSConnection(host, port, timeout=t, context=u); out["http"] = _fetch(conn, host); conn.close()
+            conn = http.client.HTTPSConnection(host, port, timeout=t, context=u)
+            out["http"] = _fetch(conn, host)
+            sock = conn.sock
+            cert = sock.getpeercert() if sock else {}
+            certificate_der = sock.getpeercert(binary_form=True) if sock else None
+            out["tls"] = {
+                "issuer": _name(cert.get("issuer", ())),
+                "subject": _name(cert.get("subject", ())),
+                "serial": cert.get("serialNumber", ""),
+                "not_after": (
+                    datetime.datetime.fromtimestamp(
+                        ssl.cert_time_to_seconds(cert["notAfter"]), datetime.timezone.utc
+                    ).isoformat()
+                    if cert.get("notAfter") else None
+                ),
+                "san": sorted(v.lower() for k, v in cert.get("subjectAltName", ()) if k == "DNS"),
+                "version": sock.version() if sock else None,
+                "valid": False,
+                "error": e.verify_message,
+                "sha1_fingerprint": hashlib.sha1(certificate_der).hexdigest() if certificate_der else None,
+                "sha256_fingerprint": hashlib.sha256(certificate_der).hexdigest() if certificate_der else None,
+            }
+            conn.close()
         except Exception as e2: out["http"] = {"error": type(e2).__name__}
     except Exception as e:
         out["http"] = {"error": type(e).__name__}
