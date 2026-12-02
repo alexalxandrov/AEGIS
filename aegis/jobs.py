@@ -325,7 +325,7 @@ def execute_run(run_id: int):
                             for item in source_errors
                         )
                     for source_name in srcs:
-                        if source_name in ("http_tls", "nuclei", "naabu", "httpx", "subfinder", "amass", "dns_brute", "crawler", "network_scan"):
+                        if source_name in ("http_tls", "nuclei", "naabu", "httpx", "subfinder", "assetfinder", "amass", "dns_brute", "crawler", "network_scan"):
                             continue
                         if source_name in skipped_sources:
                             _task_status(c, run_id, source_name, "skipped", "no matching CPE assets")
