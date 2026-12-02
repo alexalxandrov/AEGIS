@@ -13,7 +13,8 @@ from . import config
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS organization (
-    id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, created REAL NOT NULL
+    id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE,
+    created REAL NOT NULL DEFAULT (CAST(strftime('%s','now') AS REAL))
 );
 CREATE TABLE IF NOT EXISTS seed (
     id INTEGER PRIMARY KEY AUTOINCREMENT, org_id INTEGER NOT NULL, kind TEXT NOT NULL,
@@ -69,7 +70,7 @@ CREATE TABLE IF NOT EXISTS scan_run (
     stage TEXT DEFAULT 'queued', sources_json TEXT, stats_json TEXT, created REAL,
     started REAL, progress_done INTEGER NOT NULL DEFAULT 0,
     progress_total INTEGER NOT NULL DEFAULT 0, cancel_requested INTEGER NOT NULL DEFAULT 0,
-    finished REAL, error TEXT, message TEXT
+    finished REAL, error TEXT, message TEXT, scan_type TEXT
 );
 CREATE TABLE IF NOT EXISTS scan_task (
     id INTEGER PRIMARY KEY AUTOINCREMENT, run_id INTEGER NOT NULL, source TEXT NOT NULL,
@@ -78,7 +79,8 @@ CREATE TABLE IF NOT EXISTS scan_task (
 CREATE TABLE IF NOT EXISTS change_event (
     id INTEGER PRIMARY KEY AUTOINCREMENT, org_id INTEGER NOT NULL, asset_id INTEGER,
     kind TEXT NOT NULL, severity TEXT, before_json TEXT, after_json TEXT, text TEXT,
-    obs_ids TEXT NOT NULL DEFAULT '[]', run_id INTEGER, created REAL
+    obs_ids TEXT NOT NULL DEFAULT '[]', run_id INTEGER, created REAL,
+    event_type TEXT, message TEXT
 );
 CREATE TABLE IF NOT EXISTS scope_decision (
     id INTEGER PRIMARY KEY AUTOINCREMENT, asset_id INTEGER NOT NULL, old_scope TEXT,
@@ -98,6 +100,14 @@ CREATE TABLE IF NOT EXISTS app_setting (key TEXT PRIMARY KEY, value TEXT NOT NUL
 CREATE TABLE IF NOT EXISTS ai_analysis (
     id INTEGER PRIMARY KEY AUTOINCREMENT, org_id INTEGER, kind TEXT, question TEXT,
     answer TEXT, cites_json TEXT, model TEXT, created REAL
+);
+CREATE TABLE IF NOT EXISTS orchestrator_state (
+    key TEXT PRIMARY KEY, value TEXT
+);
+CREATE TABLE IF NOT EXISTS orchestrator_step (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT, step_index INTEGER,
+    module TEXT, step_name TEXT, args TEXT, kwargs TEXT, result TEXT,
+    start_ts REAL, end_ts REAL, ts REAL, status TEXT
 );
 CREATE TABLE IF NOT EXISTS risk_assessment (
     id INTEGER PRIMARY KEY AUTOINCREMENT, org_id INTEGER NOT NULL, asset_id INTEGER,
@@ -218,10 +228,37 @@ def _rebuild_legacy_findings(conn: sqlite3.Connection) -> None:
     conn.execute("DROP TABLE finding_legacy_migration")
 
 
+def _ensure_organization_created_default(conn: sqlite3.Connection) -> None:
+    """Ensure CLI/tests can create an organization without supplying timestamps."""
+    if not _table_exists(conn, "organization"):
+        return
+    columns = _columns(conn, "organization")
+    created = columns.get("created")
+    if created is None:
+        conn.execute("ALTER TABLE organization ADD COLUMN created REAL DEFAULT (CAST(strftime('%s','now') AS REAL))")
+        return
+    if created["dflt_value"] is not None or not created["notnull"]:
+        return
+    conn.execute("ALTER TABLE organization RENAME TO organization_legacy_migration")
+    conn.execute("""
+        CREATE TABLE organization (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE,
+            created REAL NOT NULL DEFAULT (CAST(strftime('%s','now') AS REAL))
+        )
+    """)
+    conn.execute("""
+        INSERT INTO organization(id,name,created)
+        SELECT id,name,COALESCE(created,CAST(strftime('%s','now') AS REAL))
+        FROM organization_legacy_migration
+    """)
+    conn.execute("DROP TABLE organization_legacy_migration")
+
+
 def migrate(conn: sqlite3.Connection) -> None:
     """Apply idempotent additive migrations and preserve existing observations/findings."""
     conn.execute("PRAGMA foreign_keys=OFF")
     conn.executescript(SCHEMA)
+    _ensure_organization_created_default(conn)
     _add_columns(conn, "asset", {
         "existence_conf": "REAL NOT NULL DEFAULT 0", "attribution_conf": "REAL NOT NULL DEFAULT 0",
         "first_seen": "REAL", "last_seen": "REAL", "is_alive": "INTEGER NOT NULL DEFAULT 1",
@@ -233,7 +270,9 @@ def migrate(conn: sqlite3.Connection) -> None:
         "last_confirmed": "REAL", "ttl": "REAL",
     })
     _add_columns(conn, "task", {"attempts": "INTEGER NOT NULL DEFAULT 0", "created": "REAL"})
-    _add_columns(conn, "scan_run", {"started": "REAL", "message": "TEXT"})
+    _add_columns(conn, "scan_run", {
+        "started": "REAL", "message": "TEXT", "scan_type": "TEXT"
+    })
     _add_columns(conn, "seed", {"created": "REAL"})
     _add_columns(conn, "edge", {"confidence": "REAL NOT NULL DEFAULT 0.5", "obs_ids": "TEXT"})
     _add_columns(conn, "exclusion", {"created": "REAL"})
@@ -241,6 +280,12 @@ def migrate(conn: sqlite3.Connection) -> None:
     _add_columns(conn, "ai_analysis", {
         "kind": "TEXT", "question": "TEXT", "answer": "TEXT",
         "cites_json": "TEXT", "model": "TEXT", "created": "REAL",
+    })
+    _add_columns(conn, "change_event", {
+        "event_type": "TEXT", "message": "TEXT"
+    })
+    _add_columns(conn, "orchestrator_step", {
+        "step_name": "TEXT", "ts": "REAL"
     })
 
     _rebuild_observation_history(conn)
@@ -397,9 +442,11 @@ def claim(conn: sqlite3.Connection, run_id: int | None = None) -> dict | None:
         if not changed:
             conn.execute(f"RELEASE SAVEPOINT {savepoint}")
             return None
-        result = conn.execute("SELECT * FROM task WHERE id=?", (row["id"],)).fetchone()
+        # Return the leased task snapshot as it looked when it was claimed.
+        # The persisted row is now running; callers may inspect either value.
+        claimed = dict(row)
         conn.execute(f"RELEASE SAVEPOINT {savepoint}")
-        return dict(result)
+        return claimed
     except Exception:
         conn.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
         conn.execute(f"RELEASE SAVEPOINT {savepoint}")
