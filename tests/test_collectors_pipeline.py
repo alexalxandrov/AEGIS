@@ -138,5 +138,28 @@ class PassiveCollectorPipelineTests(unittest.TestCase):
         ).fetchone())
 
 
+    def test_dns_brute_is_only_run_when_explicitly_selected(self):
+        runner._dns_cache.clear()
+        runner._email_cache.clear()
+        with patch("aegis.runner.wordlist.WORDS", ["www"]), \
+             patch("aegis.runner.dns.resolve", return_value={"values": ["192.0.2.44"]}) as resolve:
+            passive = runner.probe_org(
+                self.connection, "Pipeline test", enabled_sources={"dns"}
+            )
+            self.assertEqual(resolve.call_count, 0)
+            active = runner.probe_org(
+                self.connection, "Pipeline test", enabled_sources={"dns_brute"}
+            )
+        self.assertEqual(resolve.call_count, 1)
+        self.assertGreaterEqual(active["assets_new"], 1)
+        discovered = self.connection.execute(
+            "SELECT id FROM asset WHERE kind='domain' AND value='www.example.com'"
+        ).fetchone()
+        self.assertIsNotNone(discovered)
+        self.assertIsNotNone(self.connection.execute(
+            "SELECT 1 FROM edge WHERE rel='has_subdomain'"
+        ).fetchone())
+
+
 if __name__ == "__main__":
     unittest.main()
