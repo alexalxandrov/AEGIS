@@ -16,6 +16,7 @@ from . import config
 from .tentacles.intel import registrable
 from .tentacles import cve as cve_tentacle
 from .tentacles import whois as whois_tentacle
+from .tentacles import gov_advisories as gov_advisories_tentacle
 
 log = logging.getLogger("aegis.collectors")
 
@@ -220,6 +221,18 @@ def _whois_value(value: object):
     return str(value).strip()[:2000]
 
 
+def public_government_advisories(limit: int = 300) -> CollectorItems:
+    """Collect unauthenticated CISA KEV, CISA alerts and NSA public advisories."""
+    try:
+        payload = gov_advisories_tentacle.collect_public_advisories(limit=limit)
+        result = CollectorItems([{"key": "public_advisories", "value": payload}])
+        result.source_errors = list(payload.get("source_errors") or [])
+        return result
+    except Exception as exc:
+        log.warning("Government advisory collection failed: %s", type(exc).__name__)
+        return CollectorItems(source_errors=[_source_error("gov_advisories", exc)])
+
+
 def domain_whois(domain: str) -> CollectorItems:
     """Fetch only registration metadata; omit registrant and contact PII."""
     try:
@@ -268,5 +281,5 @@ def cpe_vulnerabilities(cpe: str) -> CollectorItems:
 __all__ = [
     "CollectorItems", "certificate_names", "dns_records",
     "domain_registration", "domain_whois", "ip_intelligence",
-    "cpe_vulnerabilities",
+    "cpe_vulnerabilities", "public_government_advisories",
 ]
