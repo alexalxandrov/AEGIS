@@ -249,6 +249,7 @@ def import_zip(
     *,
     path: str | Path | None = None,
     source_sha256: str | None = None,
+    source_etag: str | None = None,
 ) -> dict[str, Any]:
     """Atomically replace the local OSV snapshot from the official all.zip file."""
     archive = Path(archive_path)
@@ -366,7 +367,8 @@ def import_zip(
         now = time.time()
         metadata = {
             "source_url": OSV_ALL_ZIP,
-            "sha256": source_sha256 or hashlib.sha256(archive.read_bytes()).hexdigest(),
+            "sha256": source_sha256 or _file_sha256(archive),
+            "etag": source_etag or "",
             "vulnerability_count": str(imported),
             "package_mapping_count": str(package_rows),
         }
