@@ -228,6 +228,7 @@ Certificate Transparency mirror:
 - `python starter.py --refresh-ct-log-list`
 - `python starter.py --list-ct-logs`
 - `python starter.py --sync-ct-log LOG_NAME --ct-max-entries-per-run 10000`
+- `python starter.py --sync-ct-selected --ct-max-entries-per-run 10000` to resume all logs previously selected by the operator.
 
 Repeat the same CT command to resume from its durable per-log cursor. Do not
 select every log without considering storage, bandwidth and operator terms.
