@@ -93,7 +93,7 @@ def run_network_scan(
     if naabu:
         output = _run_tool(
             "naabu",
-            ["-host", target, "-top-ports", "100", "-json", "-silent"],
+            ["-host", target, "-top-ports", "1000", "-json", "-silent"],
             timeout,
         )
         results: List[Dict[str, str]] = []
@@ -114,7 +114,7 @@ def run_network_scan(
     if nmap:
         output = _run_tool(
             "nmap",
-            ["-Pn", "-n", "-sT", "-p", "1-1024", "--open", "-oX", "-", target],
+            ["-Pn", "-n", "-sT", "--top-ports", "1000", "--max-retries", "1", "--open", "-oX", "-", target],
             timeout,
         )
         return _parse_nmap_xml(output)
@@ -147,7 +147,7 @@ def nmap_scan(
 ) -> List[Dict[str, str]]:
     """Run a service/version scan with nmap."""
     output = _run_tool(
-        "nmap", ["-Pn", "-n", "-sV", "-p", "1-1024", "--open", "-oX", "-", target], timeout
+        "nmap", ["-Pn", "-n", "-sV", "--version-light", "--top-ports", "1000", "--max-retries", "1", "--open", "-oX", "-", target], timeout
     )
     return _parse_nmap_xml(output)
 
