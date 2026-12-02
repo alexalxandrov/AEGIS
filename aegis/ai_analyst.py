@@ -230,6 +230,8 @@ def ask(
     org_id: int,
     question: str,
     llm_fn: Callable[[str, str], Mapping[str, Any]] | None = None,
+    *,
+    use_tools: bool = True,
 ):
     """Ask Ollama using only bounded local evidence and validate every citation.
 
@@ -265,6 +267,14 @@ def ask(
                 error="model_missing",
             )
         model_name = status["configured_model"]
+
+    if use_tools:
+        # Keep the existing API/CLI call sites, but route them through the
+        # fixed read-only tool layer after the ordinary Ollama readiness check.
+        from .ai_advanced import ask_with_tools
+        return ask_with_tools(
+            c, org_id, clean_question, llm_fn=llm_fn or llm.chat_json
+        )
 
     prompt = _build_prompt(context, clean_question)
     try:
