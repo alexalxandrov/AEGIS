@@ -89,9 +89,13 @@ def _provider_query(provider: str, domain: str, rtype: str, timeout: float) -> d
             continue
         if (rtype == "A" and address.version != 4) or (rtype == "AAAA" and address.version != 6):
             continue
+        try:
+            ttl = int(row.get("TTL") or 0)
+        except (TypeError, ValueError):
+            ttl = 0
         answers.append({
             "address": str(address),
-            "ttl": max(0, min(int(row.get("TTL") or 0), 604800)),
+            "ttl": max(0, min(ttl, 604800)),
         })
     return {
         "status": status,
