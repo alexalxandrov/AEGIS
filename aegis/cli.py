@@ -109,6 +109,31 @@ def cmd_sbom_import(a):
         connection.close()
 
 
+def cmd_sbom_scan(a):
+    from . import sbom
+    connection = db.connect()
+    try:
+        org_id = _org_id(connection, a.org)
+        result = sbom.scan_local_directory(
+            connection, org_id, a.path, timeout=a.timeout
+        )
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    finally:
+        connection.close()
+
+
+def cmd_tools(a):
+    from .tentacles.tool_catalog import inventory
+    rows = inventory()
+    if a.json:
+        print(json.dumps(rows, ensure_ascii=False, indent=2))
+        return
+    for row in rows:
+        state = "installed" if row["installed"] else "missing"
+        print(f"{state:9} {row['mode']:8} {row['binary']:<16} {row['purpose']}")
+        print(f"          {row['auth']}")
+
+
 def cmd_serve(a):
     try:
         import uvicorn
@@ -470,6 +495,15 @@ def main():
     sbom_import.add_argument("org")
     sbom_import.add_argument("path")
     sbom_import.set_defaults(f=cmd_sbom_import)
+    sbom_scan = sbom_subparsers.add_parser("scan")
+    sbom_scan.add_argument("org")
+    sbom_scan.add_argument("path")
+    sbom_scan.add_argument("--timeout", type=int, default=300)
+    sbom_scan.set_defaults(f=cmd_sbom_scan)
+
+    command = subparsers.add_parser("tools")
+    command.add_argument("--json", action="store_true")
+    command.set_defaults(f=cmd_tools)
 
     command = subparsers.add_parser("probe")
     command.add_argument("asset_id", type=int)
