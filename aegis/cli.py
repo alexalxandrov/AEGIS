@@ -142,11 +142,13 @@ def cmd_check(a):
 
 
 def cmd_run(a):
+    if a.brute and not a.active:
+        raise SystemExit("--brute requires explicit --active")
     connection = db.connect()
     try:
         result = runner.run_org(
             connection, a.org, limit=a.limit,
-            brute=a.brute, wb=not a.no_wayback, allow_active=a.brute,
+            brute=a.brute, wb=not a.no_wayback, allow_active=a.active,
         )
         connection.commit()
         print(json.dumps(result, ensure_ascii=False))
@@ -240,9 +242,11 @@ def do_scan(org, hours=48, use_llm=True, limit=300, brute=False, active=False):
     from . import diff, digest
     connection = db.connect()
     try:
+        if brute and not active:
+            raise ValueError("DNS brute force requires explicit --active")
         result = runner.run_org(
             connection, org, limit=limit, brute=brute,
-            allow_active=bool(brute), wb=True,
+            allow_active=active, wb=True,
         )
         # A regular scan is passive. Active probes are opt-in and still require
         # the scope gate for every target immediately before network access.
@@ -291,7 +295,7 @@ def cmd_orchestrate(a):
         "run_org",
         lambda **kw: runner.run_org(
             db.connect(), kw["org"], limit=kw.get("limit"),
-            brute=kw.get("brute", False), allow_active=kw.get("brute", False),
+            brute=kw.get("brute", False), allow_active=kw.get("active", False),
         ),
     )
     orchestrator.register(
@@ -389,6 +393,7 @@ def main():
     command.add_argument("org")
     command.add_argument("--limit", type=int, default=300)
     command.add_argument("--brute", action="store_true")
+    command.add_argument("--active", action="store_true")
     command.add_argument("--no-wayback", action="store_true")
     command.set_defaults(f=cmd_run)
 
