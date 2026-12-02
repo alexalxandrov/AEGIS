@@ -4,7 +4,7 @@ import unittest
 from contextlib import ExitStack
 from unittest.mock import patch
 
-from aegis import db, diff, jobs, runner, risk_engine, scope
+from aegis import db, diff, graph, jobs, runner, risk_engine, scope, store
 
 
 class SourceSelectionTests(unittest.TestCase):
@@ -117,6 +117,40 @@ class ScopeIndependentRiskTests(unittest.TestCase):
         factor_names = {factor["name"] for factor in assessment["factors"]}
         self.assertIn("no_direct_observations", factor_names)
 
+class TemporalGraphTests(unittest.TestCase):
+    def setUp(self):
+        self.connection = db.connect(":memory:")
+        self.connection.execute("INSERT INTO organization(name,created) VALUES('Graph test',1)")
+        self.src = db.insert_asset(self.connection, 1, "domain", "example.com")[0]
+        self.dst = db.insert_asset(self.connection, 1, "ip", "192.0.2.1")[0]
+        self.connection.commit()
+
+    def tearDown(self):
+        self.connection.close()
+
+    def test_as_of_graph_reconstructs_edge_removal(self):
+        history = graph.Graph(self.connection)
+        history.add_edge(self.src, self.dst, "resolves_to", confidence=0.9, obs_ids=[17], observed_at=100.0)
+        self.assertEqual(history.edges_at(99.0), [])
+        before_removal = history.edges_at(150.0)
+        self.assertEqual(len(before_removal), 1)
+        self.assertEqual(before_removal[0]["confidence"], 0.9)
+        self.assertEqual(before_removal[0]["obs_ids"], [17])
+        history.remove_edge(self.src, self.dst, "resolves_to", observed_at=200.0)
+        self.assertEqual(len(history.edges_at(150.0)), 1)
+        self.assertEqual(history.edges_at(200.0), [])
+
+    def test_store_edge_updates_current_graph_and_event_history(self):
+        store.edge(self.connection, self.src, self.dst, "resolves_to", confidence=0.8, obs_ids=[21])
+        current = self.connection.execute(
+            "SELECT confidence,obs_ids FROM edge WHERE src=? AND dst=? AND rel='resolves_to'",
+            (self.src, self.dst),
+        ).fetchone()
+        self.assertEqual(current["confidence"], 0.8)
+        self.assertEqual(__import__("json").loads(current["obs_ids"]), [21])
+        events = graph.Graph(self.connection).edges_at(10**12)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["src"], self.src)
 
 class ScanSourceSelectionTests(unittest.TestCase):
     def setUp(self):
