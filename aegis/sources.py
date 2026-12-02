@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import shutil
 import sqlite3
 import time
 import urllib.error
@@ -65,9 +66,41 @@ REGISTRY: List[Dict[str, Any]] = [
         "capabilities": ["registration"], "meta": {"dependency": "python-whois"},
     },
     {
+        "name": "Email policy", "category": "email-security", "mode": "passive",
+        "requires_key": 0, "url": "",
+        "license_note": "DNS TXT/MX metadata queries; respect resolver policy",
+        "capabilities": ["SPF", "DKIM", "DMARC", "MTA-STS"],
+        "meta": {"fixture": "example.com", "dependency": "dnspython"},
+    },
+    {
+        "name": "subfinder", "category": "subdomain-discovery", "mode": "passive",
+        "requires_key": 0, "url": "",
+        "license_note": "Uses configured public data sources; observe their individual terms",
+        "capabilities": ["subdomain-discovery"],
+        "meta": {"dependency": "subfinder"},
+    },
+    {
         "name": "HTTP/TLS probes", "category": "probe", "mode": "active", "requires_key": 0,
-        "url": "", "license_note": "Only permitted for an explicitly VERIFIED asset",
-        "capabilities": ["http", "tls"], "meta": {"check": "scope-gated"},
+        "url": "", "license_note": "Operator-selected active metadata probes; no scope gate",
+        "capabilities": ["http", "tls"], "meta": {"check": "operator-selected"},
+    },
+    {
+        "name": "Network scan", "category": "probe", "mode": "active", "requires_key": 0,
+        "url": "", "license_note": "Operator-selected bounded top-1000 TCP probe",
+        "capabilities": ["tcp-ports", "service-detection"],
+        "meta": {"dependencies": ["naabu", "nmap"], "check": "binary-availability"},
+    },
+    {
+        "name": "DNS brute", "category": "subdomain-discovery", "mode": "active",
+        "requires_key": 0, "url": "",
+        "license_note": "Operator-selected DNS wordlist enumeration",
+        "capabilities": ["dns-wordlist"], "meta": {"check": "operator-selected"},
+    },
+    {
+        "name": "Crawler", "category": "web-discovery", "mode": "active",
+        "requires_key": 0, "url": "",
+        "license_note": "Operator-selected limited HTTP crawl",
+        "capabilities": ["same-origin-links"], "meta": {"check": "operator-selected"},
     },
 ]
 
@@ -155,6 +188,18 @@ def check_source(source: Dict[str, Any], timeout: float = 8.0) -> tuple[bool, st
         if importlib.util.find_spec("whois") is None:
             return False, "python-whois dependency is not installed"
         return True, "python-whois dependency available; no WHOIS query sent"
+    if name == "subfinder":
+        return (True, "subfinder binary available") if shutil.which("subfinder") else (False, "subfinder binary is not installed")
+    if name == "Network scan":
+        available = [tool for tool in ("naabu", "nmap") if shutil.which(tool)]
+        return (True, "available: " + ", ".join(available)) if available else (False, "neither naabu nor nmap is installed")
+    if name == "Email policy":
+        try:
+            import dns.resolver
+            answer = dns.resolver.resolve("example.com", "TXT", lifetime=timeout)
+            return bool(list(answer)), "DNS TXT query succeeded"
+        except Exception as exc:
+            return False, f"{type(exc).__name__}: {str(exc)[:180]}"
     url = source.get("url")
     if not url:
         return False, "no health-check endpoint configured"
