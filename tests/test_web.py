@@ -22,6 +22,49 @@ class T(unittest.TestCase):
         store.observe(c, a, "web", "tls", {"valid": False, "error": "expired"})
         store.observe(c, a, "web", "http_80", {"status": 200, "location": "", "sec": {}})
         self.assertEqual({e["kind"] for e in diff.static_checks(c, 1)}, {"TLS_INVALID", "NO_HTTPS_REDIRECT"})
+    def test_https_probe_records_certificate_fingerprints(self):
+        import datetime
+        import hashlib
+
+        certificate_der = b"fake-certificate-der-for-fingerprint-test"
+        certificate = {
+            "issuer": ((("commonName", "Test CA"),),),
+            "subject": ((("commonName", "example.test"),),),
+            "serialNumber": "01",
+            "notAfter": "Jan  1 00:00:00 2030 GMT",
+            "subjectAltName": (("DNS", "example.test"),),
+        }
+
+        class FakeSocket:
+            def getpeercert(self, binary_form=False):
+                return certificate_der if binary_form else certificate
+            def version(self):
+                return "TLSv1.3"
+
+        class FakeResponse:
+            status = 200
+            def read(self, _size):
+                return b"<title>fingerprint</title>"
+            def getheaders(self):
+                return [("Server", "test")]
+
+        class FakeConnection:
+            def __init__(self, *args, **kwargs):
+                self.sock = FakeSocket()
+            def request(self, *args, **kwargs):
+                return None
+            def getresponse(self):
+                return FakeResponse()
+            def close(self):
+                return None
+
+        with patch("aegis.tentacles.web.http.client.HTTPSConnection", FakeConnection):
+            result = web.probe_https("example.test")
+
+        self.assertEqual(result["tls"]["sha1_fingerprint"], hashlib.sha1(certificate_der).hexdigest())
+        self.assertEqual(result["tls"]["sha256_fingerprint"], hashlib.sha256(certificate_der).hexdigest())
+        self.assertTrue(result["tls"]["valid"])
+
     def test_header_removed(self):
         r = diff.classify({"value": "a"}, "http_443", {"sec": {"hsts": True}, "status": 200}, {"sec": {"hsts": False}, "status": 200})
         self.assertEqual(r[0], "HEADER_REMOVED")
