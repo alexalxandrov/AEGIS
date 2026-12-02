@@ -805,9 +805,7 @@ def run_org(
         if not team_rows:
             total_stats.setdefault("source_skipped", []).append("team_cymru")
         elif due_team_rows:
-            selected_rows = due_team_rows[:250]
-            if len(due_team_rows) > len(selected_rows):
-                total_stats["team_cymru_budget_skipped"] = len(due_team_rows) - len(selected_rows)
+            selected_rows = due_team_rows
             try:
                 result = collectors.team_cymru_ip_mappings(
                     [row["value"] for row in selected_rows]
@@ -937,7 +935,7 @@ def run_org(
     if real_sources and _source_enabled(enabled_sources, "vuln_intel"):
         cve_rows = conn.execute(
             """SELECT id,value FROM asset
-               WHERE org_id=? AND kind IN ('cve_hint','cve') ORDER BY id LIMIT 20""",
+               WHERE org_id=? AND kind IN ('cve_hint','cve') ORDER BY id""",
             (org_id,),
         ).fetchall()
         due_rows = []
@@ -986,7 +984,7 @@ def run_org(
     if real_sources and _source_enabled(enabled_sources, "osv_packages"):
         package_rows = conn.execute(
             """SELECT id,value FROM asset WHERE org_id=? AND kind='package'
-               ORDER BY id LIMIT 100""",
+               ORDER BY id""",
             (org_id,),
         ).fetchall()
         due_packages = []
