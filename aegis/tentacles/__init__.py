@@ -16,6 +16,7 @@ from .crawler import CrawlerTentacle
 from .ct import CTLogsTentacle
 from .bgp import BGP
 from .rdap import RDAPTentacle
+from .wayback import Wayback
 
 __all__ = [
     "BaseTentacle",
@@ -29,4 +30,5 @@ __all__ = [
     "CTLogsTentacle",
     "BGP",
     "RDAPTentacle",
+    "Wayback",
 ]
