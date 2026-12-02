@@ -289,7 +289,8 @@ def import_zip(
                 purl TEXT NOT NULL,
                 versions_json TEXT NOT NULL,
                 ranges_json TEXT NOT NULL,
-                UNIQUE(vuln_id,ecosystem,package_key,versions_json,ranges_json)
+                record_hash TEXT NOT NULL,
+                UNIQUE(vuln_id,ecosystem,package_key,record_hash)
             )
         """)
         with zipfile.ZipFile(archive, "r") as zipped:
@@ -320,6 +321,9 @@ def import_zip(
                         package["purl"],
                         package["versions_json"],
                         package["ranges_json"],
+                        hashlib.sha256(
+                            (package["versions_json"] + "\\0" + package["ranges_json"]).encode("utf-8")
+                        ).hexdigest(),
                     ))
                 if len(batch_vulns) >= BATCH_SIZE:
                     connection.executemany(
@@ -330,7 +334,7 @@ def import_zip(
                     batch_vulns.clear()
                 if len(batch_packages) >= BATCH_SIZE * 4:
                     connection.executemany(
-                        "INSERT OR IGNORE INTO osv_affected_package_stage VALUES(?,?,?,?,?,?,?)",
+                        "INSERT OR IGNORE INTO osv_affected_package_stage VALUES(?,?,?,?,?,?,?,?)",
                         batch_packages,
                     )
                     package_rows += len(batch_packages)
