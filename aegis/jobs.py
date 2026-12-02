@@ -149,6 +149,7 @@ def _set_stage(c, run_id, stage, done=None, total=None, message=None, status=Non
         args.append(status)
     args.append(run_id)
     c.execute(f"UPDATE scan_run SET {', '.join(parts)} WHERE id=?", args)
+    c.commit()
 
 
 def _task_status(c, run_id, source, status, message=""):
@@ -159,6 +160,7 @@ def _task_status(c, run_id, source, status, message=""):
            WHERE run_id=? AND source=?""",
         (status, message, status, time.time(), status, time.time(), run_id, source),
     )
+    c.commit()
 
 
 def execute_run(run_id: int):
@@ -195,6 +197,7 @@ def execute_run(run_id: int):
         "UPDATE scan_run SET status='running', started=?, stage='starting' WHERE id=?",
         (time.time(), run_id),
     )
+    c.commit()
     stats = {"partial": False, "errors": [], "runner": {}, "probe": {}, "findings_new": 0}
     done = 0
     total = max(1, len(srcs) + 2)
@@ -324,6 +327,7 @@ def execute_run(run_id: int):
         )
         if payload_row:
             db.finish(c, payload_row["id"])
+        c.commit()
     except InterruptedError:
         c.execute(
             """UPDATE scan_run SET status='cancelled', stage='cancelled', finished=?,
@@ -332,6 +336,7 @@ def execute_run(run_id: int):
         )
         if payload_row:
             db.finish(c, payload_row["id"], "cancelled")
+        c.commit()
     except Exception as e:
         c.execute(
             """UPDATE scan_run SET status='failed', stage='failed', finished=?, error=?, stats_json=? WHERE id=?""",
@@ -339,6 +344,7 @@ def execute_run(run_id: int):
         )
         if payload_row:
             db.finish(c, payload_row["id"], str(e))
+        c.commit()
     finally:
         c.close()
 
