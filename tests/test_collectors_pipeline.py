@@ -50,7 +50,7 @@ class PassiveCollectorPipelineTests(unittest.TestCase):
                 },
             }]
 
-        def ip_intel(ip):
+        def ip_intel(ip, sources=None):
             return [
                 {"key": "bgp", "value": {"prefix": "192.0.2.0/24", "asns": []}},
                 {"key": "internetdb", "value": {"ports": [443], "vulns": []}},
