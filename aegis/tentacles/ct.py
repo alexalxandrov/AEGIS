@@ -9,6 +9,7 @@ public feeds such as CISA KEV.
 from __future__ import annotations
 
 import json
+from email.utils import parsedate_to_datetime
 import logging
 import sqlite3
 import time
@@ -62,15 +63,24 @@ def fetch_json(
                 stream=True,
             )
             status = int(response.status_code)
-            if status in RETRYABLE_HTTP_STATUSES and attempt + 1 < attempts:
+            if status in RETRYABLE_HTTP_STATUSES:
                 retry_after = response.headers.get("Retry-After", "")
                 try:
-                    delay = float(retry_after)
+                    delay = max(0.0, float(retry_after))
                 except (TypeError, ValueError):
-                    delay = 0.5 * (2 ** attempt)
+                    try:
+                        retry_at = parsedate_to_datetime(retry_after)
+                        delay = max(0.0, retry_at.timestamp() - time.time())
+                    except (TypeError, ValueError, OverflowError):
+                        delay = 0.5 * (2 ** attempt)
                 response.close()
                 response = None
-                time.sleep(max(0.0, min(delay, 5.0)))
+                if attempt + 1 >= attempts or delay > 300:
+                    raise RuntimeError(
+                        f"public source HTTP {status}; Retry-After={int(delay)}s; "
+                        "stopping instead of retrying early"
+                    )
+                time.sleep(delay)
                 continue
             response.raise_for_status()
 
@@ -98,11 +108,8 @@ def fetch_json(
             if attempt + 1 >= attempts:
                 raise
             time.sleep(min(0.5 * (2 ** attempt), 5.0))
-        except requests.HTTPError as exc:
-            status = getattr(getattr(exc, "response", None), "status_code", None)
-            if status not in RETRYABLE_HTTP_STATUSES or attempt + 1 >= attempts:
-                raise
-            time.sleep(min(0.5 * (2 ** attempt), 5.0))
+        except requests.HTTPError:
+            raise
         finally:
             if response is not None:
                 response.close()
