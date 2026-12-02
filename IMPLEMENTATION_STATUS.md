@@ -25,12 +25,13 @@ The recovery branch repairs the most dangerous regressions introduced in the Dec
 - Observation storage is time-series capable: unchanged values refresh `last_confirmed`; changed values append evidence-backed rows. CT certificate observations are aggregated into deterministic snapshots to avoid false changes caused by row ordering.
 - Scope labels remain available as inventory metadata. Ownership verification and scope-based execution enforcement are intentionally deferred at the operator request.
 - Starter accepts multiple targets, runs passive collectors by default and has explicit `--active` opt-in. All supplied targets are treated uniformly; scope labels do not gate execution. Regression tests use fake collectors and do not send scans to public IPs.
-- Runner separates passive DNS/CT/RDAP/mail policy collection from explicitly selected active HTTP/TLS, bounded network scanning and DNS wordlist enumeration. A/AAAA records create linked IPv4/IPv6 assets.
+- Runner separates passive DNS/CT/RDAP/mail policy/Wayback collection from explicitly selected active HTTP/TLS, bounded network scanning, DNS wordlist enumeration and robots-aware same-origin crawling. A/AAAA records create linked IPv4/IPv6 assets.
 - CLI seed, scan, run, probe and digest commands use informational scope labels; DNS brute enumeration is an explicit active source and discovered names are linked into the graph.
 - Active probes are enabled by explicit operator-selected active/full mode; ownership, permission, scope and exclusion callbacks do not gate execution. Subnet expansion is bounded and IPv4/IPv6 aware.
 - Replaced the FastAPI stub with local API routes for organizations, seeds, assets, scope metadata, graph, findings, changes, scans, sources, exclusions metadata, settings, AI and JSON/CSV/Markdown reports. API active/full modes use explicit operator selection and are not scope-gated.
 - Existing frontend code is retained but is outside the current implementation scope; no UI/site work is being done until the backend is complete.
 - Scan startup recovery preserves queued runs for restart and marks only in-flight runs interrupted; the API resumes durable queued work on startup.
+- RIPEstat BGP and Wayback CDX are exposed as first-class passive tentacles; crawler is an active, page-limited, same-origin collector that respects robots.txt, bounds HTML evidence and applies a per-host delay.
 - AI analyst prompts serialize collected evidence as untrusted data and explicitly instruct the model to ignore embedded instructions/prompt injection.
 - Removed local fake pytest shims, added real development pytest and CI for Python tests/compileall and frontend build.
 
