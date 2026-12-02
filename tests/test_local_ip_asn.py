@@ -25,17 +25,39 @@ def _response(body):
     return response
 
 
+def _head(etag):
+    response = Mock()
+    response.status_code = 200
+    response.headers = {"ETag": etag}
+    response.close.return_value = None
+    return response
+
+
 def test_snapshot_sync_imports_ipv4_ipv6_and_queries_without_network(tmp_path):
     path = tmp_path / "ip-asn.sqlite3"
     response = _response(_snapshot_bytes())
-    with patch.object(local_ip_asn.requests, "get", return_value=response) as download:
+    with patch.object(local_ip_asn.requests, "head", return_value=_head('"snapshot-1"')) as head, patch.object(
+        local_ip_asn.requests, "get", return_value=response
+    ) as download:
         result = local_ip_asn.sync(
             path=path, url="https://fixture.invalid/ip2asn.tsv.gz"
         )
+        assert result["status"] == "updated"
+        assert result["ranges"] == 1001
+        download.assert_called_once()
 
-    assert result["status"] == "updated"
-    assert result["ranges"] == 1001
-    download.assert_called_once()
+        # The publisher ETag allows a zero-download unchanged check.
+        with patch.object(
+            local_ip_asn.requests, "get",
+            side_effect=AssertionError("unchanged ETag must skip snapshot download"),
+        ) as second_download:
+            unchanged = local_ip_asn.sync(
+                path=path, url="https://fixture.invalid/ip2asn.tsv.gz"
+            )
+        second_download.assert_not_called()
+        assert unchanged["status"] == "unchanged"
+        assert unchanged["compressed_bytes"] == 0
+    assert head.call_count == 2
 
     with patch.object(
         local_ip_asn.requests, "get",
@@ -59,12 +81,16 @@ def test_snapshot_sync_imports_ipv4_ipv6_and_queries_without_network(tmp_path):
 def test_failed_snapshot_update_keeps_previous_database_intact(tmp_path):
     path = tmp_path / "ip-asn.sqlite3"
     with patch.object(
+        local_ip_asn.requests, "head", return_value=_head('"good-snapshot"')
+    ), patch.object(
         local_ip_asn.requests, "get", return_value=_response(_snapshot_bytes())
     ):
         local_ip_asn.sync(path=path, url="https://fixture.invalid/good.tsv.gz")
 
     broken = gzip.compress(b"not-an-ip\tnot-an-ip\t0\tUS\tinvalid\n")
     with patch.object(
+        local_ip_asn.requests, "head", return_value=_head('"changed-bad-snapshot"')
+    ), patch.object(
         local_ip_asn.requests, "get", return_value=_response(broken)
     ):
         try:
