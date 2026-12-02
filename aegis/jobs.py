@@ -246,7 +246,7 @@ def execute_run(run_id: int):
                 raise InterruptedError("cancelled")
 
             # Passive discovery via the exact source selection.
-            if any(s in srcs for s in ("crt.sh", "dns", "wayback", "email_policy", "rdap", "ripestat", "internetdb", "subfinder")):
+            if any(s in srcs for s in ("crt.sh", "dns", "wayback", "email_policy", "rdap", "ripestat", "internetdb", "subfinder", "amass")):
                 _task_status(c, run_id, "crt.sh" if "crt.sh" in srcs else srcs[0], "running")
                 _set_stage(c, run_id, "passive_discovery", message="passive discovery")
                 try:
@@ -260,6 +260,26 @@ def execute_run(run_id: int):
                             stats["partial"] = True
                             stats["errors"].append(f"subfinder:{type(e).__name__}")
                             _task_status(c, run_id, "subfinder", "failed", type(e).__name__)
+
+                    if "amass" in srcs:
+                        try:
+                            from .tentacles import pd_tools
+                            result = pd_tools.enrich_amass(c, run["org_id"], org["name"], limit=limit)
+                            stats["amass"] = result.get("assets_new", 0)
+                            amass_errors = result.get("source_errors", [])
+                            if amass_errors:
+                                stats["partial"] = True
+                                stats["errors"].extend(
+                                    f"amass:{item.get('error')}"
+                                    for item in amass_errors
+                                )
+                                _task_status(c, run_id, "amass", "partial", f"errors={len(amass_errors)}")
+                            else:
+                                _task_status(c, run_id, "amass", "done", f"hosts+={stats['amass']}")
+                        except Exception as e:
+                            stats["partial"] = True
+                            stats["errors"].append(f"amass:{type(e).__name__}")
+                            _task_status(c, run_id, "amass", "failed", type(e).__name__)
 
                     st = runner.run_org(
                         c,
@@ -282,7 +302,7 @@ def execute_run(run_id: int):
                             for item in source_errors
                         )
                     for source_name in srcs:
-                        if source_name in ("http_tls", "nuclei", "naabu", "httpx", "subfinder", "dns_brute", "crawler", "network_scan"):
+                        if source_name in ("http_tls", "nuclei", "naabu", "httpx", "subfinder", "amass", "dns_brute", "crawler", "network_scan"):
                             continue
                         if source_name in failed_sources:
                             _task_status(c, run_id, source_name, "partial", "one or more assets failed")
@@ -346,7 +366,7 @@ def execute_run(run_id: int):
 
             integrated = {
                 "crt.sh", "dns", "wayback", "email_policy", "rdap",
-                "ripestat", "internetdb", "subfinder", "http_tls",
+                "ripestat", "internetdb", "subfinder", "amass", "http_tls",
                 "network_scan", "dns_brute", "crawler",
             }
             for source_name in srcs:
