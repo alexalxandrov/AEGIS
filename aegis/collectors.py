@@ -21,6 +21,7 @@ from .tentacles import vulnerability_intel as vulnerability_intel_tentacle
 from .tentacles import open_feeds as open_feeds_tentacle
 from .tentacles import common_crawl as common_crawl_tentacle
 from .tentacles import doh as doh_tentacle
+from .tentacles import ipinfo as ipinfo_tentacle
 from .tentacles import osv as osv_tentacle
 
 log = logging.getLogger("aegis.collectors")
@@ -170,6 +171,14 @@ def ip_intelligence(
         except Exception as exc:
             log.warning("RIPEstat lookup failed for %s: %s", address, type(exc).__name__)
             errors.append(_source_error("ripestat", exc))
+
+    if "ipinfo" in requested:
+        try:
+            payload = ipinfo_tentacle.lookup(address)
+            out.append({"key": "ipinfo", "value": payload})
+        except Exception as exc:
+            log.warning("IPinfo lookup failed for %s: %s", address, type(exc).__name__)
+            errors.append(_source_error("ipinfo", exc))
 
     if "internetdb" in requested:
         try:
