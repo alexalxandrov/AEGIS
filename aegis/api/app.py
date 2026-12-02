@@ -18,7 +18,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from .. import ai_analyst, config, db, diff, exclusions, jobs, scope, sources
+from .. import ai_analyst, config, db, diff, exclusions, graph, jobs, scope, sources
 
 
 class OrganizationCreate(BaseModel):
@@ -433,6 +433,35 @@ def create_app() -> FastAPI:
             "edges": edges, "scope_history": history,
         })
         return asset
+
+    @app.get("/api/orgs/{org_id}/graph/at")
+    def get_graph_at(
+        org_id: int,
+        at: float = Query(..., gt=0),
+        limit: int = Query(default=500, ge=1, le=5000),
+        connection=Depends(get_db),
+    ):
+        """Return the temporal graph as it was observed at a Unix timestamp."""
+        _org_or_404(connection, org_id)
+        assets = connection.execute(
+            "SELECT id,kind,value,scope,first_seen,last_seen FROM asset "
+            "WHERE org_id=? AND COALESCE(first_seen,0)<=? ORDER BY id",
+            (org_id, at),
+        ).fetchall()
+        nodes = [dict(row) for row in assets]
+        node_ids = {row["id"] for row in nodes}
+        edges = [
+            edge for edge in graph.Graph(connection).edges_at(at)
+            if edge["src"] in node_ids and edge["dst"] in node_ids
+        ]
+        truncated = len(edges) > limit
+        return {
+            "org_id": org_id,
+            "at": at,
+            "nodes": nodes,
+            "edges": edges[:limit],
+            "truncated": truncated,
+        }
 
     @app.post("/api/assets/{asset_id}/scope")
     def update_asset_scope(
