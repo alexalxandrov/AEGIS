@@ -88,6 +88,10 @@ class PassiveCollectorPipelineTests(unittest.TestCase):
             asset_id = self.connection.execute(
                 "SELECT id FROM asset WHERE value=?", (value,)
             ).fetchone()["id"]
+            with self.assertRaises(scope.ScopeDenied):
+                scope.require_active(self.connection, asset_id, "test", "active_probe")
+            scope.set_scope(self.connection, asset_id, scope.VERIFIED)
+            self.connection.commit()
             self.assertEqual(
                 scope.require_active(self.connection, asset_id, "test", "active_probe"),
                 value,
@@ -397,6 +401,11 @@ class PassiveCollectorPipelineTests(unittest.TestCase):
                 enabled_sources={"dns_brute"}
             )
             self.assertEqual(resolve.call_count, 0)
+            seed_asset = self.connection.execute(
+                "SELECT id FROM asset WHERE org_id=1 AND kind='domain' AND value='example.com'"
+            ).fetchone()
+            scope.set_scope(self.connection, seed_asset["id"], scope.VERIFIED)
+            self.connection.commit()
             active = runner.probe_org(
                 self.connection, "Pipeline test", brute=True,
                 enabled_sources={"dns_brute"}
