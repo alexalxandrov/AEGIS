@@ -92,7 +92,7 @@ def test_lookup_many_uses_250_only_as_wire_batch_size_and_processes_all_ips():
         str(__import__("ipaddress").ip_address(0x08080000 + index))
         for index in range(1, 252)
     ]
-    sockets = [FakeSocket(b"AS | IP | BGP Prefix | CC | Registry | Allocated | AS Name\\n")
+    sockets = [FakeSocket(b"AS | IP | BGP Prefix | CC | Registry | Allocated | AS Name")
                for _ in range(2)]
     with patch.object(
         team_cymru.socket, "create_connection", side_effect=sockets
@@ -102,8 +102,8 @@ def test_lookup_many_uses_250_only_as_wire_batch_size_and_processes_all_ips():
     assert connect.call_count == 2
     assert len(result["unmapped"]) == 251
     assert result["source_errors"] == []
-    assert sockets[0].sent.decode("ascii").count("\\n") == 252
-    assert sockets[1].sent.decode("ascii").count("\\n") == 3
+    assert sockets[0].sent.decode("ascii").count(chr(10)) == 253
+    assert sockets[1].sent.decode("ascii").count(chr(10)) == 4
 
 
 def test_collector_and_runner_store_team_cymru_graph_evidence_with_four_hour_cache():
