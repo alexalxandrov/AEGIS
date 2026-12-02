@@ -53,15 +53,13 @@ class Subtakeover(BaseTentacle):
             if not host:
                 continue
             https_status = cls._status("https://" + host)
-            http_status = None
-            if https_status is None or https_status == 404:
-                http_status = cls._status("http://" + host)
+            http_status = cls._status("http://" + host)
             evidence.append({
                 "target": host,
                 "https_status": https_status,
                 "http_status": http_status,
             })
-            if https_status == 404 or (https_status is None and http_status == 404):
+            if https_status == 404 or http_status == 404:
                 vulnerable = True
         return [{"key": "subtakeover", "value": vulnerable, "evidence": evidence}]
 
