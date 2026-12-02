@@ -312,7 +312,7 @@ def sync_nvd_feed(
     if not FEED_RE.fullmatch(name):
         raise ValueError("feed must be a four-digit year, 'recent' or 'modified'")
     base = f"{NVD_BASE}nvdcve-2.0-{name}.json.gz"
-    meta_url = base + ".meta"
+    meta_url = f"{NVD_BASE}nvdcve-2.0-{name}.meta"
     remote_meta = ""
     try:
         remote_meta = requests.get(
