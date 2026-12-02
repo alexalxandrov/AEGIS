@@ -665,6 +665,47 @@ def run_org(
                 })
                 logger.exception("Local RIR allocation lookup failed")
 
+    # Local DB-IP City Lite enrichment adds approximate country/region/city
+    # and coordinates without sending inventory IPs to a geolocation API.
+    if real_sources and _source_enabled(enabled_sources, "local_geoip"):
+        geo_ip_rows = conn.execute(
+            "SELECT id,value FROM asset WHERE org_id=? AND kind='ip' ORDER BY id",
+            (org_id,),
+        ).fetchall()
+        if not geo_ip_rows:
+            total_stats.setdefault("source_skipped", []).append("local_geoip")
+        else:
+            try:
+                geo_result = collectors.local_geoip_mappings(
+                    [row["value"] for row in geo_ip_rows]
+                )
+                for error in getattr(geo_result, "source_errors", []) or []:
+                    if isinstance(error, dict):
+                        total_stats["source_errors"].append({
+                            "source": str(error.get("source") or "local_geoip"),
+                            "error": str(error.get("error") or "SourceError"),
+                            "message": str(error.get("message") or "Local GeoIP lookup failed")[:240],
+                        })
+                ip_id_by_value = {str(row["value"]): int(row["id"]) for row in geo_ip_rows}
+                for item in geo_result:
+                    ip_value = str(item.get("asset_value") or "")
+                    ip_id = ip_id_by_value.get(ip_value)
+                    payload = item.get("value")
+                    if ip_id is None or not isinstance(payload, dict):
+                        continue
+                    if _observe(
+                        conn, ip_id, "geoip", "geolocation", payload,
+                        allow_empty=True,
+                    ):
+                        total_stats["obs_new"] += 1
+                total_stats["local_geoip_checked"] = len(geo_ip_rows)
+            except Exception as exc:
+                total_stats["source_errors"].append({
+                    "source": "local_geoip", "error": type(exc).__name__,
+                    "message": str(exc)[:240],
+                })
+                logger.exception("Local GeoIP lookup failed")
+
     # Optional NVD enrichment is a separate passive source. It consumes only
     # CPE hints already stored by the public IP-intelligence collector; it
     # never scans hosts or promotes a CVE match to a confirmed finding.
