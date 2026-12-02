@@ -639,11 +639,7 @@ def create_app() -> FastAPI:
         _org_or_404(connection, org_id)
         events = diff.compute(connection, org_id, 0)
         new = diff.save(connection, events)
-        count = connection.execute(
-            """UPDATE finding SET state='baseline' WHERE state='open'
-               AND asset_id IN (SELECT id FROM asset WHERE org_id=?)""",
-            (org_id,),
-        ).rowcount
+        count = diff.mark_baseline(connection, org_id)
         connection.commit()
         return {"baselined": count, "new_events": len(new)}
 
