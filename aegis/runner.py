@@ -682,7 +682,7 @@ def run_org(
 
         # WHOIS registration metadata is opt-in, passive, and cached for
         # seven days. Collector deliberately excludes registrant/contact PII.
-        if real_sources and _source_enabled(enabled_sources, "whois"):
+        if real_sources and asset_scope != "THIRD_PARTY" and _source_enabled(enabled_sources, "whois"):
             cached_whois = conn.execute(
                 """SELECT id,last_confirmed FROM observation
                    WHERE asset_id=? AND source='whois' AND key='registration'
