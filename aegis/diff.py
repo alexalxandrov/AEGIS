@@ -49,22 +49,28 @@ def static_checks(c, org_id):
     """Не требует истории: срок домена, email-защита."""
     out = []
     for r in c.execute("SELECT a.id,a.value FROM asset a JOIN seed s ON s.org_id=a.org_id AND s.value=a.value WHERE a.org_id=?", (org_id,)):
-        spf = c.execute("SELECT value FROM observation WHERE asset_id=? AND key='spf' ORDER BY id DESC LIMIT 1", (r["id"],)).fetchone()
-        dmarc = c.execute("SELECT value FROM observation WHERE asset_id=? AND key='dmarc' ORDER BY id DESC LIMIT 1", (r["id"],)).fetchone()
-        # SPF/DMARC are considered missing when there is no observation or the stored value cannot be parsed.
-        if spf is None or _j(spf["value"]) is None:
-            out.append({"asset_id": r["id"], "kind": "NO_SPF", "severity": "medium", "text": f"{r['value']}: нет SPF-записи", "obs": []})
-        if dmarc is None or _j(dmarc["value"]) is None:
-            out.append({"asset_id": r["id"], "kind": "NO_DMARC", "severity": "medium", "text": f"{r['value']}: нет DMARC-записи (возможен спуфинг писем)", "obs": []})
-    for r in c.execute("SELECT a.id,a.value,o.value v FROM asset a JOIN observation o ON o.asset_id=a.id AND o.key='rdap' "
+        spf = c.execute("SELECT id,value FROM observation WHERE asset_id=? AND key='spf' ORDER BY id DESC LIMIT 1", (r["id"],)).fetchone()
+        dmarc = c.execute("SELECT id,value FROM observation WHERE asset_id=? AND key='dmarc' ORDER BY id DESC LIMIT 1", (r["id"],)).fetchone()
+        # No observation means "not checked", not "missing". Absence findings
+        # are emitted only when a collector explicitly recorded a negative result.
+        if spf is not None and _j(spf["value"]) is None:
+            out.append({"asset_id": r["id"], "kind": "NO_SPF", "severity": "medium", "text": f"{r['value']}: нет SPF-записи", "obs": [spf["id"]]})
+        if dmarc is not None and _j(dmarc["value"]) is None:
+            out.append({"asset_id": r["id"], "kind": "NO_DMARC", "severity": "medium", "text": f"{r['value']}: нет DMARC-записи (возможен спуфинг писем)", "obs": [dmarc["id"]]})
+    for r in c.execute("SELECT a.id,a.value,o.id observation_id,o.value v FROM asset a JOIN observation o ON o.asset_id=a.id AND o.key='rdap' "
                        "WHERE a.org_id=? AND o.id=(SELECT MAX(id) FROM observation WHERE asset_id=a.id AND key='rdap')", (org_id,)):
         v = _j(r["v"]); d = _days_left(v.get("expires")) if isinstance(v, dict) else None
         if d is not None and d < 30:
             out.append({"asset_id": r["id"], "kind": "DOMAIN_EXPIRING", "severity": "high" if d >= 0 else "critical",
-                        "text": f"{r['value']}: домен истекает через {d} дн.", "obs": []})
-    for r in c.execute("SELECT a.id,a.value,o.key,o.value v FROM asset a JOIN observation o ON o.asset_id=a.id AND o.source='web' "
+                        "text": f"{r['value']}: домен истекает через {d} дн.", "obs": [r["observation_id"]]})
+    for r in c.execute("SELECT a.id,a.value,o.id observation_id,o.key,o.value v FROM asset a JOIN observation o ON o.asset_id=a.id AND o.source='web' "
                        "WHERE a.org_id=? AND o.id=(SELECT MAX(id) FROM observation WHERE asset_id=a.id AND source='web' AND key=o.key)", (org_id,)):
-        v = _j(r["v"]); n = r["value"]; add = lambda k, sv, t: out.append({"asset_id": r["id"], "kind": k, "severity": sv, "text": f"{n}: {t}", "obs": []})
+        v = _j(r["v"]); n = r["value"]
+        if not isinstance(v, dict):
+            continue
+        def add(kind, severity, text):
+            out.append({"asset_id": r["id"], "kind": kind, "severity": severity,
+                        "text": f"{n}: {text}", "obs": [r["observation_id"]]})
         if r["key"] == "tls":
             if not v.get("valid"): add("TLS_INVALID", "high", f"сертификат не проходит проверку ({v.get('error')})")
             else:
@@ -89,13 +95,34 @@ def compute(c, org_id, since):
     return ev + static_checks(c, org_id)
 
 def save(c, events):
-    """Записывает findings без дублей (по asset+kind+obs)."""
+    """Persist evidence-backed findings only; uncorroborated events stay in the change feed."""
     new = []
     for e in events:
-        key = json.dumps(e["obs"])
-        if c.execute("SELECT 1 FROM finding WHERE asset_id=? AND kind=? AND obs_ids=?", (e["asset_id"], e["kind"], key)).fetchone(): continue
-        c.execute("INSERT INTO finding(asset_id,kind,severity,state,obs_ids,created,text) VALUES(?,?,?,?,?,?,?)",
-                  (e["asset_id"], e["kind"], e["severity"], "open", key, time.time(), e["text"])); new.append(e)
+        asset_id = int(e["asset_id"])
+        evidence_ids = []
+        for candidate in e.get("obs") or []:
+            try:
+                observation_id = int(candidate)
+            except (TypeError, ValueError):
+                continue
+            exists = c.execute(
+                "SELECT 1 FROM observation WHERE id=? AND asset_id=?",
+                (observation_id, asset_id),
+            ).fetchone()
+            if exists and observation_id not in evidence_ids:
+                evidence_ids.append(observation_id)
+        if not evidence_ids:
+            # For example, NEW_ASSET is a change event, not a security finding.
+            continue
+        evidence_ids.sort()
+        key = json.dumps(evidence_ids)
+        if c.execute("SELECT 1 FROM finding WHERE asset_id=? AND kind=? AND obs_ids=?", (asset_id, e["kind"], key)).fetchone():
+            continue
+        c.execute(
+            "INSERT INTO finding(asset_id,kind,severity,state,obs_ids,created,text) VALUES(?,?,?,?,?,?,?)",
+            (asset_id, e["kind"], e["severity"], "open", key, time.time(), e["text"]),
+        )
+        new.append({**e, "obs": evidence_ids})
     return new
 
 def visible(c, events):
