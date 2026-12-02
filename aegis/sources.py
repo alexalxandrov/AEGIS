@@ -277,7 +277,12 @@ def refresh(
 
 def list_sources(conn: sqlite3.Connection) -> List[Dict[str, Any]]:
     _create_registry_table(conn)
-    rows = conn.execute("SELECT * FROM source_registry ORDER BY name").fetchall()
+    rows = conn.execute(
+        """SELECT sr.*, sh.ok health_ok, sh.checked last_checked, sh.note health_note
+           FROM source_registry sr
+           LEFT JOIN source_health sh ON sh.source=sr.name
+           ORDER BY sr.name"""
+    ).fetchall()
     result = []
     for row in rows:
         item = dict(row)
