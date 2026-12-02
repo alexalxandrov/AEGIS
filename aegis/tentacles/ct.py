@@ -1,9 +1,10 @@
 # aegis/tentacles/ct.py
-"""Bounded public JSON fetch helper and persistent legacy CT cache reader.
+"""Local CT cache reader and bounded public JSON helper.
 
-New certificate discovery uses the resumable RFC6962 mirror in ct_mirror.py.
-fetch_json remains a generic bounded HTTPS JSON helper for public feeds such as
-CISA KEV; it does not implement a CT search API.
+New certificate-transparency collection uses ct_mirror.py. This module retains
+only historic local crt.sh cache reads; it never issues per-domain crt.sh
+queries. fetch_json remains a generic bounded HTTPS JSON helper for official
+public feeds such as CISA KEV.
 """
 from __future__ import annotations
 
@@ -12,33 +13,28 @@ import logging
 import sqlite3
 import time
 from pathlib import Path
-from typing import Any, Dict
+from typing import Dict
 from urllib.parse import urlparse
 
 import requests
 
 from .. import config
-from .base import BaseTentacle
 
 log = logging.getLogger("aegis.tentacles.ct")
 
-MAX_JSON_BYTES = 128 * 1024 * 1024
+MAX_JSON_BYTES = 8 * 1024 * 1024
 RETRYABLE_HTTP_STATUSES = {429, 500, 502, 503, 504}
 
 
 def fetch_json(
     url: str,
     *,
-    timeout: float = 15.0,
+    timeout: float = 10.0,
     retries: int = 2,
-    max_bytes: int = 16 * 1024 * 1024,
+    max_bytes: int = MAX_JSON_BYTES,
     headers: dict[str, str] | None = None,
-) -> Any:
-    """Fetch bounded JSON from a public HTTPS endpoint.
-
-    Retry only transient transport and server failures. Numeric Retry-After
-    values are honoured up to a bounded delay. Oversized responses fail loudly.
-    """
+):
+    """Fetch bounded JSON from a public HTTPS endpoint."""
     parsed = urlparse(str(url))
     if parsed.scheme != "https" or not parsed.hostname:
         raise ValueError("public-source JSON endpoint must use HTTPS")
@@ -46,7 +42,7 @@ def fetch_json(
     attempts = max(1, min(int(retries) + 1, 4))
     timeout_value = max(1.0, min(float(timeout), 60.0))
     request_headers = {
-        "User-Agent": getattr(config, "USER_AGENT", "AEGIS-local-recon/1.0"),
+        "User-Agent": getattr(config, "USER_AGENT", "AEGIS/0.2 (local-recon)"),
         "Accept": "application/json",
     }
     if headers:
@@ -56,7 +52,6 @@ def fetch_json(
             if key and value is not None
         })
 
-    last_error = None
     for attempt in range(attempts):
         response = None
         try:
@@ -70,10 +65,12 @@ def fetch_json(
             if status in RETRYABLE_HTTP_STATUSES and attempt + 1 < attempts:
                 retry_after = response.headers.get("Retry-After", "")
                 try:
-                    delay = max(0.0, min(float(retry_after), 5.0))
+                    delay = float(retry_after)
                 except (TypeError, ValueError):
-                    delay = min(5.0, 0.5 * (2 ** attempt))
-                time.sleep(delay)
+                    delay = 0.5 * (2 ** attempt)
+                response.close()
+                response = None
+                time.sleep(max(0.0, min(delay, 5.0)))
                 continue
             response.raise_for_status()
 
@@ -97,27 +94,30 @@ def fetch_json(
             if not chunks:
                 raise ValueError("JSON endpoint returned an empty response")
             return json.loads(b"".join(chunks))
-        except (requests.Timeout, requests.ConnectionError, requests.HTTPError) as exc:
-            last_error = exc
-            status = getattr(getattr(exc, "response", None), "status_code", None)
-            if isinstance(exc, requests.HTTPError) and status not in RETRYABLE_HTTP_STATUSES:
-                raise
+        except (requests.Timeout, requests.ConnectionError):
             if attempt + 1 >= attempts:
+                raise
+            time.sleep(min(0.5 * (2 ** attempt), 5.0))
+        except requests.HTTPError as exc:
+            status = getattr(getattr(exc, "response", None), "status_code", None)
+            if status not in RETRYABLE_HTTP_STATUSES or attempt + 1 >= attempts:
                 raise
             time.sleep(min(0.5 * (2 ** attempt), 5.0))
         finally:
             if response is not None:
                 response.close()
-    raise last_error or RuntimeError("public-source request exhausted retries")
+    raise RuntimeError("public-source request exhausted retries")
 
 
 def names_from_rows(rows, domain: str):
-    """Normalize crt.sh name_value rows to in-scope DNS names and certificates."""
+    """Normalize historic CT name_value rows to subdomains of the root."""
     import ipaddress
 
     root = domain.strip().lower().rstrip(".")
     found = {}
     for row in rows or []:
+        if not isinstance(row, dict):
+            continue
         raw = str(row.get("name_value") or "").strip()
         for candidate in raw.splitlines():
             name = candidate.strip().lower().rstrip(".").lstrip("*.")
@@ -140,11 +140,16 @@ CT_CACHE_TTL_SECONDS = 24 * 60 * 60
 CT_CACHE_STALE_FALLBACK_SECONDS = 30 * 24 * 60 * 60
 
 
-def cache_status(domain: str) -> dict:
-    """Inspect the persistent CT cache without contacting crt.sh."""
+def _validate_root(domain: str) -> str:
     root = str(domain or "").strip().lower().rstrip(".")
     if not root or len(root) > 253 or any(ch in root for ch in ("/", "\\", ":", "@")):
         raise ValueError("a bare domain name is required")
+    return root
+
+
+def cache_status(domain: str) -> dict:
+    """Inspect the historical local CT cache without contacting any provider."""
+    root = _validate_root(domain)
     cache_path = Path(config.DATA_DIR).expanduser() / "source_cache.sqlite3"
     if not cache_path.is_file():
         return {"status": "missing", "domain": root, "age_seconds": None}
@@ -170,15 +175,8 @@ def cache_status(domain: str) -> dict:
 
 
 def cached_rows(domain: str, *, ttl_seconds: int = CT_CACHE_TTL_SECONDS):
-    """Read previously stored crt.sh rows without contacting the public service.
-
-    New certificate intelligence should be collected through the resumable
-    local CT log mirror. This compatibility reader exists only for historical
-    cache rows; it never refreshes or retries the retired per-domain API.
-    """
-    root = str(domain or "").strip().lower().rstrip(".")
-    if not root or len(root) > 253 or any(ch in root for ch in ("/", "\\", ":", "@")):
-        raise ValueError("a bare domain name is required")
+    """Read old crt.sh rows from disk only; never refresh or retry the API."""
+    root = _validate_root(domain)
     cache_path = Path(config.DATA_DIR).expanduser() / "source_cache.sqlite3"
     if not cache_path.is_file():
         return []
@@ -208,7 +206,11 @@ def cached_rows(domain: str, *, ttl_seconds: int = CT_CACHE_TTL_SECONDS):
         connection.close()
 
 
+from .base import BaseTentacle
+
+
 class CTLogsTentacle(BaseTentacle):
+    """Backward-compatible local CT cache tentacle; new scans use ct_mirror."""
     name = "ct_logs"
     mode = "passive"
 
@@ -218,9 +220,11 @@ class CTLogsTentacle(BaseTentacle):
             names = names_from_rows(rows, target)
             return {"ct_subdomains": ", ".join(sorted(names))}
         except Exception as exc:
-            log.debug("CT scan failed for %s – %s", target, type(exc).__name__)
+            log.debug("Local CT cache lookup failed for %s – %s", target, type(exc).__name__)
             return {"ct_error": str(exc)[:200]}
 
 
-# End of file
-
+__all__ = [
+    "fetch_json", "names_from_rows", "cache_status", "cached_rows",
+    "CTLogsTentacle", "CT_CACHE_TTL_SECONDS", "CT_CACHE_STALE_FALLBACK_SECONDS",
+]
