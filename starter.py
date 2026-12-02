@@ -37,10 +37,7 @@ from aegis.tentacles import (
 
 PASSIVE_TENTACLES = (
     DNSTentacle,
-    WHOISTentacle,
-    RDAPTentacle,
     CTLogsTentacle,
-    BGP,
 )
 ACTIVE_TENTACLES = (
     ActiveDNSBruteTentacle,
@@ -249,6 +246,25 @@ def doctor(*, network: bool = True) -> dict[str, Any]:
     except Exception as exc:
         add("database:open", False, f"{type(exc).__name__}: {exc}")
 
+    # Local vulnerability datasets. No per-CVE external API requests are made.
+    try:
+        from aegis.tentacles import local_vuln_db
+        intel_status = local_vuln_db.status()
+        report["local_intel"] = intel_status
+        ready = bool(intel_status.get("nvd_cves") and intel_status.get("epss_scores"))
+        add(
+            "local_intel:datasets",
+            ready,
+            (
+                f"NVD CVEs={intel_status.get('nvd_cves', 0)}, "
+                f"CPE matches={intel_status.get('nvd_cpe_matches', 0)}, "
+                f"EPSS scores={intel_status.get('epss_scores', 0)}"
+            ),
+            "warning",
+        )
+    except Exception as exc:
+        add("local_intel:datasets", False, f"{type(exc).__name__}: {exc}", "warning")
+
     # Basic network stack diagnostics.
     try:
         socket.getaddrinfo("example.com", 443, type=socket.SOCK_STREAM)
@@ -300,6 +316,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--doctor", action="store_true", help="Run comprehensive local and public-source diagnostics")
     parser.add_argument("--doctor-no-network", action="store_true", help="Skip external public-source health checks")
     parser.add_argument("--doctor-json", action="store_true", help="Emit machine-readable doctor JSON only")
+    parser.add_argument("--sync-local-intel", action="store_true", help="Update local NVD recent/modified feeds and the daily EPSS CSV")
+    parser.add_argument("--sync-local-intel-full", action="store_true", help="Build/refresh the full local NVD yearly mirror plus daily EPSS CSV")
     parser.add_argument("--org", default="Local", help="Organization profile name")
     parser.add_argument(
         "--active", action="store_true",
@@ -312,6 +330,19 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 if __name__ == "__main__":
     args = parse_args()
     try:
+        if args.sync_local_intel or args.sync_local_intel_full:
+            from aegis.tentacles import local_vuln_db
+            if args.sync_local_intel_full:
+                nvd_result = local_vuln_db.sync_nvd_full()
+            else:
+                nvd_result = local_vuln_db.sync_nvd_recent()
+            epss_result = local_vuln_db.sync_epss()
+            print(json.dumps({
+                "nvd": nvd_result,
+                "epss": epss_result,
+                "status": local_vuln_db.status(),
+            }, ensure_ascii=False, indent=2))
+            raise SystemExit(0)
         if args.doctor:
             result = doctor(network=not args.doctor_no_network)
             print(json.dumps(result, ensure_ascii=False, indent=2))
