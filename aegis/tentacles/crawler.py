@@ -44,11 +44,11 @@ class CrawlerTentacle(BaseTentacle):
         if not parsed_base.path:
             base_url = base_url.rstrip("/") + "/"
         base_url = urldefrag(base_url)[0]
-        depth_limit = max(0, min(3, int(self.config.get("CRAWLER_DEPTH", 1))))
-        page_limit = max(1, min(25, int(self.config.get("CRAWLER_MAX_PAGES", 10))))
-        timeout = max(1.0, min(20.0, float(self.config.get("CRAWLER_TIMEOUT", 8))))
-        byte_limit = max(16_384, min(200_000, int(self.config.get("CRAWLER_MAX_PAGE_BYTES", 100_000))))
-        delay = max(0.0, min(2.0, float(self.config.get("CRAWLER_DELAY", 0.25))))
+        depth_limit = max(0, min(5, int(self.config.get("CRAWLER_DEPTH", 2))))
+        page_limit = max(1, min(1000, int(self.config.get("CRAWLER_MAX_PAGES", 100))))
+        timeout = max(1.0, min(30.0, float(self.config.get("CRAWLER_TIMEOUT", 10))))
+        byte_limit = max(16_384, min(1_000_000, int(self.config.get("CRAWLER_MAX_PAGE_BYTES", 250_000))))
+        delay = max(0.25, min(10.0, float(self.config.get("CRAWLER_DELAY", 0.5))))
         user_agent = config.USER_AGENT
 
         result: dict[str, Any] = {}
@@ -56,7 +56,7 @@ class CrawlerTentacle(BaseTentacle):
         pages: list[tuple[str, str, int]] = []
         headers = {"User-Agent": user_agent, "Accept": "text/html,application/xhtml+xml"}
 
-        with httpx.Client(timeout=timeout, follow_redirects=True, headers=headers) as client:
+        with httpx.Client(timeout=timeout, follow_redirects=False, headers=headers) as client:
             robots = RobotFileParser()
             robots_url = urljoin(origin, "/robots.txt")
             try:
@@ -72,6 +72,22 @@ class CrawlerTentacle(BaseTentacle):
                 robots.parse(["User-agent: *", "Disallow: /"])
 
             queue = deque([(base_url, 0)])
+            # Discover same-origin URLs from sitemap files without crawling
+            # arbitrary hosts or following cross-origin redirects.
+            try:
+                sitemap_urls = robots.site_maps() or [urljoin(origin, "/sitemap.xml")]
+                for sitemap_url in sitemap_urls:
+                    sitemap_response = client.get(sitemap_url)
+                    if sitemap_response.status_code >= 400:
+                        continue
+                    sitemap_soup = BeautifulSoup(sitemap_response.text[:2000000], "xml")
+                    for loc in sitemap_soup.find_all("loc"):
+                        candidate = urldefrag(urljoin(origin, loc.get_text(strip=True)))[0]
+                        parsed_candidate = urlparse(candidate)
+                        if parsed_candidate.scheme in {"http", "https"} and parsed_candidate.netloc == parsed_base.netloc and robots.can_fetch(user_agent, candidate):
+                            queue.append((candidate, 0))
+            except Exception as exc:
+                self.log.debug("Sitemap discovery failed for %s: %s", origin, type(exc).__name__)
             while queue and len(visited) < page_limit:
                 url, depth = queue.popleft()
                 url = urldefrag(url)[0]
@@ -89,6 +105,14 @@ class CrawlerTentacle(BaseTentacle):
                     if pages and delay:
                         time.sleep(delay)
                     with client.stream("GET", url) as response:
+                        if 300 <= response.status_code < 400:
+                            location = response.headers.get("location")
+                            if location:
+                                redirect = urldefrag(urljoin(url, location))[0]
+                                redirect_parsed = urlparse(redirect)
+                                if redirect_parsed.scheme in {"http", "https"} and redirect_parsed.netloc == parsed_base.netloc and robots.can_fetch(user_agent, redirect):
+                                    queue.append((redirect, depth))
+                            continue
                         if response.status_code >= 400:
                             continue
                         content_type = response.headers.get("content-type", "").lower()
@@ -129,4 +153,6 @@ class CrawlerTentacle(BaseTentacle):
             result[f"crawler_page_{index}_html"] = html
         result["crawler_pages_count"] = len(pages)
         result["crawler_robots_respected"] = True
+        result["crawler_sitemap_discovery"] = True
+        result["crawler_page_limit"] = page_limit
         return result
