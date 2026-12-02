@@ -17,6 +17,8 @@ from .tentacles.intel import registrable
 from .tentacles import cve as cve_tentacle
 from .tentacles import whois as whois_tentacle
 from .tentacles import gov_advisories as gov_advisories_tentacle
+from .tentacles import vulnerability_intel as vulnerability_intel_tentacle
+from .tentacles import open_feeds as open_feeds_tentacle
 
 log = logging.getLogger("aegis.collectors")
 
@@ -233,6 +235,36 @@ def public_government_advisories(limit: int = 300) -> CollectorItems:
         return CollectorItems(source_errors=[_source_error("gov_advisories", exc)])
 
 
+
+def vulnerability_enrichment(cve_ids) -> CollectorItems:
+    """Enrich known CVE hints with public CIRCL records and FIRST EPSS scores."""
+    try:
+        payload = vulnerability_intel_tentacle.lookup_many(cve_ids, limit=20)
+        items = [
+            {"key": "enrichment", "asset_value": row["cve"], "value": row}
+            for row in (payload.get("items") or [])
+            if isinstance(row, dict) and row.get("cve")
+        ]
+        return CollectorItems(items, payload.get("source_errors") or [])
+    except Exception as exc:
+        log.warning("Public vulnerability enrichment failed: %s", type(exc).__name__)
+        return CollectorItems(source_errors=[_source_error("vuln_intel", exc)])
+
+
+def public_feed_matches(ip_values, cache_dir=None) -> CollectorItems:
+    """Correlate inventory IPs with public no-key feeds; never contact listed IPs."""
+    try:
+        payload = open_feeds_tentacle.collect_matches(
+            ip_values, cache_dir=cache_dir
+        )
+        return CollectorItems(
+            [{"key": "feed_report", "value": payload}],
+            payload.get("source_errors") or [],
+        )
+    except Exception as exc:
+        log.warning("Public IOC feed collection failed: %s", type(exc).__name__)
+        return CollectorItems(source_errors=[_source_error("public_feeds", exc)])
+
 def domain_whois(domain: str) -> CollectorItems:
     """Fetch only registration metadata; omit registrant and contact PII."""
     try:
@@ -282,4 +314,5 @@ __all__ = [
     "CollectorItems", "certificate_names", "dns_records",
     "domain_registration", "domain_whois", "ip_intelligence",
     "cpe_vulnerabilities", "public_government_advisories",
+    "vulnerability_enrichment", "public_feed_matches",
 ]
