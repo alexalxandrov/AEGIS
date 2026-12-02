@@ -200,30 +200,37 @@ def _run_source_checks(
                 if item.get("key") == "rdap" and isinstance(item.get("value"), dict):
                     if _observe(conn, asset_id, "rdap", item["key"], item["value"]):
                         stats["obs_new"] += 1
-        except Exception as e:  # pragma: no cover - defensive
+        except Exception as e:
             logger.exception("DOM probe failed for %s: %s", value, e)
-# -- CT callback -------------------------------------------------------
-        if ct_fn:
-            try:
-                ct_res = ct_fn(conn, asset)
-                for item in ct_res:
-                    if _observe(conn, asset_id, "ct", item.get("key"), item.get("value")):
+
+    # -- Certificate Transparency (passive) ---------------------------------
+    if ct_fn:
+        try:
+            ct_res = ct_fn(conn, asset)
+            for item in ct_res:
+                if _observe(conn, asset_id, "ct", item.get("key"), item.get("value")):
+                    stats["obs_new"] += 1
+                discovered = item.get("asset_value")
+                if discovered:
+                    discovered_id, is_new = _insert_asset(
+                        conn, org_id, "domain", discovered, scope="CANDIDATE"
+                    )
+                    if is_new:
+                        stats["assets_new"] += 1
+                    cursor.execute(
+                        "INSERT OR IGNORE INTO edge(src,dst,rel) VALUES(?,?,?)",
+                        (asset_id, discovered_id, "certificate_name"),
+                    )
+                    edge_created = cursor.rowcount == 1
+                    conn.commit()
+                    if edge_created:
                         stats["obs_new"] += 1
-                    # Handle discovered domain from CT
-                    discovered = item.get("asset_value")
-                    if discovered:
-                        did, is_new = _insert_asset(conn, org_id, "domain", discovered, scope="CANDIDATE")
-                        if is_new:
-                            stats["assets_new"] += 1
-                        # Insert edge if not present
-                        cursor.execute("INSERT OR IGNORE INTO edge(src, dst, rel) VALUES(?,?,?)", (asset_id, did, "resolves_to"))
-                        conn.commit()
-                        # Count edge insertion only if new
-                        if cursor.rowcount == 1:
-                            stats["obs_new"] += 1
-            except Exception as e:  # pragma: no cover - defensive
-                logger.exception("CT probe failed: %s", e)
-    # -- Email check --------------------------------------------------------
+        except Exception as e:
+            logger.exception("CT collection failed for %s: %s", value, e)
+
+    # -- Email policy checks (passive TXT lookups) -------------------------
+    if email_fn is None:
+        email_fn = email_tentacle.check
     if email_fn:
         try:
             email_res = email_fn(value)
@@ -252,37 +259,39 @@ def _run_source_checks(
             crawler_fn(conn, asset)
         except Exception as e:
             logger.exception("Crawler failed for %s: %s", value, e)
-    # Passive DNS callback is allowed in passive mode; local resolver queries
-    # and brute-force enumeration are active operations.
+    # DNS A lookup is passive inventory enrichment, not a port/service probe.
+    # It runs for every domain seed even when no custom DNS callback is supplied.
+    try:
+        dns_result = cached_dns(
+            value, "A", tuple(getattr(config, "DNS_RESOLVERS", ()))
+        )
+        for ip in dns_result.get("values", []):
+            _ip_asset_id, is_new = _insert_asset(
+                conn, org_id, "ip", ip, scope="THIRD_PARTY"
+            )
+            if is_new:
+                stats["assets_new"] += 1
+            if _observe(conn, asset_id, "dns_A", ip, ip):
+                stats["obs_new"] += 1
+    except Exception:
+        logger.exception("Passive DNS resolution failed for %s", value)
+
+    # Optional passive DNS/TI callback (e.g. an external historical dataset).
     if dns_fn:
         try:
             dns_res = dns_fn(conn, asset) or []
             for item in dns_res:
                 if isinstance(item.get("value"), list):
                     for ip in item["value"]:
-                        aid, is_new = _insert_asset(conn, org_id, "ip", ip, scope="THIRD_PARTY")
+                        _ip_asset_id, is_new = _insert_asset(
+                            conn, org_id, "ip", ip, scope="THIRD_PARTY"
+                        )
                         if is_new:
                             stats["assets_new"] += 1
                         if _observe(conn, asset_id, "dns_A", ip, ip):
                             stats["obs_new"] += 1
-            if not dns_res:
-                dns_result = cached_dns(value, "A", tuple(getattr(config, "DNS_RESOLVERS", ())))
-                for ip in dns_result.get("values", []):
-                    aid, is_new = _insert_asset(conn, org_id, "ip", ip, scope="THIRD_PARTY")
-                    if is_new:
-                        stats["assets_new"] += 1
-                    if _observe(conn, asset_id, "dns_A", ip, ip):
-                        stats["obs_new"] += 1
-            if not dns_res and allow_active and _active_allowed(conn, asset_id, "dns_resolve"):
-                ips = active_dns.query_domain(value)
-                for ip in ips:
-                    aid, is_new = _insert_asset(conn, org_id, "ip", ip, scope="THIRD_PARTY")
-                    if is_new:
-                        stats["assets_new"] += 1
-                    if _observe(conn, asset_id, "dns_A", ip, ip):
-                        stats["obs_new"] += 1
         except Exception as e:
-            logger.exception("DNS callback failed for %s: %s", value, e)
+            logger.exception("Passive DNS callback failed for %s: %s", value, e)
 
     if brute and allow_active and _active_allowed(conn, asset_id, "dns_brute"):
         try:
