@@ -33,11 +33,11 @@ REGISTRY: List[Dict[str, Any]] = [
         "meta": {"fixture": "example.com"},
     },
     {
-        "name": "Team Cymru IP-to-ASN mapping", "category": "routing",
-        "mode": "passive", "requires_key": 0, "url": "https://www.team-cymru.com/ip-asn-mapping",
-        "license_note": "Free Team Cymru community service; bulk WHOIS TCP/43 or DNS interface, no account/API key; group bulk queries and avoid excessive load",
-        "capabilities": ["origin-asn", "bgp-prefix", "registry", "allocation-date", "asn-description"],
-        "meta": {"collector": "team_cymru", "api_key_required": False, "cache_ttl_seconds": 14400, "max_addresses_per_query": 250},
+        "name": "Local IPtoASN snapshot", "category": "routing",
+        "mode": "local", "requires_key": 0, "url": "https://iptoasn.com/data/ip2asn-combined.tsv.gz",
+        "license_note": "Public-domain PDDL 1.0 combined IPv4/IPv6 ASN range database; download once for local SQLite lookups",
+        "capabilities": ["origin-asn", "ip-range", "country-code", "asn-description", "offline-lookup"],
+        "meta": {"collector": "local_ip2asn", "api_key_required": False, "network_per_asset": False, "snapshot_url": "https://iptoasn.com/data/ip2asn-combined.tsv.gz"},
     },
     {
         "name": "Government advisories", "category": "threat-intelligence",
@@ -234,16 +234,11 @@ def check_source(source: Dict[str, Any], timeout: float = 8.0) -> tuple[bool, st
             return bool(count), f"local EPSS scores: {count}"
         except Exception as exc:
             return False, f"{type(exc).__name__}: {str(exc)[:180]}"
-    if name == "Team Cymru IP-to-ASN mapping":
+    if name == "Local IPtoASN snapshot":
         try:
-            from .tentacles.team_cymru import lookup_many
-            result = lookup_many(["8.8.8.8"], timeout=min(timeout, 8.0))
-            if result.get("items"):
-                return True, "public WHOIS TCP/43 responded; no account or API key"
-            if result.get("source_errors"):
-                item = result["source_errors"][0]
-                return False, f"{item.get('error')}: {item.get('message', '')[:140]}"
-            return False, "service returned no mapping for fixed public fixture 8.8.8.8"
+            from .tentacles import local_ip_asn
+            snapshot = local_ip_asn.status()
+            return bool(snapshot.get("ready")), f"local IP ranges: {snapshot.get('ranges', 0)}"
         except Exception as exc:
             return False, f"{type(exc).__name__}: {str(exc)[:160]}"
     if name == "OSV.dev":
