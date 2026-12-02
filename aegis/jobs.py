@@ -77,6 +77,8 @@ def create_run(c, org_id, mode="passive", source_names=None, limit=300, brute=Fa
     if brute and mode not in ("active", "full"):
         raise ValueError("brute force requires active or full mode")
     srcs = list(_default_sources(mode) if source_names is None else dict.fromkeys(str(name).strip().lower() for name in source_names if str(name).strip()))
+    if brute and "dns_brute" not in srcs:
+        srcs.append("dns_brute")
     if not srcs:
         raise ValueError("at least one source must be selected")
     now = time.time()
@@ -159,7 +161,7 @@ def _task_status(c, run_id, source, status, message=""):
     c.execute(
         """UPDATE scan_task SET status=?, message=?,
            started=CASE WHEN ?='running' THEN COALESCE(started,?) ELSE started END,
-           finished=CASE WHEN ? IN ('done','failed','skipped') THEN ? ELSE finished END
+           finished=CASE WHEN ? IN ('done','failed','skipped','partial','cancelled') THEN COALESCE(finished,?) ELSE finished END
            WHERE run_id=? AND source=?""",
         (status, message, status, time.time(), status, time.time(), run_id, source),
     )
@@ -167,219 +169,241 @@ def _task_status(c, run_id, source, status, message=""):
 
 
 def execute_run(run_id: int):
+    """Claim and execute one queued scan exactly once per run."""
     c = _conn()
-    run = c.execute("SELECT * FROM scan_run WHERE id=?", (run_id,)).fetchone()
-    if not run:
-        c.close()
-        return
-    if run["status"] == "interrupted":
-        c.close()
-        return
-    org = c.execute("SELECT name FROM organization WHERE id=?", (run["org_id"],)).fetchone()
-    if not org:
-        c.execute(
-            "UPDATE scan_run SET status='failed', error='org missing', finished=? WHERE id=?",
-            (time.time(), run_id),
-        )
-        c.commit()
-        c.close()
-        return
-
-    payload_row = c.execute(
-        "SELECT * FROM task WHERE run_id=? AND kind='scan' ORDER BY id DESC LIMIT 1", (run_id,)
-    ).fetchone()
-    payload = json.loads(payload_row["payload"]) if payload_row else {}
-    mode = run["mode"]
-    limit = int(payload.get("limit", 300))
-    brute = bool(payload.get("brute", False) or "dns_brute" in srcs)
-    wayback = bool(payload.get("wayback", True))
-    hours = float(payload.get("hours", 48))
-    srcs = json.loads(run["sources_json"] or "[]")
-
-    c.execute(
-        "UPDATE scan_run SET status='running', started=?, stage='starting' WHERE id=?",
-        (time.time(), run_id),
-    )
-    c.commit()
+    payload_row = None
     stats = {"partial": False, "errors": [], "runner": {}, "probe": {}, "findings_new": 0}
-    done = 0
-    total = max(1, len(srcs) + 2)
-
-    def log(msg):
-        _set_stage(c, run_id, msg[:80], message=msg[:240])
-
     try:
-        if _cancelled(run_id):
-            raise InterruptedError("cancelled")
+        # A conditional run transition plus an exact task lease prevents two
+        # API workers (or two processes) from executing the same queued run.
+        c.execute("BEGIN IMMEDIATE")
+        run = c.execute("SELECT * FROM scan_run WHERE id=?", (run_id,)).fetchone()
+        if not run or run["status"] != "queued":
+            c.rollback()
+            return
 
-        # passive discovery via existing runner
-        if any(s in srcs for s in ("crt.sh", "dns", "wayback", "email_policy", "rdap", "ripestat", "internetdb", "subfinder")):
-            _task_status(c, run_id, "crt.sh" if "crt.sh" in srcs else srcs[0], "running")
-            _set_stage(c, run_id, "passive_discovery", done, total, "passive discovery")
-            try:
-                # optional PD subfinder before CT
-                if "subfinder" in srcs:
-                    try:
-                        from .tentacles import pd_tools
-                        n = pd_tools.enrich_subfinder(c, run["org_id"], org["name"])
-                        stats["subfinder"] = n
-                        _task_status(c, run_id, "subfinder", "done", f"hosts+={n}")
-                    except Exception as e:
-                        stats["partial"] = True
-                        stats["errors"].append(f"subfinder:{type(e).__name__}")
-                        _task_status(c, run_id, "subfinder", "failed", type(e).__name__)
-
-                st = runner.run_org(
-                    c,
-                    org["name"],
-                    limit=limit,
-                    brute=brute,
-                    wb=wayback and "wayback" in srcs,
-                    real_sources=True,
-                    enabled_sources=set(srcs),
-                )
-                stats["runner"] = st
-                source_errors = st.get("source_errors", [])
-                failed_sources = {
-                    item.get("source") for item in source_errors if item.get("source")
-                }
-                if failed_sources:
-                    stats["partial"] = True
-                    stats["errors"].extend(
-                        f"{item.get('source')}:{item.get('error')}"
-                        for item in source_errors
-                    )
-                for s in srcs:
-                    if s in ("http_tls", "nuclei", "naabu", "httpx", "subfinder"):
-                        # Active sources are handled below; subfinder already
-                        # has an explicit done/failed terminal state above.
-                        continue
-                    if s in failed_sources:
-                        _task_status(c, run_id, s, "partial", "one or more assets failed")
-                    else:
-                        _task_status(c, run_id, s, "done")
-            except Exception as e:
-                stats["partial"] = True
-                stats["errors"].append(f"runner:{type(e).__name__}:{e}")
-                for s in srcs:
-                    if s not in ("http_tls",):
-                        _task_status(c, run_id, s, "failed", type(e).__name__)
-            done += 1
-            _set_stage(c, run_id, "passive_done", done, total)
-
-        if _cancelled(run_id):
-            raise InterruptedError("cancelled")
-
-        # Active probes — explicitly selected; scope labels do not gate execution.
-        active_sources = [name for name in ("http_tls", "network_scan", "dns_brute", "crawler") if name in srcs]
-        if mode in ("active", "full") and active_sources:
-            for source_name in active_sources:
-                _task_status(c, run_id, source_name, "running")
-            _set_stage(c, run_id, "active_probes", done, total, ", ".join(active_sources))
-            try:
-                st = runner.probe_org(
-                    c,
-                    org["name"],
-                    real_sources=True,
-                    limit=limit,
-                    enabled_sources=set(active_sources),
-                )
-                stats["probe"] = st
-                active_errors = st.get("source_errors", [])
-                errors_by_source = {}
-                for item in active_errors:
-                    errors_by_source.setdefault(item.get("source"), []).append(item)
-                if active_errors:
-                    stats["partial"] = True
-                    stats["errors"].extend(
-                        f"{item.get('source')}:{item.get('error')}"
-                        for item in active_errors
-                    )
-                for source_name in active_sources:
-                    failures = errors_by_source.get(source_name, [])
-                    if failures:
-                        _task_status(c, run_id, source_name, "partial", f"errors={len(failures)}")
-                    else:
-                        _task_status(c, run_id, source_name, "done")
-            except Exception as e:
-                stats["partial"] = True
-                stats["errors"].append(f"probe:{type(e).__name__}")
-                for source_name in active_sources:
-                    _task_status(c, run_id, source_name, "failed", type(e).__name__)
-            done += 1
-        else:
-            for source_name in active_sources:
-                _task_status(c, run_id, source_name, "skipped", "active mode not selected")
-
-        if _cancelled(run_id):
-            raise InterruptedError("cancelled")
-
-        integrated = {
-            "crt.sh", "dns", "wayback", "email_policy", "rdap",
-            "ripestat", "internetdb", "subfinder", "http_tls", "network_scan", "dns_brute", "crawler",
-        }
-        for source_name in srcs:
-            if source_name not in integrated:
-                _task_status(c, run_id, source_name, "skipped", "adapter not integrated in scan orchestration")
-
-        _set_stage(c, run_id, "diff_risk", done, total, "computing changes & findings")
-        events = diff.compute(c, run["org_id"], time.time() - hours * 3600)
-        new = diff.save(c, events)
-        stats["findings_new"] = len(new)
-        # persist change events
-        for e in events:
+        payload_row = db.claim(c, run_id=run_id, kind="scan")
+        if payload_row is None:
             c.execute(
-                """INSERT INTO change_event(org_id,asset_id,kind,severity,before_json,after_json,text,obs_ids,run_id,created)
-                   VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                """UPDATE scan_run SET status='failed', stage='failed', error=?,
+                   finished=? WHERE id=? AND status='queued'""",
+                ("queued run has no claimable scan task", time.time(), run_id),
+            )
+            c.commit()
+            return
+
+        payload = json.loads(payload_row.get("payload") or "{}")
+        if not isinstance(payload, dict):
+            raise ValueError("scan task payload must be a JSON object")
+        srcs = json.loads(run["sources_json"] or "[]")
+        if not isinstance(srcs, list):
+            raise ValueError("scan sources must be a JSON array")
+        srcs = list(dict.fromkeys(str(source).strip().lower() for source in srcs if str(source).strip()))
+        mode = run["mode"]
+        limit = int(payload.get("limit", 300))
+        brute = bool(payload.get("brute", False) or "dns_brute" in srcs)
+        wayback = bool(payload.get("wayback", True))
+        hours = float(payload.get("hours", 48))
+
+        org = c.execute("SELECT name FROM organization WHERE id=?", (run["org_id"],)).fetchone()
+        if not org:
+            c.execute(
+                "UPDATE scan_run SET status='failed', stage='failed', error='org missing', finished=? WHERE id=?",
+                (time.time(), run_id),
+            )
+            db.finish(c, payload_row["id"], "org missing")
+            c.commit()
+            return
+
+        changed = c.execute(
+            """UPDATE scan_run SET status='running', started=?, stage='starting',
+               error=NULL WHERE id=? AND status='queued'""",
+            (time.time(), run_id),
+        ).rowcount
+        if changed != 1:
+            c.rollback()
+            return
+        c.commit()
+
+        done = 0
+        total = max(1, len(srcs) + 2)
+
+        def log(msg):
+            _set_stage(c, run_id, msg[:80], message=msg[:240])
+
+        try:
+            if _cancelled(run_id):
+                raise InterruptedError("cancelled")
+
+            # Passive discovery via the exact source selection.
+            if any(s in srcs for s in ("crt.sh", "dns", "wayback", "email_policy", "rdap", "ripestat", "internetdb", "subfinder")):
+                _task_status(c, run_id, "crt.sh" if "crt.sh" in srcs else srcs[0], "running")
+                _set_stage(c, run_id, "passive_discovery", done, total, "passive discovery")
+                try:
+                    if "subfinder" in srcs:
+                        try:
+                            from .tentacles import pd_tools
+                            n = pd_tools.enrich_subfinder(c, run["org_id"], org["name"])
+                            stats["subfinder"] = n
+                            _task_status(c, run_id, "subfinder", "done", f"hosts+={n}")
+                        except Exception as e:
+                            stats["partial"] = True
+                            stats["errors"].append(f"subfinder:{type(e).__name__}")
+                            _task_status(c, run_id, "subfinder", "failed", type(e).__name__)
+
+                    st = runner.run_org(
+                        c,
+                        org["name"],
+                        limit=limit,
+                        brute=brute,
+                        wb=wayback and "wayback" in srcs,
+                        real_sources=True,
+                        enabled_sources=set(srcs),
+                    )
+                    stats["runner"] = st
+                    source_errors = st.get("source_errors", [])
+                    failed_sources = {
+                        item.get("source") for item in source_errors if item.get("source")
+                    }
+                    if failed_sources:
+                        stats["partial"] = True
+                        stats["errors"].extend(
+                            f"{item.get('source')}:{item.get('error')}"
+                            for item in source_errors
+                        )
+                    for source_name in srcs:
+                        if source_name in ("http_tls", "nuclei", "naabu", "httpx", "subfinder", "dns_brute", "crawler", "network_scan"):
+                            continue
+                        if source_name in failed_sources:
+                            _task_status(c, run_id, source_name, "partial", "one or more assets failed")
+                        else:
+                            _task_status(c, run_id, source_name, "done")
+                except Exception as e:
+                    stats["partial"] = True
+                    stats["errors"].append(f"runner:{type(e).__name__}:{e}")
+                    for source_name in srcs:
+                        if source_name not in ("http_tls", "network_scan", "dns_brute", "crawler"):
+                            _task_status(c, run_id, source_name, "failed", type(e).__name__)
+                done += 1
+                _set_stage(c, run_id, "passive_done", done, total)
+
+            if _cancelled(run_id):
+                raise InterruptedError("cancelled")
+
+            # Active probes run only when explicitly selected by the operator;
+            # scope/ownership labels are not consulted by this execution path.
+            active_sources = [name for name in ("http_tls", "network_scan", "dns_brute", "crawler") if name in srcs]
+            if mode in ("active", "full") and active_sources:
+                for source_name in active_sources:
+                    _task_status(c, run_id, source_name, "running")
+                _set_stage(c, run_id, "active_probes", done, total, ", ".join(active_sources))
+                try:
+                    st = runner.probe_org(
+                        c,
+                        org["name"],
+                        brute=brute,
+                        real_sources=True,
+                        limit=limit,
+                        enabled_sources=set(active_sources),
+                    )
+                    stats["probe"] = st
+                    active_errors = st.get("source_errors", [])
+                    errors_by_source = {}
+                    for item in active_errors:
+                        errors_by_source.setdefault(item.get("source"), []).append(item)
+                    if active_errors:
+                        stats["partial"] = True
+                        stats["errors"].extend(
+                            f"{item.get('source')}:{item.get('error')}"
+                            for item in active_errors
+                        )
+                    for source_name in active_sources:
+                        failures = errors_by_source.get(source_name, [])
+                        if failures:
+                            _task_status(c, run_id, source_name, "partial", f"errors={len(failures)}")
+                        else:
+                            _task_status(c, run_id, source_name, "done")
+                except Exception as e:
+                    stats["partial"] = True
+                    stats["errors"].append(f"probe:{type(e).__name__}")
+                    for source_name in active_sources:
+                        _task_status(c, run_id, source_name, "failed", type(e).__name__)
+                done += 1
+            else:
+                for source_name in active_sources:
+                    _task_status(c, run_id, source_name, "skipped", "active mode not selected")
+
+            if _cancelled(run_id):
+                raise InterruptedError("cancelled")
+
+            integrated = {
+                "crt.sh", "dns", "wayback", "email_policy", "rdap",
+                "ripestat", "internetdb", "subfinder", "http_tls",
+                "network_scan", "dns_brute", "crawler",
+            }
+            for source_name in srcs:
+                if source_name not in integrated:
+                    _task_status(c, run_id, source_name, "skipped", "adapter not integrated in scan orchestration")
+
+            _set_stage(c, run_id, "diff_risk", done, total, "computing changes & findings")
+            events = diff.compute(c, run["org_id"], time.time() - hours * 3600)
+            new = diff.save(c, events)
+            stats["findings_new"] = len(new)
+            for event in events:
+                c.execute(
+                    """INSERT INTO change_event(org_id,asset_id,kind,severity,before_json,after_json,text,obs_ids,run_id,created)
+                       VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                    (
+                        run["org_id"], event["asset_id"], event["kind"], event["severity"],
+                        None, None, event["text"], json.dumps(event.get("obs") or []),
+                        run_id, time.time(),
+                    ),
+                )
+            done = total
+            status = "partial" if stats["partial"] else "done"
+            c.execute(
+                """UPDATE scan_run SET status=?, stage=?, progress_done=?, progress_total=?,
+                   stats_json=?, finished=?, message=? WHERE id=?""",
                 (
-                    run["org_id"],
-                    e["asset_id"],
-                    e["kind"],
-                    e["severity"],
-                    None,
-                    None,
-                    e["text"],
-                    json.dumps(e.get("obs") or []),
-                    run_id,
-                    time.time(),
+                    status, "complete", done, total, json.dumps(stats), time.time(),
+                    "completed with source errors" if stats["partial"] else "ok", run_id,
                 ),
             )
-        done = total
-        status = "partial" if stats["partial"] else "done"
-        c.execute(
-            """UPDATE scan_run SET status=?, stage=?, progress_done=?, progress_total=?,
-               stats_json=?, finished=?, message=? WHERE id=?""",
-            (
-                status,
-                "complete",
-                done,
-                total,
-                json.dumps(stats),
-                time.time(),
-                "completed with source errors" if stats["partial"] else "ok",
-                run_id,
-            ),
-        )
-        if payload_row:
             db.finish(c, payload_row["id"])
-        c.commit()
-    except InterruptedError:
-        c.execute(
-            """UPDATE scan_run SET status='cancelled', stage='cancelled', finished=?,
-               stats_json=?, message='cancelled by operator' WHERE id=?""",
-            (time.time(), json.dumps(stats), run_id),
-        )
-        if payload_row:
-            db.finish(c, payload_row["id"], "cancelled")
-        c.commit()
-    except Exception as e:
-        c.execute(
-            """UPDATE scan_run SET status='failed', stage='failed', finished=?, error=?, stats_json=? WHERE id=?""",
-            (time.time(), f"{type(e).__name__}: {e}", json.dumps({**stats, "trace": traceback.format_exc()[-800:]}), run_id),
-        )
-        if payload_row:
+            c.commit()
+        except InterruptedError:
+            c.execute(
+                """UPDATE scan_run SET status='cancelled', stage='cancelled', finished=?,
+                   stats_json=?, message='cancelled by operator' WHERE id=?""",
+                (time.time(), json.dumps(stats), run_id),
+            )
+            c.execute(
+                "UPDATE task SET status='cancelled', error='cancelled', finished=? WHERE id=?",
+                (time.time(), payload_row["id"]),
+            )
+            c.commit()
+        except Exception as e:
+            c.execute(
+                """UPDATE scan_run SET status='failed', stage='failed', finished=?, error=?, stats_json=? WHERE id=?""",
+                (time.time(), f"{type(e).__name__}: {e}", json.dumps({**stats, "trace": traceback.format_exc()[-800:]}), run_id),
+            )
             db.finish(c, payload_row["id"], str(e))
-        c.commit()
+            c.commit()
+    except Exception as e:
+        # Includes malformed persisted payloads and failures during the claim
+        # phase; do not leave a run marked queued with a leaked connection.
+        try:
+            c.execute(
+                """UPDATE scan_run SET status='failed', stage='failed', finished=?, error=?,
+                   stats_json=? WHERE id=? AND status IN ('queued','running')""",
+                (time.time(), f"{type(e).__name__}: {e}", json.dumps({**stats, "trace": traceback.format_exc()[-800:]}), run_id),
+            )
+            if payload_row:
+                db.finish(c, payload_row["id"], str(e))
+            else:
+                c.commit()
+        except Exception:
+            c.rollback()
     finally:
         c.close()
 
