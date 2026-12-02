@@ -40,6 +40,8 @@ class CrawlerTentacle(BaseTentacle):
             return {"crawler_error": "invalid_http_target"}
 
         origin = f"{parsed_base.scheme}://{parsed_base.netloc}"
+        if not parsed_base.path:
+            base_url = base_url.rstrip("/") + "/"
         base_url = urldefrag(base_url)[0]
         depth_limit = max(0, min(3, int(self.config.get("CRAWLER_DEPTH", 1))))
         page_limit = max(1, min(25, int(self.config.get("CRAWLER_MAX_PAGES", 10))))
