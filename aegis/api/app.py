@@ -676,6 +676,8 @@ def create_app() -> FastAPI:
         if payload.mode not in {"passive", "active", "full"}:
             raise HTTPException(status_code=422, detail="mode must be passive, active or full")
         mode = payload.mode
+        if payload.brute and mode not in {"active", "full"}:
+            raise HTTPException(status_code=422, detail="brute force requires active or full mode")
         run_id = jobs.create_run(
             connection, payload.org_id, mode=mode,
             source_names=payload.sources, limit=payload.limit,
