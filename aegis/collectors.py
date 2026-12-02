@@ -82,7 +82,7 @@ def certificate_names(domain: str) -> CollectorItems:
         unique = {}
         for cert in merged[hostname]["certs"]:
             if isinstance(cert, dict):
-                key = str(cert.get("id") or cert.get("cert_sha256") or json.dumps(cert, sort_keys=True))
+                key = str(cert.get("id") or cert.get("entry_sha256") or json.dumps(cert, sort_keys=True))
                 unique[key] = cert
         result.append({
             "key": "ct_certificates",
