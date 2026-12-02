@@ -228,9 +228,10 @@ class ScanSourceSelectionTests(unittest.TestCase):
         self.assertEqual(self.connection.execute("SELECT COUNT(*) FROM scan_run").fetchone()[0], 0)
 
     def test_active_defaults_include_network_scan_only_for_active_modes(self):
-        self.assertNotIn("network_scan", jobs._default_sources("passive"))
-        self.assertNotIn("nvd", jobs._default_sources("passive"))
-        self.assertNotIn("amass", jobs._default_sources("passive"))
+        passive = jobs._default_sources("passive")
+        self.assertNotIn("network_scan", passive)
+        self.assertNotIn("amass", passive)
+        self.assertTrue({"nvd", "gov_advisories", "common_crawl", "vuln_intel", "public_feeds"}.issubset(passive))
         self.assertIn("network_scan", jobs._default_sources("active"))
         self.assertIn("network_scan", jobs._default_sources("full"))
 
