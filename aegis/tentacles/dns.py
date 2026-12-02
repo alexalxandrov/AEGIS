@@ -23,13 +23,21 @@ from .base import BaseTentacle
 
 log = logging.getLogger("aegis.tentacles.dns")
 
+# Public DNS record types queried by the passive DNS collector. TXT responses
+# also contain SPF, DKIM and DMARC policy records.
+TYPES = (
+    "A", "AAAA", "NS", "MX", "TXT", "CNAME", "SOA",
+    "CAA", "PTR", "SRV", "DS", "DNSKEY",
+)
+
+
 class DNSTentacle(BaseTentacle):
     name = "dns"
     mode = "passive"
 
     def run(self, target: str) -> Dict[str, str]:
         records: Dict[str, str] = {}
-        for rtype in ("A", "AAAA", "NS", "MX", "TXT", "CNAME"):
+        for rtype in TYPES:
             try:
                 answers = dns.resolver.resolve(target, rtype, lifetime=5)
                 values = [str(r.to_text().strip()) for r in answers]
