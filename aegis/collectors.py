@@ -199,7 +199,7 @@ def osv_package_vulnerabilities(packages) -> CollectorItems:
 def vulnerability_enrichment(cve_ids) -> CollectorItems:
     """Enrich known CVE hints from the local NVD/EPSS snapshot database."""
     try:
-        payload = vulnerability_intel_tentacle.lookup_many(cve_ids, limit=20)
+        payload = vulnerability_intel_tentacle.lookup_many(cve_ids)
         items = [
             {"key": "enrichment", "asset_value": row["cve"], "value": row}
             for row in (payload.get("items") or [])
@@ -287,7 +287,7 @@ def cpe_vulnerabilities(cpe: str) -> CollectorItems:
     corresponding host is exploitable; callers persist them as hints.
     """
     try:
-        result = cve_tentacle.lookup_cpe(cpe, results_per_page=200)
+        result = cve_tentacle.lookup_cpe(cpe)
         if not isinstance(result, dict):
             raise ValueError("NVD lookup returned a non-object result")
         return CollectorItems([{"key": "cves", "value": result}])
