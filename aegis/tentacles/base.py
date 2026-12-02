@@ -4,10 +4,9 @@
 The :class:`BaseTentacle` defines the minimal API required by the engine:
 
 * ``name`` – unique string identifier (used by the engine registry)
-* ``mode`` – ``passive`` or ``active`` – determines if the tentacle may be
-  executed against assets that are not ``VERIFIED``.
-* ``requires_scope`` – if ``True`` the engine will skip the tentacle for
-  assets that are not in scope.
+* ``mode`` – ``passive`` or ``active`` – classifies the collector.
+* ``requires_scope`` – legacy compatibility metadata; it never authorizes
+  or blocks execution.
 * ``run`` – the method that performs the work. It receives the target (e.g.
   domain or IP) and returns a mapping of observation key/value pairs.
 
@@ -36,12 +35,9 @@ class BaseTentacle(abc.ABC):
 
     #: Human‑readable name – used by the engine registry.
     name: str = "base"
-    #: ``passive`` or ``active`` – determines if the tentacle is allowed to
-    #: run on non‑VERIFIED assets.
+    #: ``passive`` or ``active`` – classifies the collector for reporting.
     mode: str = "passive"
-    #: If ``True`` the tentacle is executed only for assets that are in
-    #: scope (``VERIFIED``).  Default is ``False`` to preserve backwards
-    #: compatibility.
+    #: Legacy classification flag; it does not gate or authorize execution.
     requires_scope: bool = False
 
     def __init__(self, engine: "aegis.engine.AEGISEngine") -> None:
