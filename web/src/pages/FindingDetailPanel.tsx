@@ -39,7 +39,7 @@ export function FindingDetailPanel({ findingId }: { findingId: number }) {
               <Badge>{data.kind}</Badge>
             </div>
           </div>
-          <button type="button" className="btn-ghost p-2" aria-label="Close" onClick={() => navigate(\`/orgs/\${orgId}/findings\`)}>
+          <button type="button" className="btn-ghost p-2" aria-label="Close" onClick={() => navigate(`/orgs/${orgId}/findings`)}>
             <X className="h-5 w-5" />
           </button>
         </header>
@@ -47,7 +47,7 @@ export function FindingDetailPanel({ findingId }: { findingId: number }) {
         <section className="space-y-2">
           <h3 className="text-sm font-semibold">Affected asset</h3>
           {data.asset_value ? (
-            <Link className="font-mono text-sm text-accent hover:underline" to={\`/orgs/\${orgId}/assets/\${data.asset_id}\`}>
+            <Link className="font-mono text-sm text-accent hover:underline" to={`/orgs/${orgId}/assets/${data.asset_id}`}>
               {data.asset_value}
             </Link>
           ) : <p className="text-sm text-[var(--text-muted)]">Asset reference unavailable</p>}
