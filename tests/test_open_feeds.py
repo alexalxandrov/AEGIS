@@ -157,3 +157,34 @@ def test_feed_sources_are_credential_free_and_cached_per_source():
     assert spamhaus["ttl"] >= 24 * 60 * 60
     assert blocklist["ttl"] >= 30 * 60
     assert dshield["ttl"] >= 60 * 60
+
+
+
+def test_failed_feed_download_is_persistently_backed_off(tmp_path, monkeypatch):
+    spec = {
+        "name": "Fixture feed",
+        "slug": "fixture",
+        "url": "https://example.invalid/feed.txt",
+        "format": "ip",
+        "ttl": 3600,
+        "description": "fixture",
+        "attribution": "fixture",
+    }
+    calls = []
+
+    def fail_download(url, timeout=15.0):
+        calls.append(url)
+        raise ConnectionError("upstream unavailable")
+
+    monkeypatch.setattr(open_feeds, "_download", fail_download)
+    first_body, first_status, first_error = open_feeds._get_feed(spec, tmp_path, 5)
+    second_body, second_status, second_error = open_feeds._get_feed(spec, tmp_path, 5)
+
+    assert first_body is None
+    assert first_status["status"] == "unavailable"
+    assert first_error["error"] == "ConnectionError"
+    assert second_body is None
+    assert second_status["status"] == "backoff"
+    assert second_error["error"] == "RefreshBackoff"
+    assert len(calls) == 1
+    assert second_status["retry_after_seconds"] > 0
