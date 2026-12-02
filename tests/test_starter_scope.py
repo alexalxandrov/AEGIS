@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import io
 import os
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -30,6 +31,30 @@ class FakeActive(BaseTentacle):
     def run(self, target):
         type(self).called_targets.append(target)
         return {"active_self_test": target}
+
+
+class StarterDoctorTests(unittest.TestCase):
+    def test_doctor_runs_without_importing_or_calling_ai(self):
+        with tempfile.TemporaryDirectory(prefix="aegis-doctor-test-") as tmp, \
+             patch.dict(os.environ, {"AEGIS_DATA": tmp}), \
+             patch("starter.sources.check_source", return_value=(True, "fixture ok")), \
+             patch.dict(sys.modules, {"aegis.ai_analyst": None}):
+            report = starter.doctor(network=True)
+
+        self.assertIn(report["status"], {"ok", "degraded"})
+        self.assertIn("database:integrity", {item["name"] for item in report["checks"]})
+        self.assertIn("database:schema", {item["name"] for item in report["checks"]})
+        self.assertGreater(len(report["sources"]), 0)
+        self.assertNotIn("ai", str(report).lower())
+
+    def test_doctor_can_skip_external_network_checks(self):
+        with tempfile.TemporaryDirectory(prefix="aegis-doctor-offline-") as tmp, \
+             patch.dict(os.environ, {"AEGIS_DATA": tmp}), \
+             patch("starter.sources.check_source") as source_check:
+            report = starter.doctor(network=False)
+        source_check.assert_not_called()
+        self.assertEqual(report["status"], "degraded")
+        self.assertTrue(any(item["name"] == "sources:network" for item in report["checks"]))
 
 
 class StarterScopeTests(unittest.TestCase):
