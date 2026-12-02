@@ -1,110 +1,196 @@
-"""Real passive collectors used by CLI and background scan orchestration.
+"""Passive public-source collectors with explicit per-source failure reporting.
 
-All functions query public data sources or DNS metadata. They never open
-connections to a target service, and do not perform port, HTTP, TLS or crawling
-probes. Active collectors are invoked only by an operator-selected active scan mode.
+Collectors never turn transport/API failures into plausible empty results.
+Partial successful data is returned together with source_errors so callers can
+persist useful observations without marking failed sources healthy.
 """
 from __future__ import annotations
 
+import ipaddress
 import logging
-from urllib.parse import urlencode
 from typing import Any
+from urllib.parse import quote, urlencode
 
 from .tentacles import ct, dns as dns_tentacle
-from .tentacles.intel import Intel
+from .tentacles.intel import registrable
 
 log = logging.getLogger("aegis.collectors")
 
+_NO_DATA_DNS_ERRORS = {"no_answer", "nxdomain"}
 
-def certificate_names(domain: str) -> list[dict[str, Any]]:
+
+class CollectorItems(list):
+    """List-compatible collector output with non-fatal per-source failures."""
+
+    def __init__(self, values=(), source_errors=()):
+        super().__init__(values)
+        self.source_errors = list(source_errors or [])
+
+
+def _source_error(source: str, exc: Exception | str) -> dict[str, str]:
+    if isinstance(exc, Exception):
+        return {
+            "source": source,
+            "error": type(exc).__name__,
+            "message": str(exc)[:240],
+        }
+    return {"source": source, "error": "SourceError", "message": str(exc)[:240]}
+
+
+def certificate_names(domain: str) -> CollectorItems:
     """Fetch CT entries for a domain, normalizing and bounding returned names."""
     query = urlencode({"q": "%." + domain, "output": "json"})
     url = "https://crt.sh/?" + query
     try:
         rows = ct.fetch_json(url)
+        if not isinstance(rows, list):
+            raise ValueError("crt.sh response must be a JSON array")
         names = ct.names_from_rows(rows, domain)
     except Exception as exc:
         log.warning("CT lookup failed for %s: %s", domain, type(exc).__name__)
-        return []
+        return CollectorItems(source_errors=[_source_error("crt.sh", exc)])
 
     result = []
     for hostname in sorted(names):
         certs = names[hostname].get("certs", [])
-        # Keep evidence bounded; a CT query can return a large number of rows.
         result.append({
             "key": "ct_certificates",
             "value": certs[:50],
             "asset_value": hostname,
         })
-    return result
+    return CollectorItems(result)
 
 
-def dns_records(domain: str) -> list[dict[str, Any]]:
-    """Collect DNS records and expose A/AAAA answers as graphable IP assets."""
+def dns_records(domain: str) -> CollectorItems:
+    """Collect DNS records; distinguish NODATA/NXDOMAIN from resolver failures."""
     result: list[dict[str, Any]] = []
+    errors: list[dict[str, str]] = []
     for record_type in dns_tentacle.TYPES:
         if record_type == "PTR":
             continue
         try:
             response = dns_tentacle.resolve(domain, record_type)
+            if not isinstance(response, dict):
+                raise ValueError("DNS resolver returned a non-object response")
             values = response.get("values", [])
-            if not values:
-                continue
-            result.append({"key": "dns_" + record_type.lower(), "value": values})
-            if record_type in {"A", "AAAA"}:
-                for address in values:
-                    result.append({
-                        "key": "dns_" + record_type.lower(),
-                        "value": address,
-                        "asset_value": address,
-                    })
+            if values:
+                result.append({"key": "dns_" + record_type.lower(), "value": values})
+                if record_type in {"A", "AAAA"}:
+                    for address in values:
+                        result.append({
+                            "key": "dns_" + record_type.lower(),
+                            "value": address,
+                            "asset_value": address,
+                        })
+            for resolver_name, error in (response.get("errors") or {}).items():
+                error_name = str(error).lower()
+                if error_name not in _NO_DATA_DNS_ERRORS:
+                    errors.append(_source_error(
+                        "dns",
+                        f"{record_type} via {resolver_name}: {error_name}",
+                    ))
         except Exception as exc:
+            errors.append(_source_error("dns", f"{record_type}: {type(exc).__name__}: {exc}"))
             log.debug("DNS %s lookup failed for %s: %s", record_type, domain, type(exc).__name__)
-    return result
+    return CollectorItems(result, errors)
 
 
-def domain_registration(domain: str) -> list[dict[str, Any]]:
-    """Fetch normalized RDAP registration metadata."""
+def domain_registration(domain: str) -> CollectorItems:
+    """Fetch normalized RDAP registration metadata without hiding transport errors."""
     try:
-        return Intel.domain_intel(domain)
+        lookup_name = registrable(domain)
+        if not lookup_name:
+            raise ValueError("domain is empty or invalid")
+        payload = ct.fetch_json(
+            "https://rdap.org/domain/" + quote(lookup_name, safe=".-")
+        )
+        if not isinstance(payload, dict):
+            raise ValueError("RDAP response must be a JSON object")
+        events = payload.get("events") or []
+        nameservers = payload.get("nameservers") or []
+        event_map = {
+            event.get("eventAction"): event.get("eventDate")
+            for event in events if isinstance(event, dict)
+        }
+        normalized = {
+            "registered": event_map.get("registration"),
+            "expires": event_map.get("expiration"),
+            "status": sorted(str(value) for value in (payload.get("status") or [])),
+            "ns": sorted(
+                str(item.get("ldhName") or "").lower()
+                for item in nameservers
+                if isinstance(item, dict) and item.get("ldhName")
+            ),
+        }
+        return CollectorItems([{"key": "rdap", "value": normalized}])
     except Exception as exc:
         log.warning("RDAP lookup failed for %s: %s", domain, type(exc).__name__)
-        return []
+        return CollectorItems(source_errors=[_source_error("rdap", exc)])
 
 
-def ip_intelligence(ip: str, sources: set[str] | None = None) -> list[dict[str, Any]]:
-    """Fetch selected passive IP intelligence datasets.
-
-    With no source filter, query both public datasets for backwards compatibility.
-    When a filter is supplied, query only the explicitly selected sources.
-    """
+def ip_intelligence(
+    ip: str, sources: set[str] | None = None
+) -> CollectorItems:
+    """Fetch RIPEstat and InternetDB independently, retaining partial success."""
+    address = str(ipaddress.ip_address(str(ip).strip()))
     requested = {"ripestat", "internetdb"} if sources is None else set(sources)
     out: list[dict[str, Any]] = []
+    errors: list[dict[str, str]] = []
 
     if "ripestat" in requested:
         try:
-            data = ct.fetch_json(
-                f"https://stat.ripe.net/data/prefix-overview/data.json?resource={ip}"
-            ).get("data", {})
+            payload = ct.fetch_json(
+                "https://stat.ripe.net/data/prefix-overview/data.json"
+                f"?resource={quote(address, safe=':.')}"
+            )
+            if not isinstance(payload, dict) or not isinstance(payload.get("data"), dict):
+                raise ValueError("RIPEstat response is missing data object")
+            data = payload["data"]
             asns = [
-                {"asn": int(item["asn"]), "holder": item.get("holder", "")}
-                for item in data.get("asns", [])
+                {"asn": int(item["asn"]), "holder": str(item.get("holder") or "")}
+                for item in (data.get("asns") or [])
+                if isinstance(item, dict) and item.get("asn") is not None
             ]
-            out.append({"key": "bgp", "value": {"prefix": data.get("resource"), "asns": asns}})
+            out.append({
+                "key": "bgp",
+                "value": {
+                    "prefix": (data.get("block") or {}).get("resource") or data.get("resource"),
+                    "asns": sorted(asns, key=lambda item: item["asn"]),
+                },
+            })
         except Exception as exc:
-            log.warning("RIPEstat lookup failed for %s: %s", ip, type(exc).__name__)
+            log.warning("RIPEstat lookup failed for %s: %s", address, type(exc).__name__)
+            errors.append(_source_error("ripestat", exc))
 
     if "internetdb" in requested:
         try:
-            data = ct.fetch_json(f"https://internetdb.shodan.io/{ip}")
+            payload = ct.fetch_json(
+                "https://internetdb.shodan.io/" + quote(address, safe=":")
+            )
+            if not isinstance(payload, dict):
+                raise ValueError("InternetDB response must be a JSON object")
             value = {
-                key: sorted(data.get(key, []))
+                key: sorted(payload.get(key, []) or [])
                 for key in ("ports", "cpes", "hostnames", "tags", "vulns")
             }
+            out.append({"key": "internetdb", "value": value})
         except Exception as exc:
-            value = {}
-            log.warning("InternetDB lookup failed for %s: %s", ip, type(exc).__name__)
-        out.append({"key": "internetdb", "value": value})
-    return out
+            # A 404 is a normal "no dataset entry" response for this lookup.
+            response = getattr(exc, "response", None)
+            status_code = getattr(exc, "status_code", None) or getattr(response, "status_code", None)
+            if status_code == 404:
+                out.append({
+                    "key": "internetdb",
+                    "value": {"ports": [], "cpes": [], "hostnames": [], "tags": [], "vulns": []},
+                })
+            else:
+                log.warning("InternetDB lookup failed for %s: %s", address, type(exc).__name__)
+                errors.append(_source_error("internetdb", exc))
 
-__all__ = ["certificate_names", "dns_records", "domain_registration", "ip_intelligence"]
+    return CollectorItems(out, errors)
+
+
+__all__ = [
+    "CollectorItems", "certificate_names", "dns_records",
+    "domain_registration", "ip_intelligence",
+]
