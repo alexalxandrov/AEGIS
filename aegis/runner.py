@@ -1457,6 +1457,143 @@ def run_org(
                 })
                 logger.exception("Reverse DNS failed for %s", address)
 
+    # SSLBL is a passive correlation step over TLS certificate evidence
+    # collected by an earlier/current operator-selected http_tls probe. It
+    # never opens a connection to target hosts; the only network fetch is the
+    # public certificate SHA-1 blacklist (cached for ten minutes).
+    if real_sources and _source_enabled(enabled_sources, "sslbl_cert"):
+        tls_rows = conn.execute(
+            """SELECT a.id AS asset_id,a.value AS asset_value,o.id AS observation_id,o.value
+               FROM observation o
+               JOIN asset a ON a.id=o.asset_id
+               WHERE a.org_id=? AND a.kind='domain'
+                 AND o.source='web' AND o.key='tls'
+               ORDER BY o.id DESC""",
+            (org_id,),
+        ).fetchall()
+        latest_by_asset = {}
+        for row in tls_rows:
+            asset_key = int(row["asset_id"])
+            if asset_key in latest_by_asset:
+                continue
+            try:
+                tls_payload = json.loads(row["value"] or "{}")
+            except (TypeError, json.JSONDecodeError):
+                continue
+            fingerprint = str(
+                tls_payload.get("sha1_fingerprint") or ""
+            ).strip().lower()
+            if re.fullmatch(r"[a-f0-9]{40}", fingerprint):
+                latest_by_asset[asset_key] = {
+                    "asset_id": asset_key,
+                    "asset_value": str(row["asset_value"]),
+                    "observation_id": int(row["observation_id"]),
+                    "fingerprint": fingerprint,
+                }
+
+        if not latest_by_asset:
+            total_stats["sslbl_cert_skipped"] = "no stored TLS certificate fingerprints"
+        else:
+            feed_id, feed_created = _insert_asset(
+                conn, org_id, "intel_feed", "sslbl-certificate-sha1",
+                scope="THIRD_PARTY",
+            )
+            if feed_created:
+                total_stats["assets_new"] += 1
+            try:
+                matches = collectors.sslbl_certificate_matches(
+                    [item["fingerprint"] for item in latest_by_asset.values()],
+                    cache_dir=config.DATA_DIR / "public_feeds",
+                )
+                for error in getattr(matches, "source_errors", []) or []:
+                    if isinstance(error, dict):
+                        total_stats["source_errors"].append({
+                            "source": str(error.get("source") or "sslbl_cert"),
+                            "error": str(error.get("error") or "SourceError"),
+                            "message": str(error.get("message") or "SSLBL certificate feed failed")[:240],
+                        })
+                report = {}
+                for item in matches:
+                    value = item.get("value")
+                    if isinstance(value, dict):
+                        report = value
+                        break
+                if not report:
+                    report = {"matches": [], "feed": None}
+                feed_status = report.get("feed") or {}
+                stable_report = {
+                    "matches": report.get("matches") or [],
+                    "feed": {
+                        "source": feed_status.get("source") or "sslbl_certificate_sha1",
+                        "name": feed_status.get("name") or "abuse.ch SSLBL certificate blacklist",
+                        "entries": feed_status.get("entries"),
+                        "attribution": feed_status.get("attribution") or "abuse.ch SSLBL",
+                    },
+                }
+                if _observe(
+                    conn, feed_id, "sslbl_cert", "feed_report",
+                    stable_report, allow_empty=True,
+                ):
+                    total_stats["obs_new"] += 1
+
+                match_by_fingerprint = {
+                    str(match.get("sha1_fingerprint") or "").lower(): match
+                    for match in (report.get("matches") or [])
+                    if isinstance(match, dict)
+                    and re.fullmatch(
+                        r"[a-f0-9]{40}",
+                        str(match.get("sha1_fingerprint") or "").lower(),
+                    )
+                }
+                total_stats["sslbl_cert_checked"] = len(latest_by_asset)
+                total_stats["sslbl_cert_matches"] = len(match_by_fingerprint)
+                for evidence in latest_by_asset.values():
+                    match = match_by_fingerprint.get(evidence["fingerprint"])
+                    if not match:
+                        continue
+                    certificate_id, created = _insert_asset(
+                        conn, org_id, "certificate_sha1", evidence["fingerprint"],
+                        scope="THIRD_PARTY",
+                    )
+                    if created:
+                        total_stats["assets_new"] += 1
+                    store.edge(
+                        conn, evidence["asset_id"], certificate_id,
+                        "presents_tls_certificate", confidence=0.95,
+                        obs_ids=[evidence["observation_id"]],
+                    )
+                    if _observe(
+                        conn, certificate_id, "sslbl_cert", "blacklist_entry",
+                        match, allow_empty=True,
+                    ):
+                        total_stats["obs_new"] += 1
+                    match_observation = conn.execute(
+                        """SELECT id FROM observation WHERE asset_id=?
+                           AND source='sslbl_cert' AND key='blacklist_entry'
+                           ORDER BY id DESC LIMIT 1""",
+                        (certificate_id,),
+                    ).fetchone()
+                    match_evidence_ids = (
+                        [int(match_observation["id"])] if match_observation else []
+                    )
+                    store.edge(
+                        conn, certificate_id, feed_id,
+                        "listed_in_sslbl_certificate_blacklist",
+                        confidence=0.95, obs_ids=match_evidence_ids,
+                    )
+                    store.edge(
+                        conn, evidence["asset_id"], feed_id,
+                        "presents_sslbl_listed_certificate",
+                        confidence=0.95,
+                        obs_ids=[evidence["observation_id"]] + match_evidence_ids,
+                    )
+            except Exception as exc:
+                total_stats["source_errors"].append({
+                    "source": "sslbl_cert", "error": type(exc).__name__,
+                    "message": str(exc)[:240],
+                })
+                logger.exception("SSLBL certificate correlation failed")
+
     return total_stats
 
 
