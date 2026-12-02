@@ -13,9 +13,11 @@ class Graph:
         self._create_tables()
 
     def _create_tables(self) -> None:
-        self.conn.executescript(
-            """
-            CREATE TABLE IF NOT EXISTS graph_edge_history (
+        # Use individual execute calls: executescript() commits an open SQLite
+        # transaction before running DDL, which could split a core-edge upsert
+        # from its corresponding history event.
+        self.conn.execute(
+            """CREATE TABLE IF NOT EXISTS graph_edge_history (
                 id INTEGER PRIMARY KEY,
                 src INTEGER NOT NULL,
                 dst INTEGER NOT NULL,
@@ -23,8 +25,10 @@ class Graph:
                 first_seen REAL NOT NULL,
                 last_seen REAL NOT NULL,
                 UNIQUE(src, dst, rel)
-            );
-            CREATE TABLE IF NOT EXISTS graph_edge_event (
+            )"""
+        )
+        self.conn.execute(
+            """CREATE TABLE IF NOT EXISTS graph_edge_event (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 src INTEGER NOT NULL,
                 dst INTEGER NOT NULL,
@@ -33,10 +37,24 @@ class Graph:
                 active INTEGER NOT NULL CHECK(active IN (0,1)),
                 confidence REAL NOT NULL DEFAULT 0.5,
                 obs_ids TEXT NOT NULL DEFAULT '[]'
-            );
-            CREATE INDEX IF NOT EXISTS ix_graph_edge_event_lookup
-                ON graph_edge_event(src,dst,rel,observed_at,id);
-            """
+            )"""
+        )
+        self.conn.execute(
+            """CREATE INDEX IF NOT EXISTS ix_graph_edge_event_lookup
+               ON graph_edge_event(src,dst,rel,observed_at,id)"""
+        )
+        # Backfill legacy/current edges once so that the time machine can
+        # reconstruct relationships recorded before event history existed.
+        self.conn.execute(
+            """INSERT INTO graph_edge_event(src,dst,rel,observed_at,active,confidence,obs_ids)
+               SELECT edge.src,edge.dst,edge.rel,
+                      COALESCE(edge.last_seen,edge.first_seen,0),1,
+                      COALESCE(edge.confidence,0.5),COALESCE(edge.obs_ids,'[]')
+               FROM edge
+               WHERE NOT EXISTS (
+                   SELECT 1 FROM graph_edge_event event
+                   WHERE event.src=edge.src AND event.dst=edge.dst AND event.rel=edge.rel
+               )"""
         )
 
     def add_edge(
