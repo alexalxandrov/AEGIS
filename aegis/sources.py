@@ -20,6 +20,14 @@ __all__ = ["REGISTRY", "ensure_registry", "refresh", "list_sources", "check_sour
 
 REGISTRY: List[Dict[str, Any]] = [
     {
+        "name": "Local Certificate Transparency log mirror", "category": "certificate-transparency",
+        "mode": "local", "requires_key": 0,
+        "url": "https://www.gstatic.com/ct/log_list/v3/log_list.json",
+        "license_note": "Public RFC6962 CT logs; use per-log cursors, obey operator rate limits and Retry-After, and retain only required local certificate metadata",
+        "capabilities": ["CT-log-list", "get-sth", "get-entries", "SAN-index", "CN-index", "incremental-mirror"],
+        "meta": {"collector": "ct_mirror", "api_key_required": False, "incremental": True},
+    },
+    {
         "name": "crt.sh", "category": "certificate-transparency", "mode": "passive",
         "requires_key": 0, "url": "https://crt.sh/?q=example.com&output=json",
         "license_note": "Public Certificate Transparency records; observe service usage policy",
@@ -231,6 +239,18 @@ def _http_check(url: str, timeout: float) -> tuple[bool, str]:
 def check_source(source: Dict[str, Any], timeout: float = 8.0) -> tuple[bool, str]:
     """Check a source with a fixed public fixture, never an operator target."""
     name = str(source.get("name") or "")
+    if name == "Local Certificate Transparency log mirror":
+        try:
+            from .tentacles import ct_mirror
+            snapshot = ct_mirror.status()
+            return bool(snapshot.get("ready")), (
+                f"selected CT logs={snapshot.get('logs_selected', 0)}, "
+                f"certificates={snapshot.get('certificates', 0)}, "
+                f"names={snapshot.get('names', 0)}, "
+                f"caught up={snapshot.get('complete_to_last_tree_head', False)}"
+            )
+        except Exception as exc:
+            return False, f"{type(exc).__name__}: {str(exc)[:160]}"
     if name == "crt.sh":
         try:
             from .tentacles import ct
