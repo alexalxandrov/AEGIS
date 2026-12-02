@@ -381,6 +381,37 @@ class ScanWorkerExecutionTests(unittest.TestCase):
         finally:
             check.close()
 
+    def test_amass_is_dispatched_only_for_explicit_source_selection(self):
+        run_id = jobs.create_run(
+            self.connection, 1, mode="passive", source_names=["amass"]
+        )
+        self.connection.close()
+        with patch(
+            "aegis.tentacles.pd_tools.enrich_amass",
+            return_value={"assets_new": 2, "source_errors": []},
+        ) as amass, patch(
+            "aegis.jobs.runner.run_org",
+            return_value={"source_errors": [], "obs_new": 0, "assets_new": 0},
+        ) as runner_call:
+            self._execute(run_id)
+
+        amass.assert_called_once()
+        self.assertEqual(runner_call.call_args.kwargs["enabled_sources"], {"amass"})
+        check = db.connect(self.path)
+        try:
+            run = check.execute(
+                "SELECT status FROM scan_run WHERE id=?", (run_id,)
+            ).fetchone()
+            task = check.execute(
+                "SELECT status,message FROM scan_task WHERE run_id=? AND source='amass'",
+                (run_id,),
+            ).fetchone()
+            self.assertEqual(run["status"], "done")
+            self.assertEqual(task["status"], "done")
+            self.assertEqual(task["message"], "hosts+=2")
+        finally:
+            check.close()
+
     def test_brute_flag_selects_and_executes_dns_brute_in_active_phase(self):
         run_id = jobs.create_run(
             self.connection,
