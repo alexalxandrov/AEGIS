@@ -29,8 +29,11 @@ class T(unittest.TestCase):
                 "SELECT id,asset_id,source,key,value,evidence_hash FROM observation WHERE id>? ORDER BY id",
                 (before_s3,),
             )]
+            all_ct = [dict(row) for row in c.execute(
+                "SELECT id,asset_id,source,key,value,evidence_hash FROM observation WHERE source='ct' ORDER BY id"
+            )]
         self.assertEqual(c.execute("SELECT scope FROM asset WHERE value='9.9.9.9'").fetchone()[0],"THIRD_PARTY")
-        self.assertGreater(s1["obs_new"],0); self.assertEqual(s2["assets_new"],0); self.assertEqual(s3["obs_new"],0, f"stats={s3}, new_observations={new_s3}"); self.assertEqual(s3["assets_new"],0)
+        self.assertGreater(s1["obs_new"],0); self.assertEqual(s2["assets_new"],0); self.assertEqual(s3["obs_new"],0, f"stats={s3}, new_observations={new_s3}, all_ct={all_ct}"); self.assertEqual(s3["assets_new"],0)
         self.assertEqual(c.execute("SELECT count(*) FROM edge WHERE rel='certificate_name'").fetchone()[0],9)
 
 
