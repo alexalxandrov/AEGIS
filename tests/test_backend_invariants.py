@@ -229,6 +229,8 @@ class ScanSourceSelectionTests(unittest.TestCase):
 
     def test_active_defaults_include_network_scan_only_for_active_modes(self):
         self.assertNotIn("network_scan", jobs._default_sources("passive"))
+        self.assertNotIn("nvd", jobs._default_sources("passive"))
+        self.assertNotIn("amass", jobs._default_sources("passive"))
         self.assertIn("network_scan", jobs._default_sources("active"))
         self.assertIn("network_scan", jobs._default_sources("full"))
 
@@ -378,6 +380,38 @@ class ScanWorkerExecutionTests(unittest.TestCase):
             self.assertEqual(statuses, ["cancelled", "cancelled"])
             self.assertEqual((run["progress_done"], run["progress_total"]), (2, 2))
             self.assertEqual(task["status"], "cancelled")
+        finally:
+            check.close()
+
+    def test_nvd_source_is_skipped_when_runner_has_no_cpe_assets(self):
+        run_id = jobs.create_run(
+            self.connection, 1, mode="passive", source_names=["nvd"]
+        )
+        self.connection.close()
+        with patch(
+            "aegis.jobs.runner.run_org",
+            return_value={
+                "source_errors": [],
+                "source_skipped": ["nvd"],
+                "obs_new": 0,
+                "assets_new": 0,
+            },
+        ) as runner_call:
+            self._execute(run_id)
+
+        self.assertEqual(runner_call.call_args.kwargs["enabled_sources"], {"nvd"})
+        check = db.connect(self.path)
+        try:
+            task = check.execute(
+                "SELECT status,message FROM scan_task WHERE run_id=? AND source='nvd'",
+                (run_id,),
+            ).fetchone()
+            run = check.execute(
+                "SELECT status FROM scan_run WHERE id=?", (run_id,)
+            ).fetchone()
+            self.assertEqual(run["status"], "done")
+            self.assertEqual(task["status"], "skipped")
+            self.assertEqual(task["message"], "no matching CPE assets")
         finally:
             check.close()
 
