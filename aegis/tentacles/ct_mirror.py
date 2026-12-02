@@ -28,7 +28,6 @@ DEFAULT_BATCH_SIZE = 128
 DEFAULT_ENTRIES_PER_RUN = 10_000
 DEFAULT_DELAY_SECONDS = 1.0
 MAX_HTTP_BODY = 32 * 1024 * 1024
-MAX_NAMES_PER_CERT = 1000
 
 
 def database_path(path=None) -> Path:
@@ -398,7 +397,7 @@ def _extract_names_from_tbs(tbs: bytes) -> tuple[str, list[tuple[str, str]]]:
             candidate = ""
         if _valid_domain(candidate):
             names.add(("domain", candidate))
-    return subject_cn, sorted(names)[:MAX_NAMES_PER_CERT]
+    return subject_cn, sorted(names)
 
 
 def _valid_domain(value: str) -> bool:
@@ -504,6 +503,20 @@ def sync_log(
     tree_size = int(sth.get("tree_size") or 0)
     if tree_size < 0:
         raise ValueError("CT signed tree head has an invalid tree_size")
+    if old_cursor > tree_size:
+        raise RuntimeError(
+            f"CT tree size moved behind saved cursor for {name}: "
+            f"cursor={old_cursor}, tree_size={tree_size}"
+        )
+    state_conn = _connect(path)
+    try:
+        state_conn.execute(
+            "UPDATE ct_log_state SET tree_size=?,selected=1,last_sync=?,retry_after=0,last_error=NULL WHERE log_id=?",
+            (tree_size, time.time(), log_id),
+        )
+        state_conn.commit()
+    finally:
+        state_conn.close()
     stop = min(tree_size, old_cursor + int(max_entries_per_run))
     processed = 0
     cert_count = 0
