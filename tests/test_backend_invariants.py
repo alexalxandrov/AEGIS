@@ -137,7 +137,7 @@ class ScopeIndependentRiskTests(unittest.TestCase):
             "verified.example", "candidate.example", "vendor.example", "excluded.example"
         })
 
-    def test_reassessing_a_finding_updates_one_assessment_row(self):
+    def test_reassessing_a_finding_appends_a_historical_snapshot(self):
         asset_id, finding_id, _ = self._finding("reassess.example", scope.CANDIDATE)
         first = risk_engine.assess_finding(self.connection, finding_id)
         self.connection.execute(
@@ -145,10 +145,13 @@ class ScopeIndependentRiskTests(unittest.TestCase):
             (asset_id,),
         )
         second = risk_engine.assess_finding(self.connection, finding_id)
-        count = self.connection.execute(
-            "SELECT COUNT(*) FROM risk_assessment WHERE finding_id=?", (finding_id,)
-        ).fetchone()[0]
-        self.assertEqual(count, 1)
+        rows = self.connection.execute(
+            "SELECT score FROM risk_assessment WHERE finding_id=? ORDER BY id",
+            (finding_id,),
+        ).fetchall()
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]["score"], first["score"])
+        self.assertEqual(rows[1]["score"], second["score"])
         self.assertGreater(second["score"], first["score"])
 
     def test_foreign_observation_cannot_be_used_as_finding_evidence(self):
