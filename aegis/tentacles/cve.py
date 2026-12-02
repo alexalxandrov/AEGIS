@@ -39,7 +39,7 @@ def _extract_cve(item: dict) -> dict | None:
     return record
 
 
-def lookup_cpe(cpe: str, results_per_page: int = 100) -> dict:
+def lookup_cpe(cpe: str, results_per_page: int | None = None) -> dict:
     """Find NVD CVEs using the local NVD snapshot; never make a network call."""
     _validate_cpe(cpe)
     return local_vuln_db.lookup_cpe(
