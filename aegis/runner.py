@@ -200,10 +200,15 @@ def _expand_ip_intelligence_graph(
             )
             if created:
                 stats["assets_new"] += 1
-            store.edge(
-                conn, ip_asset_id, asn_id, "team_cymru_origin_asn",
-                confidence=0.9, obs_ids=[evidence_id],
-            )
+            relation = (
+            "local_ip2asn_origin_asn"
+            if source_key == "local_ip2asn"
+            else "team_cymru_origin_asn"
+        )
+        store.edge(
+            conn, ip_asset_id, asn_id, relation,
+            confidence=0.9, obs_ids=[evidence_id],
+        )
         prefix = payload.get("prefix")
         if isinstance(prefix, str):
             try:
