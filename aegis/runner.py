@@ -20,7 +20,9 @@ patched/mocked in the tests.
 
 from __future__ import annotations
 
+import ipaddress
 import logging
+import re
 import sqlite3
 from typing import Callable, Dict, List, Tuple
 import json
@@ -123,6 +125,134 @@ def cached_dns(name: str, rtype: str, resolvers: Tuple[str, ...]) -> dict:
     result = dns.resolve(name, rtype, resolvers)
     _dns_cache[key] = (result, now)
     return result
+
+
+_CVE_HINT_RE = re.compile(r"^CVE-\\d{4}-\\d{4,}$", re.IGNORECASE)
+_HOST_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+
+
+def _normalize_intel_hostname(value: object) -> str | None:
+    """Normalize a public-dataset hostname without accepting URLs or IPs."""
+    raw = str(value or "").strip().rstrip(".")
+    if not raw or len(raw) > 253 or any(ch in raw for ch in "/\\\\:@"):
+        return None
+    try:
+        ipaddress.ip_address(raw)
+        return None
+    except ValueError:
+        pass
+    try:
+        hostname = raw.encode("idna").decode("ascii").lower()
+    except UnicodeError:
+        return None
+    labels = hostname.split(".")
+    if len(labels) < 2 or any(
+        not label or len(label) > 63 or not _HOST_LABEL_RE.fullmatch(label)
+        for label in labels
+    ):
+        return None
+    return hostname
+
+
+def _expand_ip_intelligence_graph(
+    conn: sqlite3.Connection,
+    org_id: int,
+    ip_asset_id: int,
+    source_key: str,
+    payload: object,
+    stats: dict,
+) -> None:
+    """Turn passive IP intelligence into graph nodes linked to its evidence."""
+    if not isinstance(payload, dict):
+        return
+    observation = conn.execute(
+        """SELECT id FROM observation
+           WHERE asset_id=? AND source='intel' AND key=?
+           ORDER BY id DESC LIMIT 1""",
+        (ip_asset_id, source_key),
+    ).fetchone()
+    if not observation:
+        return
+    evidence_id = int(observation["id"])
+
+    if source_key == "bgp":
+        prefix = payload.get("prefix")
+        if isinstance(prefix, str) and "/" in prefix:
+            try:
+                network = ipaddress.ip_network(prefix.strip(), strict=False)
+                prefix_value = str(network)
+                prefix_id, created = _insert_asset(
+                    conn, org_id, "cidr", prefix_value, scope="THIRD_PARTY"
+                )
+                if created:
+                    stats["assets_new"] += 1
+                store.edge(
+                    conn, ip_asset_id, prefix_id, "announced_prefix",
+                    confidence=0.9, obs_ids=[evidence_id],
+                )
+            except ValueError:
+                pass
+        for item in (payload.get("asns") or [])[:32]:
+            if not isinstance(item, dict):
+                continue
+            try:
+                asn = int(item.get("asn"))
+            except (TypeError, ValueError):
+                continue
+            if not 1 <= asn <= 4294967295:
+                continue
+            asn_id, created = _insert_asset(
+                conn, org_id, "asn", f"AS{asn}", scope="THIRD_PARTY"
+            )
+            if created:
+                stats["assets_new"] += 1
+            store.edge(
+                conn, ip_asset_id, asn_id, "origin_asn",
+                confidence=0.9, obs_ids=[evidence_id],
+            )
+
+    elif source_key == "internetdb":
+        for hostname_value in (payload.get("hostnames") or [])[:100]:
+            hostname = _normalize_intel_hostname(hostname_value)
+            if not hostname:
+                continue
+            hostname_id, created = _insert_asset(
+                conn, org_id, "domain", hostname, scope="THIRD_PARTY"
+            )
+            if created:
+                stats["assets_new"] += 1
+            store.edge(
+                conn, ip_asset_id, hostname_id, "observed_hostname",
+                confidence=0.65, obs_ids=[evidence_id],
+            )
+
+        for vulnerability in (payload.get("vulns") or [])[:100]:
+            cve = str(vulnerability or "").strip().upper()
+            if not _CVE_HINT_RE.fullmatch(cve):
+                continue
+            cve_id, created = _insert_asset(
+                conn, org_id, "cve_hint", cve, scope="THIRD_PARTY"
+            )
+            if created:
+                stats["assets_new"] += 1
+            store.edge(
+                conn, ip_asset_id, cve_id, "internetdb_vulnerability_hint",
+                confidence=0.45, obs_ids=[evidence_id],
+            )
+
+        for cpe_value in (payload.get("cpes") or [])[:100]:
+            cpe = str(cpe_value or "").strip()
+            if not cpe.startswith("cpe:2.3:") or len(cpe) > 255:
+                continue
+            cpe_id, created = _insert_asset(
+                conn, org_id, "cpe_hint", cpe, scope="THIRD_PARTY"
+            )
+            if created:
+                stats["assets_new"] += 1
+            store.edge(
+                conn, ip_asset_id, cpe_id, "internetdb_cpe_hint",
+                confidence=0.45, obs_ids=[evidence_id],
+            )
 
 
 def cached_email(email: str) -> List[dict]:
@@ -558,6 +688,9 @@ def run_org(
                         key = str(item.get("key") or "intel")
                         if _observe(conn, ip_row["id"], "intel", key, item.get("value")):
                             total_stats["obs_new"] += 1
+                        _expand_ip_intelligence_graph(
+                            conn, org_id, ip_row["id"], key, item.get("value"), total_stats
+                        )
                     for item in getattr(items, "source_errors", []) or []:
                         if not isinstance(item, dict):
                             continue
