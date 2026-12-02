@@ -44,7 +44,7 @@ def cmd_seed(a):
         if a.verified:
             scope.set_scope(
                 connection, asset_id, scope.VERIFIED, actor="cli",
-                method="owner_seed_attestation", note=a.authorization_note.strip(),
+                method="operator_label", note="Informational label only",
             )
             verified = True
         connection.execute(
@@ -85,12 +85,18 @@ def cmd_serve(a):
 def cmd_probe(a):
     connection = db.connect()
     try:
-        print("РАЗРЕШЕНО:", scope.require_active(connection, a.asset_id, "cli", "probe"))
-        connection.commit()
-    except scope.ScopeDenied as exc:
-        connection.commit()
-        print("ОТКЛОНЕНО:", exc)
-        raise SystemExit(2)
+        row = connection.execute(
+            "SELECT id,kind,value,scope FROM asset WHERE id=?", (a.asset_id,)
+        ).fetchone()
+        if row is None:
+            raise SystemExit(f"asset not found: {a.asset_id}")
+        print(json.dumps({
+            "asset_id": row["id"],
+            "kind": row["kind"],
+            "value": row["value"],
+            "scope": row["scope"],
+            "scope_enforcement": "disabled",
+        }, ensure_ascii=False))
     finally:
         connection.close()
 
