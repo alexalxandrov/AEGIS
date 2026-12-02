@@ -89,6 +89,38 @@ class SourceRegistryHealthTests(unittest.TestCase):
         }
         self.assertTrue(removed.isdisjoint(names))
 
+    def test_ct_doctor_health_check_never_bypasses_persistent_cache(self):
+        ct_source = next(item for item in sources.REGISTRY if item["name"] == "crt.sh")
+        with patch(
+            "aegis.tentacles.ct.cache_status",
+            return_value={"status": "missing", "age_seconds": None},
+        ) as cache_status, patch(
+            "aegis.tentacles.ct.fetch_json",
+            side_effect=AssertionError("doctor must not send a live CT probe"),
+        ):
+            ok, note = sources.check_source(ct_source)
+        cache_status.assert_called_once_with("example.com")
+        self.assertFalse(ok)
+        self.assertIn("live crt.sh requests", note)
+
+    def test_public_feed_doctor_uses_same_ttl_cache_as_scans(self):
+        selected = next(
+            item for item in sources.REGISTRY
+            if item["name"] == "SSLBL Certificate Blacklist"
+        )
+        with patch(
+            "aegis.tentacles.open_feeds._get_feed",
+            return_value=("cached-body", {"status": "cached"}, None),
+        ) as get_feed, patch(
+            "aegis.sources._http_check",
+            side_effect=AssertionError("doctor must not bypass the feed cache"),
+        ):
+            ok, note = sources.check_source(selected)
+        self.assertTrue(ok)
+        self.assertIn("feeds available", note)
+        self.assertEqual(get_feed.call_count, 1)
+        self.assertEqual(get_feed.call_args.args[0]["slug"], "sslbl_certificate_sha1")
+
     def test_active_source_checks_only_local_dependencies(self):
         active_rows = [row for row in sources.REGISTRY if row["mode"] == "active"]
         with patch(
