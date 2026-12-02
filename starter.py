@@ -59,13 +59,13 @@ if __name__ == "__main__":
     try:
         log.debug("Executing plan %s for target %s", plan_path.name, target)
         engine.run_plan(plan_path)
-        print("\nAI Analysis:")
+        print("\nАнализ ИИ:")
         asset_id = engine.get_or_create_asset_id(target)
         res = ask(engine.db, 1, "Сначала проанализируй результат порт‑сканирования. Затем, если есть изменения, опиши их.")
         # Insert a finding into the database
         engine.add_finding(asset_id, "analysis", res.get("answer"), json.dumps(res.get("cites", [])), 0.0)
         print(res.get("answer"))
-        print("Cites:", res.get("cites"))
+        print("Ссылки:", res.get("cites"))
 
 
     finally:
