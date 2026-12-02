@@ -200,10 +200,10 @@ def _extract_cve(cve: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def _split_cpe(value: str) -> list[str] | None:
-    parts = re.split(r"(?<!\\\\):", str(value or ""))
+    parts = re.split(r"(?<!\\):", str(value or ""))
     if len(parts) != 13 or parts[:2] != ["cpe", "2.3"]:
         return None
-    return [part.replace(r"\\:", ":") for part in parts]
+    return [part.replace(r"\:", ":") for part in parts]
 
 
 def _iter_cpe_matches(value: Any):
@@ -396,7 +396,7 @@ def sync_epss(*, path: str | Path | None = None, timeout: float = 120.0) -> dict
             text_stream = io.TextIOWrapper(zipped, encoding="utf-8-sig", newline="")
             first_line = text_stream.readline().strip()
             if first_line.startswith("#"):
-                date_match = re.search(r"score_date:([^,\\s]+)", first_line)
+                date_match = re.search(r"score_date:([^,\s]+)", first_line)
                 model_match = re.search(r"model_version:([^,\\s]+)", first_line)
                 score_date = date_match.group(1) if date_match else ""
                 model_version = model_match.group(1) if model_match else ""
