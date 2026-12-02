@@ -74,7 +74,7 @@ def _run_dict(r):
 def create_run(c, org_id, mode="passive", source_names=None, limit=300, brute=False, wayback=True, hours=48):
     if mode not in ("passive", "active", "full"):
         raise ValueError("mode must be passive|active|full")
-    srcs = list(_default_sources(mode) if source_names is None else dict.fromkeys(source_names))
+    srcs = list(_default_sources(mode) if source_names is None else dict.fromkeys(str(name).strip().lower() for name in source_names if str(name).strip()))
     if not srcs:
         raise ValueError("at least one source must be selected")
     now = time.time()
