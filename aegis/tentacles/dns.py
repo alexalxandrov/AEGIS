@@ -125,10 +125,21 @@ def resolve(name: str, rtype: str, resolvers=None, query_fn=None):
         per_resolver["system"] = values
         all_values.extend(values)
 
-    nonempty = [tuple(values) for values in per_resolver.values() if values]
+    # A resolver timeout/no-response is not agreement with a successful
+    # answer. NXDOMAIN/NoAnswer are valid negative DNS responses, but an
+    # empty result from one resolver and records from another is a mismatch.
+    hard_errors = {
+        resolver: error for resolver, error in errors.items()
+        if error not in {"no_answer", "nxdomain"}
+    }
+    resolver_answers = [tuple(values) for values in per_resolver.values()]
+    agree = (
+        not hard_errors
+        and len(set(resolver_answers)) <= 1
+    )
     return {
         "values": list(dict.fromkeys(all_values)),
-        "agree": len(set(nonempty)) <= 1,
+        "agree": agree,
         "per_resolver": per_resolver,
         "errors": errors,
     }
