@@ -104,13 +104,30 @@ class AEGISEngine:
             cites = json.loads(evidence) if isinstance(evidence, str) else evidence
         except (TypeError, json.JSONDecodeError):
             cites = []
+        if not isinstance(cites, list):
+            cites = []
+        # Evidence must exist and belong to the finding's own asset. A caller
+        # cannot attach unrelated observation IDs or arbitrary references.
+        valid_cites = []
+        for candidate in cites:
+            if isinstance(candidate, bool):
+                continue
+            try:
+                observation_id = int(candidate)
+            except (TypeError, ValueError):
+                continue
+            if self.db.execute(
+                "SELECT 1 FROM observation WHERE id=? AND asset_id=?",
+                (observation_id, asset_id),
+            ).fetchone() and observation_id not in valid_cites:
+                valid_cites.append(observation_id)
         cursor = self.db.execute(
             """INSERT INTO finding
                (asset_id,kind,type,severity,state,text,description,obs_ids,confidence,created)
                VALUES(?,?,?,'info','open',?,?,?,?,?)""",
             (
                 asset_id, type_, type_, description, description,
-                json.dumps(cites or [], ensure_ascii=False), confidence, time.time(),
+                json.dumps(valid_cites, ensure_ascii=False), confidence, time.time(),
             ),
         )
         self.db.commit()
