@@ -166,7 +166,7 @@ per-IP or domain-registration branches.
   history cap: repeated syncs resume from the last returned leaf. Short
   get-entries responses advance by actual response length; 429/503 trigger
   backoff. A local CT index is used instead of crt.sh when all selected logs
-  are caught up to their signed tree heads.
+  are caught up to their reported tree sizes.
 - Public feeds: removed arbitrary parser truncation of large IPsum, Feodo,
   DShield and other feed records; CIDR correlation was changed from
   target-by-network nested loops to an indexed prefix lookup. File-size safety
@@ -184,7 +184,7 @@ per-IP or domain-registration branches.
 - crt.sh is only a cached fallback while the selected CT mirror is incomplete;
   when the selected logs are fully mirrored to their current tree heads,
   CT name lookup is local. Fullness applies only to selected logs, not every
-  CT log worldwide.
+  CT log worldwide. The current parser does not yet validate signed tree-head\n  signatures or Merkle inclusion proofs; treat indexed rows as source-attributed\n  discovery evidence, not as cryptographically verified consistency proofs.
 - Public feed publishers may change formats, update schedules, availability
   and licence terms. AEGIS caches responses and observes known refresh intervals
   and Retry-After/backoff; it does not bypass provider policy.
