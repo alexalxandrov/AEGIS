@@ -193,6 +193,13 @@ def cached_rows(domain: str, *, ttl_seconds: int = CT_CACHE_TTL_SECONDS):
             fetched_at REAL NOT NULL
         )"""
     )
+    connection.execute(
+        """CREATE TABLE IF NOT EXISTS ct_domain_retry (
+            domain TEXT PRIMARY KEY,
+            retry_after REAL NOT NULL,
+            error TEXT NOT NULL
+        )"""
+    )
     connection.commit()
     cached = connection.execute(
         "SELECT payload,fetched_at FROM ct_domain_cache WHERE domain=?", (root,)
@@ -214,6 +221,24 @@ def cached_rows(domain: str, *, ttl_seconds: int = CT_CACHE_TTL_SECONDS):
             connection.close()
             return stale_rows
 
+    retry = connection.execute(
+        "SELECT retry_after,error FROM ct_domain_retry WHERE domain=?", (root,)
+    ).fetchone()
+    if retry and float(retry["retry_after"]) > now:
+        remaining = int(float(retry["retry_after"]) - now)
+        connection.close()
+        if (
+            isinstance(stale_rows, list)
+            and fetched_at is not None
+            and now - fetched_at <= CT_CACHE_STALE_FALLBACK_SECONDS
+        ):
+            log.warning("crt.sh retry backoff active for %s; using stale CT cache", root)
+            return stale_rows
+        raise RuntimeError(
+            f"crt.sh retry backoff active for {root}; next attempt in {remaining}s "
+            f"after {retry['error']}"
+        )
+
     url = "https://crt.sh/?" + urlencode({"q": "%." + root, "output": "json"})
     try:
         rows = fetch_json(url, timeout=15, retries=2)
@@ -226,10 +251,19 @@ def cached_rows(domain: str, *, ttl_seconds: int = CT_CACHE_TTL_SECONDS):
                  payload=excluded.payload,fetched_at=excluded.fetched_at""",
             (root, payload, now),
         )
+        connection.execute("DELETE FROM ct_domain_retry WHERE domain=?", (root,))
         connection.commit()
         connection.close()
         return rows
-    except Exception:
+    except Exception as exc:
+        retry_seconds = 60 * 60
+        connection.execute(
+            """INSERT INTO ct_domain_retry(domain,retry_after,error) VALUES(?,?,?)
+               ON CONFLICT(domain) DO UPDATE SET
+                 retry_after=excluded.retry_after,error=excluded.error""",
+            (root, time.time() + retry_seconds, type(exc).__name__),
+        )
+        connection.commit()
         connection.close()
         if (
             isinstance(stale_rows, list)
