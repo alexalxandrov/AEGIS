@@ -685,7 +685,7 @@ def run_org(
                         payload = item.get("value")
                         if not isinstance(payload, dict):
                             continue
-                        for vulnerability in (payload.get("items") or [])[:200]:
+                        for vulnerability in (payload.get("items") or []):
                             if not isinstance(vulnerability, dict):
                                 continue
                             cve_id_value = str(vulnerability.get("id") or "").strip().upper()
@@ -816,7 +816,7 @@ def run_org(
                         (package_id,),
                     ).fetchone()
                     evidence_ids = [int(evidence["id"])] if evidence else []
-                    for vulnerability in (payload.get("vulnerabilities") or [])[:50]:
+                    for vulnerability in (payload.get("vulnerabilities") or []):
                         if not isinstance(vulnerability, dict):
                             continue
                         aliases = [
