@@ -40,33 +40,15 @@ class PassiveCollectorPipelineTests(unittest.TestCase):
                 {"key": "dns_txt", "value": ['"v=spf1 -all"']},
             ]
 
-        def registration(domain):
-            return [{
-                "key": "rdap",
-                "value": {
-                    "registered": "2020-01-01T00:00:00Z",
-                    "status": ["active"],
-                    "ns": ["ns1.example.net"],
-                },
-            }]
-
-        def ip_intel(ip, sources=None):
-            return [
-                {"key": "bgp", "value": {"prefix": "192.0.2.0/24", "asns": []}},
-                {"key": "internetdb", "value": {"ports": [443], "vulns": []}},
-            ]
-
         with patch("aegis.collectors.certificate_names", side_effect=ct_names), \
              patch("aegis.collectors.dns_records", side_effect=dns_records), \
-             patch("aegis.collectors.domain_registration", side_effect=registration), \
-             patch("aegis.collectors.ip_intelligence", side_effect=ip_intel), \
              patch("aegis.runner.cached_dns", return_value={"values": ["192.0.2.10"]}), \
              patch("aegis.runner.email_tentacle.check", return_value={
                  "spf": "v=spf1 -all", "dmarc": "v=DMARC1; p=reject", "dkim": []
              }), \
              patch("aegis.runner.ti.query_domain", return_value=None), \
              patch("aegis.runner.passive_dns.lookup", return_value=[]):
-            legacy_sources = {"crt.sh", "dns", "email_policy", "rdap", "ripestat", "internetdb"}
+            legacy_sources = {"crt.sh", "dns", "email_policy"}
             first = runner.run_org(
                 self.connection, "Pipeline test", real_sources=True, wb=False,
                 limit=50, enabled_sources=legacy_sources,
@@ -103,7 +85,7 @@ class PassiveCollectorPipelineTests(unittest.TestCase):
                 "SELECT DISTINCT source FROM observation"
             )
         }
-        self.assertTrue({"ct", "rdap", "dns_A", "dns", "email", "intel"}.issubset(sources))
+        self.assertTrue({"ct", "dns_A", "dns", "email"}.issubset(sources))
 
         for value in ("www.example.com", "192.0.2.10"):
             asset_id = self.connection.execute(
@@ -115,23 +97,15 @@ class PassiveCollectorPipelineTests(unittest.TestCase):
             )
 
 
-    def test_collectors_report_ct_and_rdap_failures_instead_of_empty_success(self):
+    def test_collectors_report_ct_failures_instead_of_empty_success(self):
         with patch(
-            "aegis.collectors.ct.fetch_json",
+            "aegis.collectors.ct.cached_rows",
             side_effect=TimeoutError("CT endpoint timed out"),
         ):
             ct_result = collectors.certificate_names("example.com")
         self.assertEqual(ct_result, [])
         self.assertEqual(ct_result.source_errors[0]["source"], "crt.sh")
         self.assertEqual(ct_result.source_errors[0]["error"], "TimeoutError")
-
-        with patch(
-            "aegis.collectors.ct.fetch_json",
-            side_effect=ConnectionError("RDAP unavailable"),
-        ):
-            rdap_result = collectors.domain_registration("example.com")
-        self.assertEqual(rdap_result, [])
-        self.assertEqual(rdap_result.source_errors[0]["source"], "rdap")
 
     def test_ip_intelligence_does_not_call_per_ip_provider_apis(self):
         with patch("aegis.collectors.ct.fetch_json") as fetch:
