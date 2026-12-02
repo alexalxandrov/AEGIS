@@ -499,7 +499,20 @@ def sync_log(
     finally:
         conn.close()
 
-    sth = _request_json(urljoin(base_url, "ct/v1/get-sth"), timeout=timeout)
+    try:
+        sth = _request_json(urljoin(base_url, "ct/v1/get-sth"), timeout=timeout)
+    except Exception as exc:
+        failure = _connect(path)
+        try:
+            retry_seconds = 300 if "429" in str(exc) or "503" in str(exc) else 60
+            failure.execute(
+                "UPDATE ct_log_state SET retry_after=?,last_error=? WHERE log_id=?",
+                (time.time() + retry_seconds, str(exc)[:500], log_id),
+            )
+            failure.commit()
+        finally:
+            failure.close()
+        raise
     tree_size = int(sth.get("tree_size") or 0)
     if tree_size < 0:
         raise ValueError("CT signed tree head has an invalid tree_size")
