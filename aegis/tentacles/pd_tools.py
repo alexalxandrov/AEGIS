@@ -71,6 +71,88 @@ def enrich_subfinder(c, org_id, org_name, limit=300):
     return new_total
 
 
+def enrich_assetfinder(c, org_id, limit=500, timeout=60):
+    """Run the keyless Assetfinder passive enumerator for organization seeds.
+
+    Imports only names beneath each explicit domain seed. No port probes,
+    HTTP crawling, wordlist brute force, or active scanning is performed.
+    """
+    if not available("assetfinder"):
+        raise FileNotFoundError("assetfinder")
+    seeds = c.execute(
+        "SELECT value FROM seed WHERE org_id=? AND kind='domain' ORDER BY id",
+        (org_id,),
+    ).fetchall()
+    remaining = max(0, min(int(limit), 5000))
+    new_total = 0
+    source_errors = []
+    for seed in seeds:
+        if remaining <= 0:
+            break
+        domain = str(seed["value"] or "").strip().lower().rstrip(".")
+        if not domain:
+            continue
+        seed_asset = c.execute(
+            "SELECT id FROM asset WHERE org_id=? AND kind='domain' AND value=?",
+            (org_id, domain),
+        ).fetchone()
+        if seed_asset is None:
+            seed_id, _ = store.upsert_asset(
+                c, org_id, "domain", domain, existence=1.0,
+                attribution=1.0, scope="CANDIDATE",
+            )
+            seed_asset = {"id": seed_id}
+        try:
+            process = subprocess.run(
+                ["assetfinder", "--subs-only", domain],
+                capture_output=True, text=True,
+                timeout=max(5, min(int(timeout), 120)),
+                check=False,
+            )
+            if process.returncode not in (0, 1):
+                raise RuntimeError(
+                    (process.stderr or process.stdout or f"exit {process.returncode}")[:300]
+                )
+            output = process.stdout or ""
+            if len(output.encode("utf-8", errors="replace")) > 2 * 1024 * 1024:
+                raise ValueError("Assetfinder output exceeds 2 MiB")
+            for line in output.splitlines():
+                if remaining <= 0:
+                    break
+                host = _normalize_amass_name(line, domain)
+                if not host:
+                    continue
+                asset_id, created = store.upsert_asset(
+                    c, org_id, "domain", host,
+                    existence=0.75, attribution=0.55, scope="CANDIDATE",
+                )
+                new_total += int(created)
+                store.observe(
+                    c, asset_id, "assetfinder", "discovered",
+                    {"seed": domain, "method": "passive"},
+                )
+                if asset_id != seed_asset["id"]:
+                    observation = c.execute(
+                        """SELECT id FROM observation
+                           WHERE asset_id=? AND source='assetfinder' AND key='discovered'
+                           ORDER BY id DESC LIMIT 1""",
+                        (asset_id,),
+                    ).fetchone()
+                    store.edge(
+                        c, seed_asset["id"], asset_id, "has_subdomain",
+                        confidence=0.7,
+                        obs_ids=[int(observation["id"])] if observation else [],
+                    )
+                remaining -= 1
+        except Exception as exc:
+            source_errors.append({
+                "source": "assetfinder", "error": type(exc).__name__,
+                "message": str(exc)[:240], "asset": domain,
+            })
+    c.commit()
+    return {"assets_new": new_total, "source_errors": source_errors}
+
+
 def _amass_records(payload: str):
     """Read Amass JSON-lines or JSON-array output."""
     text = (payload or "").strip()
