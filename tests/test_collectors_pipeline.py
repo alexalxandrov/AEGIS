@@ -147,6 +147,23 @@ class PassiveCollectorPipelineTests(unittest.TestCase):
         self.assertEqual(result[0]["value"]["ports"], [443])
         self.assertEqual([item["source"] for item in result.source_errors], ["ripestat"])
 
+    def test_ipinfo_can_be_selected_independently_without_other_ip_sources(self):
+        payload = {
+            "ip": "8.8.8.8", "hostname": "dns.google",
+            "asn": "AS15169", "org": "AS15169 Google LLC",
+            "country": "US", "source": "ipinfo_legacy_public",
+        }
+        with patch(
+            "aegis.collectors.ipinfo_tentacle.lookup", return_value=payload
+        ) as lookup, patch("aegis.collectors.ct.fetch_json") as fetch:
+            result = collectors.ip_intelligence("8.8.8.8", sources={"ipinfo"})
+
+        lookup.assert_called_once_with("8.8.8.8")
+        fetch.assert_not_called()
+        self.assertEqual([item["key"] for item in result], ["ipinfo"])
+        self.assertEqual(result[0]["value"]["asn"], "AS15169")
+        self.assertEqual(result.source_errors, [])
+
     def test_dns_record_collector_uses_configured_resolver_list(self):
         resolvers = ("1.1.1.1", "8.8.8.8")
         with patch("aegis.collectors.config.DNS_RESOLVERS", resolvers), patch(
