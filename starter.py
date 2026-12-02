@@ -204,11 +204,15 @@ def doctor(*, network: bool = True) -> dict[str, Any]:
             available = False
         add(f"python:{module}", available, "installed" if available else "not installed", "warning")
 
-    # Optional reconnaissance binaries; missing tools do not invalidate passive mode.
-    binaries = ("nmap", "naabu", "subfinder", "amass", "httpx", "nuclei", "katana", "gau", "waybackurls", "tlsx")
-    for binary in binaries:
-        path = shutil.which(binary)
-        add(f"binary:{binary}", bool(path), path or "not installed (optional)", "warning")
+    # Optional reconnaissance binaries; detection only, no scans are executed.
+    from aegis.tentacles.tool_catalog import inventory as tool_inventory
+    toolbox = tool_inventory()
+    report["toolbox"] = toolbox
+    for tool in toolbox:
+        detail = tool["path"] or "not installed (optional)"
+        detail += " — " + str(tool.get("purpose") or "")
+        detail += " [" + str(tool.get("auth") or "") + "]"
+        add(f"binary:{tool['binary']}", bool(tool["installed"]), detail, "warning")
 
     # Runtime configuration and filesystem checks.
     try:
