@@ -224,6 +224,33 @@ def _expand_ip_intelligence_graph(
                 confidence=0.9, obs_ids=[evidence_id],
             )
 
+    elif source_key == "ipinfo":
+        hostname = _normalize_intel_hostname(payload.get("hostname"))
+        if hostname:
+            hostname_id, created = _insert_asset(
+                conn, org_id, "domain", hostname, scope="THIRD_PARTY"
+            )
+            if created:
+                stats["assets_new"] += 1
+            store.edge(
+                conn, ip_asset_id, hostname_id, "ipinfo_hostname",
+                confidence=0.6, obs_ids=[evidence_id],
+            )
+        asn = str(payload.get("asn") or "").upper()
+        asn_match = re.fullmatch(r"AS([0-9]{1,10})", asn)
+        if asn_match:
+            asn_number = int(asn_match.group(1))
+            if 1 <= asn_number <= 4294967295:
+                asn_id, created = _insert_asset(
+                    conn, org_id, "asn", f"AS{asn_number}", scope="THIRD_PARTY"
+                )
+                if created:
+                    stats["assets_new"] += 1
+                store.edge(
+                    conn, ip_asset_id, asn_id, "ipinfo_origin_asn",
+                    confidence=0.7, obs_ids=[evidence_id],
+                )
+
     elif source_key == "internetdb":
         for hostname_value in (payload.get("hostnames") or [])[:100]:
             hostname = _normalize_intel_hostname(hostname_value)
@@ -891,8 +918,29 @@ def run_org(
             "SELECT id,value FROM asset WHERE org_id=? AND kind='ip' ORDER BY id",
             (org_id,),
         ).fetchall()
+        ipinfo_budget = 20
         for ip_row in ip_rows[:max(0, int(limit))] if limit is not None else ip_rows:
-            requested_ip_sources = None if enabled_sources is None else set(enabled_sources) & {"ripestat", "internetdb"}
+            requested_ip_sources = None if enabled_sources is None else set(enabled_sources) & {"ripestat", "internetdb", "ipinfo"}
+            if requested_ip_sources is not None and "ipinfo" in requested_ip_sources:
+                ipinfo_cache = conn.execute(
+                    """SELECT last_confirmed FROM observation
+                       WHERE asset_id=? AND source='intel' AND key='ipinfo'
+                       ORDER BY id DESC LIMIT 1""",
+                    (ip_row["id"],),
+                ).fetchone()
+                cached_ipinfo = (
+                    ipinfo_cache is not None
+                    and ipinfo_cache["last_confirmed"] is not None
+                    and time.time() - float(ipinfo_cache["last_confirmed"]) < 7 * 86400
+                )
+                if cached_ipinfo:
+                    requested_ip_sources.discard("ipinfo")
+                    total_stats["ipinfo_cached"] = total_stats.get("ipinfo_cached", 0) + 1
+                elif ipinfo_budget > 0:
+                    ipinfo_budget -= 1
+                else:
+                    requested_ip_sources.discard("ipinfo")
+                    total_stats["ipinfo_budget_skipped"] = total_stats.get("ipinfo_budget_skipped", 0) + 1
             if real_sources and (requested_ip_sources is None or requested_ip_sources):
                 try:
                     items = (
