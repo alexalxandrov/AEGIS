@@ -74,6 +74,8 @@ def _run_dict(r):
 def create_run(c, org_id, mode="passive", source_names=None, limit=300, brute=False, wayback=True, hours=48):
     if mode not in ("passive", "active", "full"):
         raise ValueError("mode must be passive|active|full")
+    if brute and mode not in ("active", "full"):
+        raise ValueError("brute force requires active or full mode")
     srcs = list(_default_sources(mode) if source_names is None else dict.fromkeys(str(name).strip().lower() for name in source_names if str(name).strip()))
     if not srcs:
         raise ValueError("at least one source must be selected")
@@ -115,6 +117,7 @@ def request_cancel(c, run_id):
     if r["status"] not in ("queued", "running"):
         return False
     c.execute("UPDATE scan_run SET cancel_requested=1, message='cancel requested' WHERE id=?", (run_id,))
+    c.commit()
     with _lock:
         _cancel[run_id] = True
     return True
@@ -237,9 +240,9 @@ def execute_run(run_id: int):
                 )
                 stats["runner"] = st
                 for s in srcs:
-                    if s in ("http_tls", "nuclei", "naabu", "httpx"):
-                        continue
-                    if s == "subfinder" and "subfinder" in stats:
+                    if s in ("http_tls", "nuclei", "naabu", "httpx", "subfinder"):
+                        # Active sources are handled below; subfinder already
+                        # has an explicit done/failed terminal state above.
                         continue
                     _task_status(c, run_id, s, "done")
             except Exception as e:
