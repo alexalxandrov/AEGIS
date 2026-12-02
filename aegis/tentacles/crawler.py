@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import deque
+import time
 from urllib.parse import urldefrag, urljoin, urlparse
 from urllib.robotparser import RobotFileParser
 from typing import Any
@@ -47,6 +48,7 @@ class CrawlerTentacle(BaseTentacle):
         page_limit = max(1, min(25, int(self.config.get("CRAWLER_MAX_PAGES", 10))))
         timeout = max(1.0, min(20.0, float(self.config.get("CRAWLER_TIMEOUT", 8))))
         byte_limit = max(16_384, min(200_000, int(self.config.get("CRAWLER_MAX_PAGE_BYTES", 100_000))))
+        delay = max(0.0, min(2.0, float(self.config.get("CRAWLER_DELAY", 0.25))))
         user_agent = config.USER_AGENT
 
         result: dict[str, Any] = {}
@@ -84,6 +86,8 @@ class CrawlerTentacle(BaseTentacle):
                     continue
                 visited.add(url)
                 try:
+                    if pages and delay:
+                        time.sleep(delay)
                     with client.stream("GET", url) as response:
                         if response.status_code >= 400:
                             continue
