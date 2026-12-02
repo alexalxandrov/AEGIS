@@ -621,6 +621,47 @@ def run_org(
                 })
                 logger.exception("Local IP-to-ASN lookup failed")
 
+    # Local RIR allocation data provides registry/country/status evidence
+    # for every public inventory IP without per-address network requests.
+    if real_sources and _source_enabled(enabled_sources, "local_rir_stats"):
+        rir_ip_rows = conn.execute(
+            "SELECT id,value FROM asset WHERE org_id=? AND kind='ip' ORDER BY id",
+            (org_id,),
+        ).fetchall()
+        if not rir_ip_rows:
+            total_stats.setdefault("source_skipped", []).append("local_rir_stats")
+        else:
+            try:
+                rir_result = collectors.local_rir_stats_mappings(
+                    [row["value"] for row in rir_ip_rows]
+                )
+                for error in getattr(rir_result, "source_errors", []) or []:
+                    if isinstance(error, dict):
+                        total_stats["source_errors"].append({
+                            "source": str(error.get("source") or "local_rir_stats"),
+                            "error": str(error.get("error") or "SourceError"),
+                            "message": str(error.get("message") or "Local RIR lookup failed")[:240],
+                        })
+                ip_id_by_value = {str(row["value"]): int(row["id"]) for row in rir_ip_rows}
+                for item in rir_result:
+                    ip_value = str(item.get("asset_value") or "")
+                    ip_id = ip_id_by_value.get(ip_value)
+                    payload = item.get("value")
+                    if ip_id is None or not isinstance(payload, dict):
+                        continue
+                    if _observe(
+                        conn, ip_id, "rir_stats", "allocation", payload,
+                        allow_empty=True,
+                    ):
+                        total_stats["obs_new"] += 1
+                total_stats["local_rir_stats_checked"] = len(rir_ip_rows)
+            except Exception as exc:
+                total_stats["source_errors"].append({
+                    "source": "local_rir_stats", "error": type(exc).__name__,
+                    "message": str(exc)[:240],
+                })
+                logger.exception("Local RIR allocation lookup failed")
+
     # Optional NVD enrichment is a separate passive source. It consumes only
     # CPE hints already stored by the public IP-intelligence collector; it
     # never scans hosts or promotes a CVE match to a confirmed finding.
@@ -893,7 +934,7 @@ def run_org(
                     if _observe(conn, feed_id, "public_feeds", "feed_report", stable_report, allow_empty=True):
                         total_stats["obs_new"] += 1
                     ip_id_by_value = {str(row["value"]): int(row["id"]) for row in ip_rows}
-                    for match in (report.get("matches") or [])[:5000]:
+                    for match in (report.get("matches") or []):
                         if not isinstance(match, dict):
                             continue
                         target_id = ip_id_by_value.get(str(match.get("ip") or ""))
@@ -959,7 +1000,7 @@ def run_org(
                         (feed_id, key),
                     ).fetchone()
                     evidence_ids = [int(evidence["id"])] if evidence else []
-                    for record in (payload.get("kev") or [])[:500]:
+                    for record in (payload.get("kev") or []):
                         if not isinstance(record, dict):
                             continue
                         cve_value = str(record.get("cve") or "").upper()
@@ -974,7 +1015,7 @@ def run_org(
                             conn, feed_id, cve_asset_id, "cisa_kev_listed",
                             confidence=0.95, obs_ids=evidence_ids,
                         )
-                    for record in (payload.get("advisories") or [])[:1000]:
+                    for record in (payload.get("advisories") or []):
                         if not isinstance(record, dict):
                             continue
                         advisory_url = str(record.get("url") or "").strip()
@@ -990,7 +1031,7 @@ def run_org(
                             conn, feed_id, advisory_id, "publishes_advisory",
                             confidence=0.9, obs_ids=evidence_ids,
                         )
-                    for record in (payload.get("cia_documents") or [])[:500]:
+                    for record in (payload.get("cia_documents") or []):
                         if not isinstance(record, dict):
                             continue
                         document_url = str(record.get("url") or "").strip()
@@ -1020,7 +1061,7 @@ def run_org(
     if real_sources and _source_enabled(enabled_sources, "dns"):
         ptr_rows = conn.execute(
             """SELECT id,value FROM asset
-               WHERE org_id=? AND kind='ip' ORDER BY id LIMIT 100""",
+               WHERE org_id=? AND kind='ip' ORDER BY id""",
             (org_id,),
         ).fetchall()
         for ip_row in ptr_rows:
