@@ -174,6 +174,16 @@ def _run_source_checks(
             "message": str(error)[:240],
         })
         logger.exception(message)
+
+    def record_collector_errors(result, fallback_source: str) -> None:
+        for item in getattr(result, "source_errors", []) or []:
+            if not isinstance(item, dict):
+                continue
+            stats["source_errors"].append({
+                "source": str(item.get("source") or fallback_source),
+                "error": str(item.get("error") or "SourceError"),
+                "message": str(item.get("message") or "collector reported a source error")[:240],
+            })
     # Retrieve the organization ID for the current asset; this is required when
     # inserting new assets such as IPs discovered during the probe.  The asset
     # table contains the ``org_id`` column, but the ``_run_source_checks`` helper
@@ -203,6 +213,7 @@ def _run_source_checks(
     if dom_fn and _source_enabled(enabled_sources, "rdap"):
         try:
             dom_res = dom_fn(value)
+            record_collector_errors(dom_res, "rdap")
             for item in dom_res:
                 if item.get("key") == "rdap" and isinstance(item.get("value"), dict):
                     if _observe(conn, asset_id, "rdap", item["key"], item["value"]):
@@ -214,6 +225,7 @@ def _run_source_checks(
     if ct_fn and _source_enabled(enabled_sources, "crt.sh"):
         try:
             ct_res = ct_fn(conn, asset) or []
+            record_collector_errors(ct_res, "crt.sh")
             ct_payloads: Dict[str, Any] = {}
             for item in ct_res:
                 key = str(item.get("key") or "ct")
@@ -330,6 +342,7 @@ def _run_source_checks(
     if dns_fn and _source_enabled(enabled_sources, "dns"):
         try:
             dns_res = dns_fn(conn, asset) or []
+            record_collector_errors(dns_res, "dns")
             for item in dns_res:
                 key = str(item.get("key") or "dns")
                 value_data = item.get("value")
@@ -533,15 +546,33 @@ def run_org(
         for ip_row in ip_rows[:max(0, int(limit))] if limit is not None else ip_rows:
             requested_ip_sources = None if enabled_sources is None else set(enabled_sources) & {"ripestat", "internetdb"}
             if real_sources and (requested_ip_sources is None or requested_ip_sources):
-                items = (
-                    collectors.ip_intelligence(ip_row["value"])
-                    if requested_ip_sources is None
-                    else collectors.ip_intelligence(ip_row["value"], sources=requested_ip_sources)
-                )
-                for item in items:
-                    key = str(item.get("key") or "intel")
-                    if _observe(conn, ip_row["id"], "intel", key, item.get("value")):
-                        total_stats["obs_new"] += 1
+                try:
+                    items = (
+                        collectors.ip_intelligence(ip_row["value"])
+                        if requested_ip_sources is None
+                        else collectors.ip_intelligence(ip_row["value"], sources=requested_ip_sources)
+                    )
+                    for item in items:
+                        key = str(item.get("key") or "intel")
+                        if _observe(conn, ip_row["id"], "intel", key, item.get("value")):
+                            total_stats["obs_new"] += 1
+                    for item in getattr(items, "source_errors", []) or []:
+                        if not isinstance(item, dict):
+                            continue
+                        total_stats["source_errors"].append({
+                            "source": str(item.get("source") or "ip_intelligence"),
+                            "error": str(item.get("error") or "SourceError"),
+                            "message": str(item.get("message") or "collector reported a source error")[:240],
+                            "asset": ip_row["value"],
+                        })
+                except Exception as e:
+                    total_stats["source_errors"].append({
+                        "source": "ip_intelligence",
+                        "error": type(e).__name__,
+                        "message": str(e)[:240],
+                        "asset": ip_row["value"],
+                    })
+                    logger.exception("IP intelligence failed for %s", ip_row["value"])
             if allow_active and _source_enabled(enabled_sources, "network_scan"):
                 try:
                     from .tentacles import network_scan
