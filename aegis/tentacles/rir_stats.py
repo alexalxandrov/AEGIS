@@ -10,6 +10,7 @@ import hashlib
 import ipaddress
 import os
 import sqlite3
+import shutil
 import tempfile
 import time
 from pathlib import Path
@@ -261,7 +262,7 @@ def sync(*, path=None, url=NRO_DELEGATED_URL, timeout=600.0, force=False) -> dic
                 total_bytes += len(chunk)
                 if total_bytes > MAX_DOWNLOAD_BYTES:
                     raise ValueError("NRO/RIR delegated snapshot exceeds 512 MiB safety ceiling")
-                if __import__("shutil").disk_usage(target.parent).free < 256 * 1024 * 1024:
+                if shutil.disk_usage(target.parent).free < 256 * 1024 * 1024:
                     raise OSError("insufficient free disk space for NRO/RIR snapshot")
                 digest.update(chunk)
                 stream.write(chunk)
