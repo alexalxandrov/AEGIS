@@ -124,6 +124,22 @@ REGISTRY: List[Dict[str, Any]] = [
         "meta": {"collector": "osv_packages", "api_key_required": False, "max_packages_per_batch": 100},
     },
     {
+        "name": "Tor Exit Relay List", "category": "network-context",
+        "mode": "passive", "requires_key": 0,
+        "url": "https://check.torproject.org/exit-addresses",
+        "license_note": "Public TorDNSEL exit relay metadata; Tor usage is not malicious activity",
+        "capabilities": ["tor-exit-ip", "anonymity-network-context"],
+        "meta": {"collector": "public_feeds", "api_key_required": False, "cache_ttl_seconds": 3600},
+    },
+    {
+        "name": "Emerging Threats Block IPs", "category": "threat-intelligence",
+        "mode": "passive", "requires_key": 0,
+        "url": "https://rules.emergingthreats.net/fwrules/emerging-Block-IPs.txt",
+        "license_note": "Public aggregated firewall IP/CIDR list; upstream sources and publisher terms apply",
+        "capabilities": ["ip-reputation", "cidr-reputation", "aggregated-threat-feed"],
+        "meta": {"collector": "public_feeds", "api_key_required": False, "cache_ttl_seconds": 43200},
+    },
+    {
         "name": "Public IP reputation feeds", "category": "threat-intelligence",
         "mode": "passive", "requires_key": 0,
         "url": "https://feodotracker.abuse.ch/downloads/ipblocklist_recommended.json",
