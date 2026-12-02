@@ -181,7 +181,7 @@ per-IP or domain-registration branches.
 
 - Official bulk endpoints remain necessary for refreshes: NVD, FIRST EPSS,
   OSV, IPtoASN, NRO/RIR and selected CT logs.
-- Previously cached crt.sh rows are a local-only fallback while the selected CT mirror is incomplete; live per-domain crt.sh requests are disabled.
+- Previously cached crt.sh rows are a local-only fallback while the selected CT mirror is incomplete; live per-domain crt.sh requests and automatic refreshes are disabled.
   When the selected logs are fully mirrored to their current reported tree sizes,
   CT name lookup is local. Fullness applies only to selected logs, not every
   CT log worldwide. The current parser does not yet validate signed tree-head
