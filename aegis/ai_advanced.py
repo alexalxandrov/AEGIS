@@ -494,6 +494,6 @@ def ask_with_cache(
     cached = cache.get(key)
     if cached is not None:
         return cached
-    result = ai_analyst.ask(c, org_id, clean_question, llm_fn=llm_fn)
+    result = ai_analyst.ask(c, org_id, clean_question, llm_fn=llm_fn, use_tools=False)
     cache.set(key, result)
     return result
