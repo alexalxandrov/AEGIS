@@ -32,6 +32,7 @@ SQLite integrity/schema/foreign keys и доступность публичны�
 - CT / crt.sh, DNS (системные или `AEGIS_DNS_RESOLVERS`), RDAP, RIPEstat, Wayback CDX.
 - Shodan InternetDB — публичные IP metadata, порты, CPE и CVE hints.
 - IPinfo Legacy Public API — hostname, ASN/организация и страна без регистрации или токена; общий anonymous cap — 1 000 запросов/сутки на egress IP, поэтому AEGIS ограничивает до 20 новых IP за scan и кэширует ответ на 7 дней. IPinfo Lite — отдельный бесплатный продукт, который уже требует токен; он не используется.
+- abuse.ch SSLBL certificate blacklist — публичный CSV SHA‑1 fingerprints TLS-сертификатов, без токена/аккаунта; feed обновляется каждые 5 минут, AEGIS использует кэш 10 минут. Сопоставление запускается только по сертификатам из уже сохранённых `http_tls` наблюдений. Старый SSLBL IP blacklist deprecated с 3 января 2025 года и не используется.
 - NVD CVE API 2.0 — CPE applicability enrichment; ключ необязателен.
 - CISA KEV + CISA alerts RSS + публичный каталог NSA — без API-ключей.
 - CIA FOIA Reading Room — только публичные declassified-документы, отдельная историческая коллекция, не live cyber threat feed.
