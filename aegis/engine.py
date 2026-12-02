@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from . import scope
 from .db import connect, init_schema, insert_asset, insert_observation
 from .tentacles import BaseTentacle
 
