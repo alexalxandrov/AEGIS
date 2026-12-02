@@ -37,12 +37,12 @@ class SourceRegistryHealthTests(unittest.TestCase):
 
     def test_latest_failed_check_preserves_last_success_timestamp(self):
         entry = {
-            "name": "Fixture Local NVD 2.0 snapshot",
-            "category": "registration",
+            "name": "Fixture local snapshot",
+            "category": "local-intelligence",
             "mode": "passive",
             "requires_key": 0,
-            "url": "https://rdap.org/domain/example.com",
-            "capabilities": ["registration"],
+            "url": "",
+            "capabilities": ["offline-lookup"],
         }
         with patch("aegis.sources.check_source", return_value=(True, "HTTP 200")), patch(
             "aegis.sources.time.time", return_value=100.0
@@ -54,7 +54,7 @@ class SourceRegistryHealthTests(unittest.TestCase):
         ):
             rows = sources.refresh(self.connection, registry=[entry], network=True)
 
-        fixture = next(row for row in rows if row["name"] == "Fixture Local NVD 2.0 snapshot")
+        fixture = next(row for row in rows if row["name"] == "Fixture local snapshot")
         self.assertEqual(fixture["health_ok"], 0)
         self.assertEqual(fixture["last_checked"], 200.0)
         self.assertEqual(fixture["last_ok"], 100.0)
