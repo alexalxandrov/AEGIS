@@ -73,7 +73,7 @@ REGISTRY: List[Dict[str, Any]] = [
         "mode": "passive", "requires_key": 0,
         "url": "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json",
         "license_note": "Public CISA KEV, CISA alerts and NSA advisory catalogue; respect source terms",
-        "capabilities": ["CISA-KEV", "CISA-alerts", "NSA-public-advisories"],
+        "capabilities": ["CISA-KEV", "CISA-alerts", "NSA-public-advisories", "CIA-FOIA-public-documents"],
         "meta": {"collector": "gov_advisories", "api_key_required": False},
     },
     {
