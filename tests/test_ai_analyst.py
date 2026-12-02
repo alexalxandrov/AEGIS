@@ -126,7 +126,7 @@ def test_ask_returns_only_validated_citations_and_saves_result(conn):
     assert result["insufficient"] is False
     assert "Некоторые ссылки модели отклонены" in result["answer"]
     assert "НЕДОВЕРЕННЫЕ ДАННЫЕ ДОКАЗАТЕЛЬСТВ" in prompts[0][1]
-    assert "QUESTION (operator request" in prompts[0][1]
+    assert "ВОПРОС ОПЕРАТОРА" in prompts[0][1]
     saved = conn.execute("SELECT * FROM ai_analysis").fetchone()
     assert saved is not None
     assert json.loads(saved["cites_json"]) == ["asset:1", "obs:1"]
