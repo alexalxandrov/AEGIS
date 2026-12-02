@@ -35,7 +35,7 @@ from aegis.tentacles import email as email_tentacle
 from aegis import config
 from . import scope
 from aegis.tentacles import web as web_tentacle
-from aegis.wordlist import WORDS
+from aegis import wordlist
 # Additional stubs for the expanded feature set
 from aegis.tentacles import ti, passive_dns, whois, webscan, shodan, cve, subdomain, wayback
 import shutil
@@ -286,7 +286,7 @@ def _run_source_checks(
 
     if brute and allow_active and _active_allowed(conn, asset_id, "dns_brute"):
         try:
-            for word in WORDS:
+            for word in wordlist.WORDS:
                 sub = f"{word}.{value}"
                 try:
                     result = dns.resolve(sub, "A")
@@ -388,6 +388,13 @@ def run_org(
     if not org_row:
         return {"obs_new": 0, "assets_new": 0}
     org_id = org_row["id"]
+    # Seeds are the operator's inventory entry point. Materialize them before
+    # collection, without promoting unverified seeds into active scope.
+    for seed_row in cur.execute(
+        "SELECT kind,value,verified FROM seed WHERE org_id=?", (org_id,)
+    ).fetchall():
+        seed_scope = "VERIFIED" if seed_row["verified"] else "CANDIDATE"
+        _insert_asset(conn, org_id, seed_row["kind"], seed_row["value"], seed_scope)
     assets = cur.execute(
         "SELECT id, kind, value, scope FROM asset WHERE org_id=?", (org_id,)
     ).fetchall()
