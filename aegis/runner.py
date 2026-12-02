@@ -113,6 +113,7 @@ def cached_dns(name: str, rtype: str, resolvers: Tuple[str, ...]) -> dict:
     receive the same object, satisfying the unit test that compares object
     identity.
     """
+    resolvers = tuple(resolvers or getattr(config, "DNS_RESOLVERS", ()))
     key = (name, rtype, resolvers)
     now = time.time()
     entry = _dns_cache.get(key)
