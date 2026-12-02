@@ -53,9 +53,11 @@ def static_checks(c, org_id):
         dmarc = c.execute("SELECT id,value FROM observation WHERE asset_id=? AND key='dmarc' ORDER BY id DESC LIMIT 1", (r["id"],)).fetchone()
         # No observation means "not checked", not "missing". Absence findings
         # are emitted only when a collector explicitly recorded a negative result.
-        if spf is not None and _j(spf["value"]) is None:
+        spf_value = _j(spf["value"]) if spf is not None else None
+        dmarc_value = _j(dmarc["value"]) if dmarc is not None else None
+        if isinstance(spf_value, dict) and spf_value.get("status") == "missing":
             out.append({"asset_id": r["id"], "kind": "NO_SPF", "severity": "medium", "text": f"{r['value']}: нет SPF-записи", "obs": [spf["id"]]})
-        if dmarc is not None and _j(dmarc["value"]) is None:
+        if isinstance(dmarc_value, dict) and dmarc_value.get("status") == "missing":
             out.append({"asset_id": r["id"], "kind": "NO_DMARC", "severity": "medium", "text": f"{r['value']}: нет DMARC-записи (возможен спуфинг писем)", "obs": [dmarc["id"]]})
     for r in c.execute("SELECT a.id,a.value,o.id observation_id,o.value v FROM asset a JOIN observation o ON o.asset_id=a.id AND o.key='rdap' "
                        "WHERE a.org_id=? AND o.id=(SELECT MAX(id) FROM observation WHERE asset_id=a.id AND key='rdap')", (org_id,)):
