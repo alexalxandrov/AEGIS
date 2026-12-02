@@ -77,6 +77,14 @@ REGISTRY: List[Dict[str, Any]] = [
         "meta": {"collector": "gov_advisories", "api_key_required": False},
     },
     {
+        "name": "IPinfo Legacy Public API", "category": "ip-intelligence",
+        "mode": "passive", "requires_key": 0,
+        "url": "https://ipinfo.io/8.8.8.8/json",
+        "license_note": "Unauthenticated legacy public endpoint; shared 1,000 requests/day per egress IP; IPinfo Lite is a separate token-required service",
+        "capabilities": ["ip-hostname", "asn", "organization", "country"],
+        "meta": {"collector": "ipinfo", "api_key_required": False, "daily_shared_limit": 1000, "cache_ttl_seconds": 604800, "per_scan_budget": 20},
+    },
+    {
         "name": "DNS-over-HTTPS", "category": "dns",
         "mode": "passive", "requires_key": 0,
         "url": "https://dns.google/resolve?name=example.com&type=A",
