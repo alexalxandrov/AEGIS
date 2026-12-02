@@ -60,6 +60,19 @@ class T(unittest.TestCase):
         self.assertEqual(c.execute("SELECT count(*) FROM edge WHERE rel='certificate_name'").fetchone()[0],9)
 
 
+class DnsCacheFailureTests(unittest.TestCase):
+    def test_transient_resolver_errors_are_not_cached(self):
+        runner._dns_cache.clear()
+        with patch(
+            "aegis.runner.dns.resolve",
+            return_value={"values": [], "errors": {"system": "timeout"}},
+        ) as resolve:
+            first = runner.cached_dns("example.com", "A", tuple())
+            second = runner.cached_dns("example.com", "A", tuple())
+        self.assertEqual(first["errors"]["system"], "timeout")
+        self.assertEqual(second["errors"]["system"], "timeout")
+        self.assertEqual(resolve.call_count, 2)
+
 class EmailPolicyEvidenceTests(unittest.TestCase):
     def test_dns_timeout_is_unknown_not_missing_policy(self):
         with patch(
