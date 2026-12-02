@@ -15,8 +15,8 @@ The recovery branch repairs the most dangerous regressions introduced in the Dec
 - Added migrations for reduced/legacy database structures. Existing observation and finding rows are preserved when old constraints/tables are rebuilt.
 - Added a versioned SQLite backup (`*.pre-v1.bak`) before migrating an existing unversioned database.
 - Observation storage is time-series capable: unchanged values refresh `last_confirmed`; changed values append evidence-backed rows. CT certificate observations are aggregated into deterministic snapshots to avoid false changes caused by row ordering.
-- New discoveries default to CANDIDATE. Active execution is blocked centrally until the asset is VERIFIED; de-scoping clears stale verification metadata.
-- Starter now accepts multiple targets, runs passive collectors by default and has explicit `--active` opt-in. Loopback is recorded as operator self-scope; public resolver targets remain CANDIDATE. Regression tests use fake collectors and do not send scans to public IPs.
+- Scope labels remain available as inventory metadata. Ownership verification and scope-based execution enforcement are intentionally deferred at the operator request.
+- Starter accepts multiple targets, runs passive collectors by default and has explicit `--active` opt-in. All supplied targets are treated uniformly; scope labels do not gate execution. Regression tests use fake collectors and do not send scans to public IPs.
 - Runner separates passive DNS/CT/RDAP/mail policy collection from active resolver probing, HTTP/TLS, crawling and brute-force.
 - CLI seed, scan, run, probe and digest commands have been aligned to the scope model; brute force requires explicit active opt-in.
 - Low-level network scan helpers and ProjectDiscovery httpx require a caller-supplied central authorization callback. Subnet expansion is bounded and IPv4/IPv6 aware.
@@ -27,11 +27,11 @@ The recovery branch repairs the most dangerous regressions introduced in the Dec
 ## Verified behavior and safety invariants
 
 - An arbitrary new domain/IP is not marked VERIFIED by discovery.
-- Engine blocks an active collector for CANDIDATE and OUT_OF_SCOPE.
+- Engine runs an explicitly selected active collector regardless of CANDIDATE, VERIFIED, THIRD_PARTY or OUT_OF_SCOPE labels.
 - Explicit operator attestation can mark an asset VERIFIED and is recorded in scope history.
-- Starter test covers `127.0.0.1`, `1.1.1.1`, and `8.8.8.8`: only loopback is self-verified; both public IPs remain candidates and active fake collector calls are denied.
+- Starter accepts `127.0.0.1`, `1.1.1.1`, and `8.8.8.8` uniformly; active execution is controlled by the operator-selected mode, not scope labels.
 - Network scanner unit tests use mocked subprocesses and TEST-NET addresses; no public network scan is part of CI.
-- API contract tests cover health, organization creation, CANDIDATE seed, VERIFIED note requirement and active-scan denial.
+- API contract tests cover health, organization creation, seed creation and operator-selected active scan creation.
 - Migration tests cover legacy observation/finding preservation, timeline history and backup file creation. A further fixture covers an organization table without its `created` column.
 
 ## Remaining work before concept-complete
@@ -94,7 +94,7 @@ Do not mark AEGIS complete until all of the following pass on a clean machine an
 1. Fresh install starts without Docker, initializes SQLite, binds to 127.0.0.1 by default and serves the UI/API from one local process.
 2. Upgrade of representative existing databases preserves every row and has a tested restore path.
 3. Scope labels are informational only; operator-selected active collection is not blocked by ownership or scope metadata.
-4. Every active helper, including subprocess tools, applies the same scope/exclusion/egress decision per target.
+4. Reintroduce ownership, scope and exclusion authorization only as a separately designed operator-controlled subsystem when requested.
 5. Repeated unchanged collection refreshes confirmation timestamps without duplicating observations; changed values append history and create traceable change events.
 6. Graph edges, findings and risk factors are traceable to stored evidence and source metadata.
 7. Source outage is isolated and visible; worker resumes safely after interruption and honors cancellation/backoff.
