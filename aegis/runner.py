@@ -72,13 +72,14 @@ def _insert_asset(
     asset was freshly created.
     """
     cursor = conn.cursor()
+    normalized_value = (value or "").strip().lower().rstrip(".")
     cursor.execute(
         "INSERT OR IGNORE INTO asset(org_id, kind, value, scope) VALUES(?,?,?,?)",
-        (org_id, kind, value, scope),
+        (org_id, kind, normalized_value, (scope or "CANDIDATE").upper()),
     )
     is_new = cursor.rowcount == 1
     conn.commit()
-    cursor.execute("SELECT id FROM asset WHERE org_id=? AND kind=? AND value=?", (org_id, kind, value))
+    cursor.execute("SELECT id FROM asset WHERE org_id=? AND kind=? AND value=?", (org_id, kind, normalized_value))
     row = cursor.fetchone()
     asset_id = row["id"] if row else None
     return asset_id, is_new
