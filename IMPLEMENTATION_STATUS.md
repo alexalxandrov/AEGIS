@@ -67,6 +67,16 @@ The recovery branch repairs the most dangerous regressions introduced in the Dec
 - Add backups/restore UI and operator audit controls.
 - Polish responsive layout, keyboard navigation and accessibility.
 
+## Latest verified revision
+
+- Recovery HEAD: `3d41885ffe1a812913b214c9e2a3a4dcc2f7b20c`
+- GitHub Actions run: [46871830752](https://github.com/alexalxandrov/AEGIS/actions/runs/46871830752) — completed successfully.
+- `python` job: success (dependency installation, Python compile check and pytest suite).
+- `frontend` job: success (npm install and Vite production build).
+- Draft PR: [#1 — Restore AEGIS scope-first core and complete local operator workflows](https://github.com/alexalxandrov/AEGIS/pull/1), base `main`.
+- PR changes: 54 files, 4563 additions, 1667 deletions.
+- The PR remains draft; it has not been merged into `main`.
+
 ## Known limitations in the current recovery branch
 
 - Source registry refresh in the UI is metadata-only; it does not yet perform live source health checks.
