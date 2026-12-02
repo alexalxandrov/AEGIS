@@ -143,7 +143,7 @@ def check_source(source: Dict[str, Any], timeout: float = 8.0) -> tuple[bool, st
     """Check a source with a fixed public fixture, never an operator target."""
     name = str(source.get("name") or "")
     if str(source.get("mode") or "passive") == "active":
-        return False, "scope-gated; active targets are not used for health checks"
+        return False, "active collectors are not target-probed by source health checks"
     if name == "DNS":
         try:
             import dns.resolver
@@ -200,7 +200,7 @@ def refresh(
     if network:
         for source in entries:
             if str(source.get("mode") or "passive") == "active":
-                ok, note = False, "scope-gated; not health-probed"
+                ok, note = False, "active collector; health probe intentionally not run"
             else:
                 ok, note = check_source(source, timeout=timeout)
             _save_health(conn, source["name"], ok, note, time.time())
