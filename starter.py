@@ -263,6 +263,23 @@ def doctor(*, network: bool = True) -> dict[str, Any]:
         add("local_intel:datasets", False, f"{type(exc).__name__}: {exc}", "warning")
 
     try:
+        from aegis.tentacles import local_osv_db
+        osv_status = local_osv_db.status()
+        report["local_osv"] = osv_status
+        add(
+            "local_osv:snapshot",
+            bool(osv_status.get("ready")),
+            (
+                f"vulnerabilities={osv_status.get('vulnerabilities', 0)}, "
+                f"package mappings={osv_status.get('package_mappings', 0)}, "
+                f"ecosystems={osv_status.get('ecosystems', 0)}"
+            ),
+            "warning",
+        )
+    except Exception as exc:
+        add("local_osv:snapshot", False, f"{type(exc).__name__}: {exc}", "warning")
+
+    try:
         from aegis.tentacles import local_ip_asn
         ip_asn_status = local_ip_asn.status()
         report["local_ip_asn"] = ip_asn_status
@@ -329,6 +346,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--sync-local-intel", action="store_true", help="Update local NVD recent/modified feeds and the daily EPSS CSV")
     parser.add_argument("--sync-local-intel-full", action="store_true", help="Build/refresh the full local NVD yearly mirror plus daily EPSS CSV")
     parser.add_argument("--sync-local-asn", action="store_true", help="Download/update the local IPv4/IPv6 IPtoASN snapshot")
+    parser.add_argument("--sync-local-osv", action="store_true", help="Download/import the complete OSV vulnerability database into local SQLite")
     parser.add_argument("--org", default="Local", help="Organization profile name")
     parser.add_argument(
         "--active", action="store_true",
@@ -341,6 +359,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 if __name__ == "__main__":
     args = parse_args()
     try:
+        if args.sync_local_osv:
+            from aegis.tentacles import local_osv_db
+            result = local_osv_db.sync()
+            print(json.dumps({
+                "osv": result,
+                "status": local_osv_db.status(),
+            }, ensure_ascii=False, indent=2))
+            raise SystemExit(0)
         if args.sync_local_asn:
             from aegis.tentacles import local_ip_asn
             result = local_ip_asn.sync()
