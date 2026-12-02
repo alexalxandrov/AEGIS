@@ -207,3 +207,57 @@ def test_empty_ct_log_is_marked_selected_and_caught_up(tmp_path, monkeypatch):
     assert result["entries_processed"] == 0
     assert result["caught_up"] is True
     assert ct_mirror.status(database)["complete_to_reported_tree_size"] is True
+
+
+
+def test_ct_zero_entry_budget_catches_up_complete_reported_backlog(tmp_path, monkeypatch):
+    database = tmp_path / "ct-unbounded.sqlite3"
+    log_list = {
+        "log_list_timestamp": "2026-12-02T00:00:00Z",
+        "operators": [{
+            "name": "Fixture Operator",
+            "logs": [{
+                "name": "unbounded_fixture",
+                "description": "unbounded fixture",
+                "log_id": base64.b64encode(b"unbounded-log-id").decode("ascii"),
+                "url": "https://ct.example.test/",
+                "state": {"usable": {"timestamp": "2026-01-01T00:00:00Z"}},
+            }],
+        }],
+    }
+    monkeypatch.setattr(
+        ct_mirror, "_request_json",
+        lambda url, **kwargs: log_list if url == ct_mirror.LOG_LIST_URL else None,
+    )
+    ct_mirror.refresh_log_list(path=database, force=True)
+    entries = [
+        {"leaf_input": _leaf_input(0, i + 1), "extra_data": ""}
+        for i in range(7)
+    ]
+    calls = []
+
+    def fake_request(url, *, params=None, timeout=30.0, retries=5):
+        if url.endswith("ct/v1/get-sth"):
+            return {"tree_size": len(entries)}
+        calls.append(dict(params))
+        start, end = params["start"], params["end"]
+        return {"entries": entries[start:end + 1]}
+
+    monkeypatch.setattr(
+        ct_mirror, "_request_json",
+        lambda url, **kwargs: log_list if url == ct_mirror.LOG_LIST_URL else fake_request(url, **kwargs),
+    )
+    monkeypatch.setattr(ct_mirror.time, "sleep", lambda seconds: None)
+
+    result = ct_mirror.sync_log(
+        "unbounded_fixture", path=database, max_entries_per_run=0,
+        batch_size=3, delay_seconds=1,
+    )
+    assert result["entries_processed"] == 7
+    assert result["next_index"] == 7
+    assert result["caught_up"] is True
+    assert calls == [
+        {"start": 0, "end": 2},
+        {"start": 3, "end": 5},
+        {"start": 6, "end": 6},
+    ]

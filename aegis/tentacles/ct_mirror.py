@@ -481,7 +481,7 @@ def sync_log(
     name: str,
     *,
     path=None,
-    max_entries_per_run: int = DEFAULT_ENTRIES_PER_RUN,
+    max_entries_per_run: int | None = DEFAULT_ENTRIES_PER_RUN,
     batch_size: int = DEFAULT_BATCH_SIZE,
     delay_seconds: float = DEFAULT_DELAY_SECONDS,
     timeout: float = 60.0,
@@ -491,8 +491,8 @@ def sync_log(
     max_entries_per_run only limits one invocation; all historical entries are
     retained and later runs continue from the durable cursor.
     """
-    if max_entries_per_run < 1:
-        raise ValueError("max_entries_per_run must be positive")
+    if max_entries_per_run is not None and max_entries_per_run < 0:
+        raise ValueError("max_entries_per_run cannot be negative; use 0 for all backlog")
     batch_size = max(1, min(int(batch_size), 512))
     delay_seconds = max(1.0, float(delay_seconds))
     conn = _connect(path)
@@ -545,7 +545,7 @@ def sync_log(
         state_conn.commit()
     finally:
         state_conn.close()
-    stop = min(tree_size, old_cursor + int(max_entries_per_run))
+    stop = tree_size if max_entries_per_run in (None, 0) else min(tree_size, old_cursor + int(max_entries_per_run))
     processed = 0
     cert_count = 0
     name_count = 0

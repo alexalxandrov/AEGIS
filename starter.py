@@ -435,7 +435,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--list-ct-logs", action="store_true", help="List available and selected CT logs")
     parser.add_argument("--sync-ct-selected", action="store_true", help="Resume every CT log previously selected by --sync-ct-log")
     parser.add_argument("--sync-ct-log", action="append", default=[], metavar="LOG_NAME", help="Incrementally mirror one CT log; may be repeated")
-    parser.add_argument("--ct-max-entries-per-run", type=int, default=10000, help="CT entries per selected log per invocation; cursor resumes on the next run")
+    parser.add_argument("--ct-max-entries-per-run", type=int, default=10000, help="CT entries per selected log per invocation; 0 catches up the full reported backlog in one run")
     parser.add_argument("--ct-batch-size", type=int, default=128, help="Requested entries per CT HTTP batch (the log may return fewer)")
     parser.add_argument("--ct-delay-seconds", type=float, default=1.0, help="Minimum delay between requests to the same CT log")
     parser.add_argument("--sync-dns-history", action="store_true", help="Poll DNS records for explicitly supplied root domains and append changes to local history")

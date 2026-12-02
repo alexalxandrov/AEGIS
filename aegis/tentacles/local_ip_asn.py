@@ -22,8 +22,6 @@ import requests
 from .. import config
 
 IP2ASN_URL = "https://iptoasn.com/data/ip2asn-combined.tsv.gz"
-MAX_COMPRESSED_BYTES = 1024 * 1024 * 1024
-MAX_ROWS = 10_000_000
 
 
 def database_path(path: str | Path | None = None) -> Path:
@@ -104,8 +102,6 @@ def _download_snapshot(url: str, directory: Path, timeout: float) -> tuple[Path,
                 if not chunk:
                     continue
                 total += len(chunk)
-                if total > MAX_COMPRESSED_BYTES:
-                    raise ValueError("IPtoASN compressed snapshot exceeds safety ceiling")
                 digest.update(chunk)
                 handle.write(chunk)
         if total == 0:
@@ -256,8 +252,6 @@ def sync(
                     )
                     inserted += len(batch)
                     batch.clear()
-                    if inserted > MAX_ROWS:
-                        raise ValueError("IPtoASN row count exceeds safety ceiling")
             if batch:
                 connection.executemany(
                     "INSERT INTO ip_asn_range_stage VALUES(?,?,?,?,?,?)", batch
@@ -265,8 +259,6 @@ def sync(
                 inserted += len(batch)
         if inserted < 1000:
             raise ValueError(f"IPtoASN snapshot contains too few valid ranges: {inserted}")
-        if inserted > MAX_ROWS:
-            raise ValueError("IPtoASN row count exceeds safety ceiling")
 
         connection.execute(
             "CREATE INDEX idx_ip_asn_stage_lookup ON ip_asn_range_stage(family,start_hex)"

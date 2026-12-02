@@ -322,7 +322,7 @@ def sync_archive(
         except ImportError as exc:
             conn.close()
             raise RuntimeError(
-                "BGP MRT parsing requires pybgpkit-parser; install requirements.txt"
+                "BGP MRT parsing requires pybgpkit-parser; install requirements-bgp.txt"
             ) from exc
         parser_factory = RouteParser
 
