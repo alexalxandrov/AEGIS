@@ -233,7 +233,7 @@ def _run_source_checks(
         except Exception as e:  # pragma: no cover - defensive
             logger.exception("Email check failed for %s: %s", value, e)
     # -- Web probe (active; only VERIFIED assets) ---------------------------
-    if web_fn and _active_allowed(conn, asset_id, "http_tls"):
+    if allow_active and web_fn and _active_allowed(conn, asset_id, "http_tls"):
         try:
             web_res = web_fn(conn, asset)
             for k, v in web_res.items():
@@ -243,55 +243,54 @@ def _run_source_checks(
             logger.exception("Web probe failed for %s: %s", value, e)
     # -- Brute‑force DNS lookup ---------------------------------------------
     # Crawler (active; only VERIFIED assets)
-    if crawler_fn and _active_allowed(conn, asset_id, "crawler"):
+    if allow_active and crawler_fn and _active_allowed(conn, asset_id, "crawler"):
         try:
             crawler_fn(conn, asset)
         except Exception as e:
             logger.exception("Crawler failed for %s: %s", value, e)
-    # DNS query
+    # Passive DNS callback is allowed in passive mode; local resolver queries
+    # and brute-force enumeration are active operations.
     if dns_fn:
-        dns_res = dns_fn(conn, asset)
-        for item in dns_res:
-            if isinstance(item.get("value"), list):
-                for ip in item["value"]:
+        try:
+            dns_res = dns_fn(conn, asset) or []
+            for item in dns_res:
+                if isinstance(item.get("value"), list):
+                    for ip in item["value"]:
+                        aid, is_new = _insert_asset(conn, org_id, "ip", ip, scope="THIRD_PARTY")
+                        if is_new:
+                            stats["assets_new"] += 1
+                        if _observe(conn, asset_id, "dns_A", ip, ip):
+                            stats["obs_new"] += 1
+            if not dns_res and allow_active and _active_allowed(conn, asset_id, "dns_resolve"):
+                ips = active_dns.query_domain(value)
+                for ip in ips:
                     aid, is_new = _insert_asset(conn, org_id, "ip", ip, scope="THIRD_PARTY")
                     if is_new:
                         stats["assets_new"] += 1
                     if _observe(conn, asset_id, "dns_A", ip, ip):
                         stats["obs_new"] += 1
-        elif allow_active and _active_allowed(conn, asset_id, "dns_resolve"):
-            # Resolver traffic is an active query and is not part of a passive run.
-            ips = active_dns.query_domain(value)
-            for ip in ips:
-                aid, is_new = _insert_asset(conn, org_id, "ip", ip, scope="THIRD_PARTY")
-                if is_new:
-                    stats["assets_new"] += 1
-                if _observe(conn, asset_id, "dns_A", ip, ip):
-                    stats["obs_new"] += 1
-        if brute and _active_allowed(conn, asset_id, "dns_brute"):
-            try:
-                # Brute‑force DNS lookup
-                for word in WORDS:
-                    sub = f"{word}.{value}"
-                    print(f"Brute resolving {sub}")
-                    try:
-                        res = dns.resolve(sub, "A")
-                        print("dns.resolve returned", res)
-                        if res.get("values"):
-                            aid, is_new = _insert_asset(conn, org_id, "domain", sub, scope="CANDIDATE")
-                            if is_new:
-                                stats["assets_new"] += 1
-                            if _observe(conn, aid, "dns_brute", "A", sub):
-                                stats["obs_new"] += 1
-                    except Exception:
-                        continue
-            except Exception as e:  # pragma: no cover - defensive
-                logger.exception("Brute DNS failed for %s: %s", value, e)
-            try:
-                dns.resolve(value, "A")
-            except Exception:
-                pass
-    
+        except Exception as e:
+            logger.exception("DNS callback failed for %s: %s", value, e)
+
+    if brute and allow_active and _active_allowed(conn, asset_id, "dns_brute"):
+        try:
+            for word in WORDS:
+                sub = f"{word}.{value}"
+                try:
+                    result = dns.resolve(sub, "A")
+                    if result.get("values"):
+                        discovered_id, is_new = _insert_asset(
+                            conn, org_id, "domain", sub, scope="CANDIDATE"
+                        )
+                        if is_new:
+                            stats["assets_new"] += 1
+                        if _observe(conn, discovered_id, "dns_brute", "A", result["values"]):
+                            stats["obs_new"] += 1
+                except Exception:
+                    continue
+        except Exception as e:
+            logger.exception("Brute DNS failed for %s: %s", value, e)
+
     if wb:
         try:
             hosts = wayback.hosts(value)
