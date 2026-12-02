@@ -1,50 +1,52 @@
+import json
+import sqlite3
 import time
 from unittest.mock import patch
-
-import pytest
 
 from aegis.tentacles import ct
 
 
-def test_crtsh_cache_prevents_repeated_requests(tmp_path):
+def _seed_cache(path, domain, rows, fetched_at):
+    database = path / "source_cache.sqlite3"
+    connection = sqlite3.connect(database)
+    connection.execute("""
+        CREATE TABLE IF NOT EXISTS ct_domain_cache (
+            domain TEXT PRIMARY KEY,
+            payload TEXT NOT NULL,
+            fetched_at REAL NOT NULL
+        )
+    """)
+    connection.execute(
+        """INSERT OR REPLACE INTO ct_domain_cache(domain,payload,fetched_at)
+           VALUES(?,?,?)""",
+        (domain, json.dumps(rows), fetched_at),
+    )
+    connection.commit()
+    connection.close()
+
+
+def test_crtsh_compatibility_cache_is_local_only(tmp_path):
     rows = [{"name_value": "www.example.com", "id": 1}]
+    _seed_cache(tmp_path, "example.com", rows, time.time())
+
     with patch.object(ct.config, "DATA_DIR", tmp_path), patch.object(
-        ct, "fetch_json", return_value=rows
+        ct, "fetch_json", side_effect=AssertionError("no live crt.sh request allowed")
     ) as fetch:
-        first = ct.cached_rows("example.com")
-        second = ct.cached_rows("example.com")
-
-    assert first == rows
-    assert second == rows
-    fetch.assert_called_once()
-
-
-def test_crtsh_stale_cache_is_used_when_provider_is_unavailable(tmp_path):
-    rows = [{"name_value": "api.example.com", "id": 2}]
-    with patch.object(ct.config, "DATA_DIR", tmp_path), patch.object(
-        ct, "fetch_json", return_value=rows
-    ):
+        assert ct.cached_rows("example.com") == rows
         assert ct.cached_rows("example.com") == rows
 
+    fetch.assert_not_called()
+
+
+def test_crtsh_compatibility_cache_returns_stale_historical_rows_only_within_30_days(tmp_path):
+    rows = [{"name_value": "api.example.com", "id": 2}]
+    _seed_cache(tmp_path, "example.com", rows, time.time() - 120)
+
     with patch.object(ct.config, "DATA_DIR", tmp_path), patch.object(
-        ct.time, "time", return_value=time.time() + 120
-    ), patch.object(
-        ct, "fetch_json", side_effect=TimeoutError("provider unavailable")
-    ) as fetch:
-        cached = ct.cached_rows("example.com", ttl_seconds=60)
+        ct, "fetch_json", side_effect=AssertionError("no live crt.sh request allowed")
+    ):
+        assert ct.cached_rows("example.com", ttl_seconds=60) == rows
 
-    assert cached == rows
-    fetch.assert_called_once()
-
-
-
-def test_crtsh_failure_enters_persistent_backoff_without_old_cache(tmp_path):
-    with patch.object(ct.config, "DATA_DIR", tmp_path), patch.object(
-        ct, "fetch_json", side_effect=TimeoutError("provider unavailable")
-    ) as fetch:
-        with pytest.raises(TimeoutError):
-            ct.cached_rows("example.net")
-        with pytest.raises(RuntimeError, match="retry backoff"):
-            ct.cached_rows("example.net")
-
-    fetch.assert_called_once()
+    _seed_cache(tmp_path, "expired.example", rows, time.time() - 31 * 24 * 3600)
+    with patch.object(ct.config, "DATA_DIR", tmp_path):
+        assert ct.cached_rows("expired.example") == []
