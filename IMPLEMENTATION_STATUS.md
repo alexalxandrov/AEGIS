@@ -1,3 +1,11 @@
+## Backend-first work status (2026-12-02)
+
+The current implementation milestone intentionally excludes website/UI work. Existing frontend files are left untouched; this pass focuses on the CLI, collector pipeline, local API backend, SQLite job lifecycle, graph/evidence handling, risk calculations and reports.
+
+Ownership, permission, exclusion and scope enforcement are deferred by operator request. Scope labels remain inventory metadata only: they do not authorize, block, filter collector execution, or change risk scoring. Active collectors still require the operator to choose an active/full run mode; this is an execution-mode choice, not an ownership check.
+
+The scan orchestrator now passes the selected source set down to the runner. Selecting one source must not silently execute unrelated collectors. Sources without an integrated orchestration adapter terminate as `skipped` rather than remaining queued. Job-owned database connections are closed on completion, cancellation, startup recovery and early-return paths.
+
 # AEGIS — Implementation status and recovery plan
 
 Last reviewed: 2026-12-02
