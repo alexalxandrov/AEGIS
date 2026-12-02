@@ -236,6 +236,19 @@ def cmd_web(a):
         connection.close()
 
 
+def cmd_digest(a):
+    from . import digest
+    connection = db.connect()
+    try:
+        org_id = _org_id(connection, a.org)
+        result = digest.make(
+            connection, org_id, a.hours, use_llm=not a.no_llm
+        )
+        print(result)
+    finally:
+        connection.close()
+
+
 def do_scan(org, hours=48, use_llm=True, limit=300, brute=False, active=False):
     import time
     import datetime
@@ -444,13 +457,7 @@ def main():
     command.add_argument("org")
     command.add_argument("--hours", type=float, default=48)
     command.add_argument("--no-llm", action="store_true")
-    command.set_defaults(
-        f=lambda a: print(
-            __import__("aegis.digest", fromlist=["make"]).make(
-                db.connect(), _org_id(db.connect(), a.org), a.hours, use_llm=not a.no_llm
-            )
-        )
-    )
+    command.set_defaults(f=cmd_digest)
 
     command = subparsers.add_parser("scan")
     command.add_argument("org")
