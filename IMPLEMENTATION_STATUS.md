@@ -78,8 +78,8 @@ The recovery branch repairs the most dangerous regressions introduced in the Dec
 
 ## Latest verified revision
 
-- Backend code and regression tests were verified on `5ff04feef7ebfc7a605d5ebe91ff14abbcf58f6c`.
-- GitHub Actions run [#348](https://github.com/alexalxandrov/AEGIS/actions/runs/46888026498) completed successfully: Python test/compile job and frontend production build both passed. This verifies CI, not a clean installation or live network scan.
+- Backend code and regression tests were verified on `23d60e2941f5d177949490a56dda7c9c6068b853`.
+- GitHub Actions run [#352](https://github.com/alexalxandrov/AEGIS/actions/runs/46888390720) and duplicate run [#353](https://github.com/alexalxandrov/AEGIS/actions/runs/46888394917) completed successfully: Python test/compile job and frontend production build both passed. This verifies CI, not a clean installation or live network scan.
 - Draft PR: [#1 — Restore AEGIS scope-first core and complete local operator workflows](https://github.com/alexalxandrov/AEGIS/pull/1), base `main`.
 - PR changes: 54 files, 4563 additions, 1667 deletions.
 - The PR remains draft; it has not been merged into `main`.
