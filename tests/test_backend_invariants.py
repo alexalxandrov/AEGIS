@@ -206,5 +206,51 @@ class ScanSourceSelectionTests(unittest.TestCase):
             jobs.create_run(self.connection, 1, mode="passive", brute=True)
 
 
+    def test_restart_recovery_preserves_queued_runs_and_interrupts_running(self):
+        queued_run = self.connection.execute(
+            "INSERT INTO scan_run(org_id,mode,status,created) VALUES(1,'passive','queued',1)"
+        ).lastrowid
+        running_run = self.connection.execute(
+            "INSERT INTO scan_run(org_id,mode,status,created) VALUES(1,'passive','running',1)"
+        ).lastrowid
+        self.connection.execute(
+            "INSERT INTO scan_task(run_id,source,status) VALUES(?, 'dns', 'queued')",
+            (queued_run,),
+        )
+        self.connection.execute(
+            "INSERT INTO scan_task(run_id,source,status) VALUES(?, 'rdap', 'running')",
+            (running_run,),
+        )
+        self.connection.execute(
+            "INSERT INTO task(kind,payload,status,run_id,created) VALUES('scan','{}','queued',?,1)",
+            (queued_run,),
+        )
+        self.connection.execute(
+            "INSERT INTO task(kind,payload,status,run_id,created) VALUES('scan','{}','running',?,1)",
+            (running_run,),
+        )
+        jobs.mark_stale_on_boot(self.connection)
+        queued = self.connection.execute(
+            "SELECT status FROM scan_run WHERE id=?", (queued_run,)
+        ).fetchone()["status"]
+        interrupted = self.connection.execute(
+            "SELECT status FROM scan_run WHERE id=?", (running_run,)
+        ).fetchone()["status"]
+        self.assertEqual(queued, "queued")
+        self.assertEqual(interrupted, "interrupted")
+        self.assertEqual(
+            self.connection.execute(
+                "SELECT status FROM scan_task WHERE run_id=?", (queued_run,)
+            ).fetchone()["status"],
+            "queued",
+        )
+        self.assertEqual(
+            self.connection.execute(
+                "SELECT status FROM scan_task WHERE run_id=?", (running_run,)
+            ).fetchone()["status"],
+            "failed",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
