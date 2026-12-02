@@ -13,6 +13,7 @@ python -m pip install -r requirements.txt
 python starter.py --doctor
 python starter.py --sync-local-asn
 python starter.py --sync-local-rir
+python starter.py --sync-local-geoip
 python starter.py --sync-local-osv
 python starter.py --sync-local-intel-full
 python starter.py example.com --no-llm
@@ -32,6 +33,7 @@ python starter.py example.com --no-llm
 | EPSS | Полный ежедневный CSV FIRST | SQLite; локальные score/percentile |
 | IP → ASN | IPtoASN combined IPv4+IPv6 TSV.GZ | SQLite range index |
 | RIR allocation | NRO consolidated delegated-extended records | SQLite; реестр, страна, тип ресурса и дата allocation |
+| IP geolocation | Monthly DB-IP City Lite CSV.GZ | SQLite range index; country, region, city, approximate coordinates; CC BY 4.0 attribution required |
 | OSV package advisories | Полный all.zip по всем экосистемам | SQLite; локальное PURL/package/version matching |
 | CT certificates | Выбранные RFC6962 CT logs | SQLite; SAN/CN names, certificate entries, per-log cursor |
 | IP reputation | IPsum, CINS Army, Feodo, Spamhaus, FireHOL, Blocklist.de, DShield, Tor Exit, Emerging Threats и ThreatHive | Дисковый cache; CIDR/IP correlation локально |
@@ -44,6 +46,7 @@ python starter.py example.com --no-llm
 ~~~bash
 python starter.py --sync-local-asn
 python starter.py --sync-local-rir
+python starter.py --sync-local-geoip
 python starter.py --sync-local-osv
 python starter.py --sync-local-intel-full
 ~~~
@@ -57,7 +60,8 @@ python starter.py --sync-local-osv
 python starter.py --sync-local-intel
 ~~~
 
-- IPtoASN и NRO/RIR — полные выгрузки с локальным сравнением хеша.
+- IPtoASN и NRO/RIR — bulk-выгрузки с локальным ETag/SHA-256 сравнением.
+- DB-IP City Lite — текущая месячная выгрузка; если текущий релиз ещё не опубликован, sync проверяет предыдущий месяц. Для отображения/использования результатов сохраняйте атрибуцию “IP Geolocation by DB-IP” и ссылку https://db-ip.com.
 - OSV — полная multi-ecosystem ZIP база. Если издатель предоставляет ETag,
   синхронизация проверяет его HEAD-запросом и пропускает неизменившийся архив;
   если ETag отсутствует, скачивает архив и сверяет SHA-256.
@@ -109,7 +113,7 @@ python starter.py example.com --no-llm
 python starter.py example.com --active --no-llm
 ~~~
 
-Пассивный scan использует локальные NVD/EPSS/OSV/IP-ASN/RIR базы, локальные
+Пассивный scan использует локальные NVD/EPSS/OSV/IP-ASN/RIR/GeoIP базы, локальные
 public-feed snapshots и CT mirror, если он выбран и догнан. Обычный scan не
 делает запрос к OSV/NVD/ASN lookup API для каждого отдельного объекта.
 
@@ -131,7 +135,7 @@ python -m aegis scan "My Organization" --no-llm
 - Previously cached crt.sh rows are read locally only while the selected CT mirror
   is incomplete. New per-domain crt.sh requests and automatic refreshes are disabled.
 - Файловые feed publishers могут менять TTL, лицензии, URLs и доступность.
-- Синхронизация NVD, EPSS, OSV, IPtoASN, RIR и CT использует официальные
+- Синхронизация NVD, EPSS, OSV, IPtoASN, RIR, DB-IP GeoIP и CT использует официальные
   выгрузки и публичные endpoint. Это не даёт права игнорировать ограничения,
   fair-use policy или права издателя.
 
@@ -148,7 +152,7 @@ python starter.py --doctor
 python starter.py --doctor --doctor-no-network
 ~~~
 
-Doctor проверяет SQLite и готовность локальных NVD/EPSS/IPtoASN/RIR/OSV/CT
+Doctor проверяет SQLite и готовность локальных NVD/EPSS/IPtoASN/RIR/GeoIP/OSV/CT
 snapshots. Public feed health checks используют те же cache/TTL/backoff, что
 и scan. CT check читает только локальный статус зеркала/crt.sh cache.
 
