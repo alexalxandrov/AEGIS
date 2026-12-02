@@ -112,11 +112,14 @@ def test_runner_matches_package_seed_and_caches_osv_evidence():
                     "version": "1.2.3", "purl": purl,
                 },
                 "vulnerability_ids": [{"id": "GHSA-abcd-1234-efgh"}],
-                "vulnerabilities": [{
-                    "id": "GHSA-abcd-1234-efgh",
-                    "aliases": ["CVE-2024-12345"],
-                    "summary": "Example package vulnerability",
-                }],
+                "vulnerabilities": [
+                    {
+                        "id": f"OSV-DEMO-{index:03d}",
+                        "aliases": [f"CVE-2024-{10000 + index}"],
+                        "summary": "Example package vulnerability",
+                    }
+                    for index in range(60)
+                ],
             },
         }])
         with patch("aegis.collectors.osv_package_vulnerabilities", return_value=result) as collect:
@@ -132,18 +135,20 @@ def test_runner_matches_package_seed_and_caches_osv_evidence():
         package = connection.execute(
             "SELECT id,value FROM asset WHERE kind='package'"
         ).fetchone()
-        cve = connection.execute(
-            "SELECT id,value FROM asset WHERE kind='cve_hint'"
-        ).fetchone()
+        cves = connection.execute(
+            "SELECT id,value FROM asset WHERE kind='cve_hint' ORDER BY value"
+        ).fetchall()
         assert package["value"] == purl
-        assert cve["value"] == "CVE-2024-12345"
+        assert len(cves) == 60
+        assert cves[0]["value"] == "CVE-2024-10000"
+        assert cves[-1]["value"] == "CVE-2024-10059"
         assert collect.call_count == 1
         assert first["osv_checked"] == 1
         assert second["osv_cached"] == 1
-        edge = connection.execute(
-            "SELECT rel FROM edge WHERE src=? AND dst=?",
-            (package["id"], cve["id"]),
-        ).fetchone()
-        assert edge["rel"] == "osv_package_vulnerability"
+        edges = connection.execute(
+            "SELECT COUNT(*) FROM edge WHERE src=? AND rel='osv_package_vulnerability'",
+            (package["id"],),
+        ).fetchone()[0]
+        assert edges == 60
     finally:
         connection.close()
