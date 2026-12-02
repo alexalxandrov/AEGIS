@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import patch
 from aegis import db, store, runner
-from aegis.tentacles import ct, dns
+from aegis.tentacles import ct, dns, email
 ROWS=[{"id":3,"name_value":"bad@a.test.com"},{"id":1,"name_value":"a.test.com\n*.test.com","issuer_name":"X"},{"id":2,"name_value":"mail.test.com\nevil.com"}]
 class T(unittest.TestCase):
     def test_names(self):
@@ -35,6 +35,27 @@ class T(unittest.TestCase):
         self.assertEqual(c.execute("SELECT scope FROM asset WHERE value='9.9.9.9'").fetchone()[0],"THIRD_PARTY")
         self.assertGreater(s1["obs_new"],0); self.assertEqual(s2["assets_new"],0); self.assertEqual(s3["obs_new"],0, f"stats={s3}, new_observations={new_s3}, all_ct={all_ct}"); self.assertEqual(s3["assets_new"],0)
         self.assertEqual(c.execute("SELECT count(*) FROM edge WHERE rel='certificate_name'").fetchone()[0],9)
+
+
+class EmailPolicyEvidenceTests(unittest.TestCase):
+    def test_dns_timeout_is_unknown_not_missing_policy(self):
+        with patch(
+            "aegis.tentacles.email.dnsmod.resolve",
+            return_value={"values": [], "errors": {"system": "timeout"}},
+        ):
+            result = email.Email.check("example.com")
+        self.assertEqual(result["spf"]["status"], "unknown")
+        self.assertEqual(result["dmarc"]["status"], "unknown")
+
+    def test_completed_empty_txt_queries_prove_missing_policy(self):
+        with patch(
+            "aegis.tentacles.email.dnsmod.resolve",
+            return_value={"values": [], "errors": {"system": "no_answer"}},
+        ):
+            result = email.Email.check("example.com")
+        self.assertEqual(result["spf"], {"status": "missing"})
+        self.assertEqual(result["dmarc"], {"status": "missing"})
+
 
 
 class T2(unittest.TestCase):
