@@ -43,7 +43,7 @@ CREATE TABLE IF NOT EXISTS finding (
     severity TEXT NOT NULL DEFAULT 'info', state TEXT NOT NULL DEFAULT 'open',
     text TEXT, description TEXT, obs_ids TEXT NOT NULL DEFAULT '[]', created REAL,
     created_at TEXT, confidence REAL, evidence TEXT, rationale TEXT, recommendation TEXT,
-    is_hypothesis INTEGER NOT NULL DEFAULT 0, proof_class TEXT
+    note TEXT, is_hypothesis INTEGER NOT NULL DEFAULT 0, proof_class TEXT
 );
 CREATE TABLE IF NOT EXISTS task (
     id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, payload TEXT,
@@ -249,7 +249,8 @@ def migrate(conn: sqlite3.Connection) -> None:
         "state": "TEXT NOT NULL DEFAULT 'open'", "text": "TEXT", "description": "TEXT",
         "obs_ids": "TEXT NOT NULL DEFAULT '[]'", "created": "REAL", "created_at": "TEXT",
         "confidence": "REAL", "evidence": "TEXT", "rationale": "TEXT",
-        "recommendation": "TEXT", "is_hypothesis": "INTEGER NOT NULL DEFAULT 0",
+        "recommendation": "TEXT", "note": "TEXT",
+        "is_hypothesis": "INTEGER NOT NULL DEFAULT 0",
         "proof_class": "TEXT",
     })
     conn.execute("UPDATE asset SET scope=UPPER(scope) WHERE scope IS NOT NULL")
