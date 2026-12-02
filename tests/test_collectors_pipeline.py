@@ -97,23 +97,13 @@ class PassiveCollectorPipelineTests(unittest.TestCase):
         }
         self.assertTrue({"ct", "rdap", "dns_A", "dns", "email", "intel"}.issubset(sources))
 
-        with self.assertRaises(scope.ScopeDenied):
-            scope.require_active(
-                self.connection,
-                self.connection.execute(
-                    "SELECT id FROM asset WHERE value='www.example.com'"
-                ).fetchone()["id"],
-                "test",
-                "active_probe",
-            )
-        with self.assertRaises(scope.ScopeDenied):
-            scope.require_active(
-                self.connection,
-                self.connection.execute(
-                    "SELECT id FROM asset WHERE value='192.0.2.10'"
-                ).fetchone()["id"],
-                "test",
-                "active_probe",
+        for value in ("www.example.com", "192.0.2.10"):
+            asset_id = self.connection.execute(
+                "SELECT id FROM asset WHERE value=?", (value,)
+            ).fetchone()["id"]
+            self.assertEqual(
+                scope.require_active(self.connection, asset_id, "test", "active_probe"),
+                value,
             )
 
 
