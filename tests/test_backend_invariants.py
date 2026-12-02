@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import unittest
+from contextlib import ExitStack
 from unittest.mock import patch
 
 from aegis import db, diff, jobs, runner, risk_engine, scope
@@ -22,15 +23,19 @@ class SourceSelectionTests(unittest.TestCase):
 
     def test_runner_executes_only_the_explicitly_selected_source(self):
         rdap_result = [{"key": "rdap", "value": {"status": ["active"]}}]
-        with patch("aegis.collectors.domain_registration", return_value=rdap_result) as rdap, \\
-             patch("aegis.collectors.certificate_names", side_effect=AssertionError("CT called")), \\
-             patch("aegis.collectors.dns_records", side_effect=AssertionError("DNS called")), \\
-             patch("aegis.collectors.ip_intelligence", side_effect=AssertionError("IP intel called")), \\
-             patch("aegis.runner.cached_dns", side_effect=AssertionError("DNS A lookup called")), \\
-             patch("aegis.runner.email_tentacle.check", side_effect=AssertionError("Email check called")), \\
-             patch("aegis.runner.wayback.hosts", side_effect=AssertionError("Wayback called")), \\
-             patch("aegis.runner.ti.query_domain", side_effect=AssertionError("TI called")), \\
-             patch("aegis.runner.passive_dns.lookup", side_effect=AssertionError("Passive DNS called")):
+        with ExitStack() as stack:
+            rdap = stack.enter_context(patch("aegis.collectors.domain_registration", return_value=rdap_result))
+            for target, message in (
+                ("aegis.collectors.certificate_names", "CT called"),
+                ("aegis.collectors.dns_records", "DNS called"),
+                ("aegis.collectors.ip_intelligence", "IP intel called"),
+                ("aegis.runner.cached_dns", "DNS A lookup called"),
+                ("aegis.runner.email_tentacle.check", "Email check called"),
+                ("aegis.runner.wayback.hosts", "Wayback called"),
+                ("aegis.runner.ti.query_domain", "TI called"),
+                ("aegis.runner.passive_dns.lookup", "Passive DNS called"),
+            ):
+                stack.enter_context(patch(target, side_effect=AssertionError(message)))
             result = runner.run_org(
                 self.connection,
                 "Source selection",
@@ -58,7 +63,7 @@ class ScopeIndependentRiskTests(unittest.TestCase):
     def tearDown(self):
         self.connection.close()
 
-    def _finding(self, value: str, label: str, include_evidence: bool = True):
+    def _finding(self, value: str, label: str):
         asset_id = self.connection.execute(
             """INSERT INTO asset(org_id,kind,value,scope,existence_conf,attribution_conf,first_seen,last_seen)
                VALUES(1,'domain',?,?,?,?,1,1)""",
@@ -69,7 +74,7 @@ class ScopeIndependentRiskTests(unittest.TestCase):
                VALUES(?,'test','marker','observed',1,1)""",
             (asset_id,),
         ).lastrowid
-        evidence = [observation_id] if include_evidence else []
+        evidence = [observation_id]
         finding_id = self.connection.execute(
             """INSERT INTO finding(asset_id,kind,severity,state,text,obs_ids,created)
                VALUES(?,'TEST_FINDING','high','open','test',?,1)""",
