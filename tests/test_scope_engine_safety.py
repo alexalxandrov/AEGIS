@@ -126,6 +126,16 @@ class LegacyDatabaseMigrationTests(unittest.TestCase):
             legacy.close()
 
             conn = db.connect(path)
+            backup_path = path + ".pre-v1.bak"
+            self.assertTrue(os.path.exists(backup_path))
+            backup = sqlite3.connect(backup_path)
+            try:
+                self.assertEqual(
+                    backup.execute("SELECT value FROM observation WHERE id=1").fetchone()[0],
+                    "192.0.2.1",
+                )
+            finally:
+                backup.close()
             old = conn.execute(
                 "SELECT id,value FROM observation WHERE asset_id=1"
             ).fetchone()
@@ -147,7 +157,7 @@ class LegacyDatabaseMigrationTests(unittest.TestCase):
             )
             conn.close()
         finally:
-            for suffix in ("", "-wal", "-shm"):
+            for suffix in ("", "-wal", "-shm", ".pre-v1.bak"):
                 try:
                     os.unlink(path + suffix)
                 except FileNotFoundError:
