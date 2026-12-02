@@ -5,7 +5,7 @@ from aegis.tentacles import open_feeds
 
 def test_public_feeds_match_exact_ips_and_cidrs(tmp_path, monkeypatch):
     bodies = {
-        "ipsum": "# IPsum Threat Intelligence Feed\n1.1.1.1\t4\n9.9.9.9\t2\n",
+        "ipsum": "# IPsum Threat Intelligence Feed\n1.1.1.1\t4\n9.9.9.9\t2\n",\n        "cins_army": "4.4.4.4\n",
         "feodo": json.dumps([{
             "ip_address": "1.2.3.4",
             "port": 443,
@@ -33,7 +33,7 @@ def test_public_feeds_match_exact_ips_and_cidrs(tmp_path, monkeypatch):
     monkeypatch.setattr(open_feeds, "_get_feed", fake_get_feed)
     result = open_feeds.collect_matches(
         [
-            "1.1.1.1", "1.2.3.4", "8.8.8.7", "8.8.8.8", "9.9.9.9",
+            "1.1.1.1", "4.4.4.4", "1.2.3.4", "8.8.8.7", "8.8.8.8", "9.9.9.9",
             "4.2.2.2", "4.2.2.3", "8.8.8.9", "9.9.9.2",
             "1.0.0.1", "198.235.24.9",
         ],
@@ -42,7 +42,7 @@ def test_public_feeds_match_exact_ips_and_cidrs(tmp_path, monkeypatch):
 
     pairs = {(item["ip"], item["source"]) for item in result["matches"]}
     assert pairs == {
-        ("1.1.1.1", "ipsum"),
+        ("1.1.1.1", "ipsum"),\n        ("4.4.4.4", "cins_army"),
         ("9.9.9.9", "ipsum"),
         ("1.2.3.4", "feodo"),
         ("8.8.8.7", "spamhaus_drop"),
@@ -124,15 +124,15 @@ def test_feed_parser_ignores_comments_and_invalid_indicators():
 def test_feed_sources_are_credential_free_and_cached_per_source():
     assert all(spec["url"].startswith("https://") for spec in open_feeds.FEEDS)
     assert {spec["slug"] for spec in open_feeds.FEEDS} == {
-        "ipsum", "feodo", "spamhaus_drop", "threathive", "firehol_level1",
+        "ipsum", "cins_army", "feodo", "spamhaus_drop", "threathive", "firehol_level1",
         "blocklist_de", "blocklist_de_ssh", "blocklist_de_apache",
         "blocklist_de_mail", "dshield_topips", "dshield_topnets",
     }
-    ipsum = next(item for item in open_feeds.FEEDS if item["slug"] == "ipsum")
+    ipsum = next(item for item in open_feeds.FEEDS if item["slug"] == "ipsum")\n    cins = next(item for item in open_feeds.FEEDS if item["slug"] == "cins_army")
     spamhaus = next(item for item in open_feeds.FEEDS if item["slug"] == "spamhaus_drop")
     blocklist = next(item for item in open_feeds.FEEDS if item["slug"] == "blocklist_de")
     dshield = next(item for item in open_feeds.FEEDS if item["slug"] == "dshield_topips")
-    assert ipsum["ttl"] >= 24 * 60 * 60
+    assert ipsum["ttl"] >= 24 * 60 * 60\n    assert cins["ttl"] >= 24 * 60 * 60
     assert spamhaus["ttl"] >= 24 * 60 * 60
     assert blocklist["ttl"] >= 30 * 60
     assert dshield["ttl"] >= 60 * 60
