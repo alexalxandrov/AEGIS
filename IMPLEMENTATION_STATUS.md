@@ -156,6 +156,11 @@ per-IP or domain-registration branches.
   The importer preserves the upstream advisory JSON and records matching
   affected packages. A HEAD ETag is used when available to avoid re-downloading
   an unchanged archive.
+- GeoIP: `aegis/tentacles/local_geoip.py` imports the monthly DB-IP City Lite
+  IPv4/IPv6 CSV.GZ release into an offline SQLite range index. It records
+  country, region, city and approximate coordinates without sending inventory
+  IPs to a lookup API. DB-IP requires CC BY 4.0 attribution; AEGIS exposes
+  attribution text and URL in each result payload.
 - RIR: `aegis/tentacles/rir_stats.py` imports the consolidated NRO delegated
   resource dataset and indexes IPv4/IPv6/ASN allocation records locally.
   The runner records registry, country, allocation date and status evidence
@@ -206,6 +211,7 @@ Initial local datasets:
 
 - `python starter.py --sync-local-asn`
 - `python starter.py --sync-local-rir`
+- `python starter.py --sync-local-geoip`
 - `python starter.py --sync-local-osv`
 - `python starter.py --sync-local-intel-full`
 
