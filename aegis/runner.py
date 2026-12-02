@@ -42,6 +42,7 @@ from aegis import collectors
 from aegis.tentacles import ti, passive_dns, whois, webscan, shodan, cve, subdomain, wayback
 import shutil
 import urllib.request
+import urllib.parse
 
 # Simple logger configuration for debugging – not used by the tests directly.
 LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s %(message)s"
