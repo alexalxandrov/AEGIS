@@ -34,7 +34,7 @@ import aegis.store as store
 import aegis.sources as sources
 from aegis.tentacles import dns, ct, email, web, active_dns
 from aegis.tentacles import email as email_tentacle
-from aegis import config
+from aegis import config, scope
 from aegis.tentacles import web as web_tentacle
 from aegis import wordlist
 from aegis import collectors
@@ -587,6 +587,29 @@ def run_org(
             continue
         if kind != "domain":
             continue
+        active_allowed = False
+        if allow_active:
+            try:
+                scope.require_active(
+                    conn, asset_id, actor="runner", action="domain_active_probes"
+                )
+                active_allowed = True
+            except scope.ScopeDenied as exc:
+                total_stats["active_scope_denied"] = total_stats.get("active_scope_denied", 0) + 1
+                selected_active = (
+                    set(enabled_sources) if enabled_sources is not None
+                    else {"network_scan", "http_tls", "crawler", "dns_brute"}
+                )
+                for source_name in sorted(
+                    selected_active & {"network_scan", "http_tls", "crawler", "dns_brute"}
+                ):
+                    total_stats["source_errors"].append({
+                        "source": source_name,
+                        "error": "ScopeDenied",
+                        "message": str(exc)[:240],
+                        "asset": value,
+                    })
+
         stats = _run_source_checks(
             conn,
             asset_id,
@@ -601,7 +624,7 @@ def run_org(
             brute,
             wb,
             log,
-            allow_active=allow_active,
+            allow_active=active_allowed,
             enabled_sources=enabled_sources,
             real_sources=real_sources,
         )
@@ -620,6 +643,22 @@ def run_org(
             ip_rows[:max(0, int(limit))] if limit is not None else ip_rows
         )
         for ip_row in active_ip_rows:
+            try:
+                scope.require_active(
+                    conn,
+                    int(ip_row["id"]),
+                    actor="runner",
+                    action="network_scan",
+                )
+            except scope.ScopeDenied as exc:
+                total_stats["active_scope_denied"] = total_stats.get("active_scope_denied", 0) + 1
+                total_stats["source_errors"].append({
+                    "source": "network_scan",
+                    "error": "ScopeDenied",
+                    "message": str(exc)[:240],
+                    "asset": str(ip_row["value"]),
+                })
+                continue
             try:
                 from .tentacles import network_scan
                 port_results = network_scan.run_network_scan(ip_row["value"])
@@ -1401,9 +1440,10 @@ def probe_org(
     real_sources: bool = False,
     enabled_sources: set[str] | None = None,
 ):
-    """Run passive and active collectors for all organization assets.
+    """Run passive collectors across inventory and active collectors only for VERIFIED assets.
 
-    Scope values are retained as inventory metadata and do not gate execution.
+    Scope is checked at each target immediately before active work. Candidate,
+    third-party and excluded assets remain available for passive enrichment.
     """
     return run_org(
         conn,
