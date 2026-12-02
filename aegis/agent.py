@@ -235,7 +235,7 @@ def wait_for_model(timeout: int = STARTUP_TIMEOUT_DEFAULT, poll_interval: float 
                     "model": config.MODEL,
                     "messages": [{"role": "user", "content": "Ответь одним словом: готово."}],
                     "stream": False,
-                    "keep_alive": "15m",
+                    "keep_alive": -1,
                     "options": {"temperature": 0, "num_predict": 8},
                 }
                 result = _http_json(
@@ -472,7 +472,7 @@ class UnifiedOllamaAgent:
             "messages": messages,
             "tools": self.tools,
             "stream": False,
-            "keep_alive": "15m",
+            "keep_alive": -1,
             "options": {"temperature": 0.2, "num_predict": 2200},
         }
         try:
