@@ -14,9 +14,6 @@ from .tls import TLSTentacle
 from .http import HTTPTentacle
 from .crawler import CrawlerTentacle
 from .ct import CTLogsTentacle
-from .bgp import BGP
-from .rdap import RDAPTentacle
-from .wayback import Wayback
 
 __all__ = [
     "BaseTentacle",
@@ -28,7 +25,4 @@ __all__ = [
     "HTTPTentacle",
     "CrawlerTentacle",
     "CTLogsTentacle",
-    "BGP",
-    "RDAPTentacle",
-    "Wayback",
 ]
