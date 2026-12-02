@@ -209,13 +209,11 @@ silently truncate a dataset.
 
 ### Operator commands
 
-Initial local datasets:
-
-- `python starter.py --sync-local-asn`
-- `python starter.py --sync-local-rir`
-- `python starter.py --sync-local-geoip`
-- `python starter.py --sync-local-osv`
-- `python starter.py --sync-local-intel-full`
+Initial local datasets: `python starter.py --sync-local-all-full`.
+Incremental refresh of all snapshots: `python starter.py --sync-local-all`.
+Both commands run datasets sequentially, collect per-source errors and continue
+refreshing independent snapshots. The full variant builds yearly NVD history;
+the incremental variant updates recent/modified NVD feeds plus daily EPSS.
 
 Incremental refresh:
 
