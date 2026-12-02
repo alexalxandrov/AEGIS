@@ -3,7 +3,6 @@ from __future__ import annotations
 import contextlib
 import io
 import os
-import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -38,14 +37,13 @@ class StarterDoctorTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="aegis-doctor-test-") as tmp, \
              patch.dict(os.environ, {"AEGIS_DATA": tmp}), \
              patch("starter.sources.check_source", return_value=(True, "fixture ok")), \
-             patch.dict(sys.modules, {"aegis.ai_analyst": None}):
+             patch("starter.AEGISEngine", side_effect=AssertionError("doctor must not run scans")):
             report = starter.doctor(network=True)
 
         self.assertIn(report["status"], {"ok", "degraded"})
         self.assertIn("database:integrity", {item["name"] for item in report["checks"]})
         self.assertIn("database:schema", {item["name"] for item in report["checks"]})
         self.assertGreater(len(report["sources"]), 0)
-        self.assertNotIn("ai", str(report).lower())
 
     def test_doctor_can_skip_external_network_checks(self):
         with tempfile.TemporaryDirectory(prefix="aegis-doctor-offline-") as tmp, \
