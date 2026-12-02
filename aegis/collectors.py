@@ -2,7 +2,7 @@
 
 All functions query public data sources or DNS metadata. They never open
 connections to a target service, and do not perform port, HTTP, TLS or crawling
-probes. Active collectors remain in the scope-gated probe path.
+probes. Active collectors are invoked only by an operator-selected active scan mode.
 """
 from __future__ import annotations
 
@@ -64,13 +64,39 @@ def domain_registration(domain: str) -> list[dict[str, Any]]:
         return []
 
 
-def ip_intelligence(ip: str) -> list[dict[str, Any]]:
-    """Fetch passive RIPEstat and InternetDB metadata for an IP address."""
-    try:
-        return Intel.ip_intel(ip)
-    except Exception as exc:
-        log.warning("IP intelligence lookup failed for %s: %s", ip, type(exc).__name__)
-        return []
+def ip_intelligence(ip: str, sources: set[str] | None = None) -> list[dict[str, Any]]:
+    """Fetch selected passive IP intelligence datasets.
 
+    With no source filter, query both public datasets for backwards compatibility.
+    When a filter is supplied, query only the explicitly selected sources.
+    """
+    requested = {"ripestat", "internetdb"} if sources is None else set(sources)
+    out: list[dict[str, Any]] = []
+
+    if "ripestat" in requested:
+        try:
+            data = ct.fetch_json(
+                f"https://stat.ripe.net/data/prefix-overview/data.json?resource={ip}"
+            ).get("data", {})
+            asns = [
+                {"asn": int(item["asn"]), "holder": item.get("holder", "")}
+                for item in data.get("asns", [])
+            ]
+            out.append({"key": "bgp", "value": {"prefix": data.get("resource"), "asns": asns}})
+        except Exception as exc:
+            log.warning("RIPEstat lookup failed for %s: %s", ip, type(exc).__name__)
+
+    if "internetdb" in requested:
+        try:
+            data = ct.fetch_json(f"https://internetdb.shodan.io/{ip}")
+            value = {
+                key: sorted(data.get(key, []))
+                for key in ("ports", "cpes", "hostnames", "tags", "vulns")
+            }
+        except Exception as exc:
+            value = {}
+            log.warning("InternetDB lookup failed for %s: %s", ip, type(exc).__name__)
+        out.append({"key": "internetdb", "value": value})
+    return out
 
 __all__ = ["certificate_names", "dns_records", "domain_registration", "ip_intelligence"]
