@@ -979,7 +979,7 @@ def run_org(
         now = time.time()
         if previous is None or previous["last_confirmed"] is None or now - float(previous["last_confirmed"]) >= 12 * 3600:
             try:
-                result = collectors.public_government_advisories(limit=500)
+                result = collectors.public_government_advisories()
                 for error in getattr(result, "source_errors", []) or []:
                     total_stats["source_errors"].append({
                         "source": str(error.get("source") or "gov_advisories"),
