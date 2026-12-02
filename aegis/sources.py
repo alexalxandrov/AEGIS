@@ -41,6 +41,14 @@ REGISTRY: List[Dict[str, Any]] = [
         "meta": {"fixture": "example.com"},
     },
     {
+        "name": "Local DB-IP City Lite GeoIP snapshot", "category": "geolocation",
+        "mode": "local", "requires_key": 0,
+        "url": "https://db-ip.com/db/download/ip-to-city-lite",
+        "license_note": "Monthly public DB-IP Lite CSV, Creative Commons Attribution 4.0; reduced coverage/accuracy; application must attribute DB-IP.com and link https://db-ip.com where results are displayed or used",
+        "capabilities": ["IPv4", "IPv6", "continent", "country", "region", "city", "latitude", "longitude", "offline-lookup"],
+        "meta": {"collector": "local_geoip", "api_key_required": False, "network_per_asset": False, "attribution": "IP Geolocation by DB-IP", "attribution_url": "https://db-ip.com", "license": "CC BY 4.0"},
+    },
+    {
         "name": "Local NRO/RIR allocation statistics", "category": "routing",
         "mode": "local", "requires_key": 0,
         "url": "https://ftp.ripe.net/pub/stats/ripencc/nro-stats/latest/nro-delegated-stats",
@@ -311,6 +319,16 @@ def check_source(source: Dict[str, Any], timeout: float = 8.0) -> tuple[bool, st
             return bool(count), f"local EPSS scores: {count}"
         except Exception as exc:
             return False, f"{type(exc).__name__}: {str(exc)[:180]}"
+    if name == "Local DB-IP City Lite GeoIP snapshot":
+        try:
+            from .tentacles import local_geoip
+            snapshot = local_geoip.status()
+            return bool(snapshot.get("ready")), (
+                f"local GeoIP ranges={snapshot.get('ranges', 0)}, "
+                f"release={snapshot.get('release') or 'unknown'}"
+            )
+        except Exception as exc:
+            return False, f"{type(exc).__name__}: {str(exc)[:160]}"
     if name == "Local NRO/RIR allocation statistics":
         try:
             from .tentacles import rir_stats
