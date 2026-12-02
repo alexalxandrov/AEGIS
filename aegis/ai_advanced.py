@@ -84,36 +84,70 @@ _cache = LRUCache(maxsize=config.CACHE_MAXSIZE, ttl=config.CACHE_TTL)
 
 
 def extended_context(c: "sqlite3.Cursor", org_id: int) -> List[str]:
-    """Return the original context plus additional rows from other tables.
-
-    Parameters
-    ----------
-    c:
-        Cursor to the database.
-    org_id:
-        Organisation ID.
-    """
-
+    """Return evidence context across both canonical and legacy schema versions."""
     facts: List[str] = ai_analyst._context(c, org_id)  # type: ignore[attr-defined]
-    # Additional tables that might give the model more situational awareness.
-    # We keep these queries simple and ordered by recent activity.
-    for row in c.execute(
-        """SELECT e.id, e.kind, e.text FROM change_event e
-           WHERE e.org_id=? ORDER BY e.id DESC LIMIT 20""",
-        (org_id,),
-    ):
-        facts.append(f"change:{row['id']} [{row['kind']}] {row['text']}")
-    for row in c.execute(
-        """SELECT r.id, r.score, r.level FROM risk_assessment r WHERE r.org_id=? ORDER BY r.id DESC LIMIT 20""",
-        (org_id,),
-    ):
-        facts.append(f"risk:{row['id']} score={row['score']} level={row['level']}")
-    for row in c.execute(
-        """SELECT s.id, s.mode, s.status FROM scan_run s
-           WHERE s.org_id=? ORDER BY s.id DESC LIMIT 20""",
-        (org_id,),
-    ):
-        facts.append(f"scan:{row['id']} mode={row['mode']} status={row['status']}")
+
+    def columns(table: str) -> set[str]:
+        exists = c.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
+        ).fetchone()
+        if not exists:
+            return set()
+        return {row[1] for row in c.execute(f"PRAGMA table_info({table})")}
+
+    event_cols = columns("event")
+    if event_cols and "org_id" in event_cols:
+        kind_col = "kind" if "kind" in event_cols else (
+            "event_type" if "event_type" in event_cols else None
+        )
+        text_col = "text" if "text" in event_cols else (
+            "message" if "message" in event_cols else None
+        )
+        if kind_col and text_col:
+            for row in c.execute(
+                f"SELECT id,{kind_col} AS kind,{text_col} AS text FROM event "
+                "WHERE org_id=? ORDER BY id DESC LIMIT 20", (org_id,)
+            ):
+                facts.append(f"event:{row['id']} [{row['kind']}] {row['text']}")
+
+    risk_cols = columns("risk_assessment")
+    if {"id", "org_id", "score", "level"}.issubset(risk_cols):
+        for row in c.execute(
+            "SELECT id,score,level FROM risk_assessment WHERE org_id=? ORDER BY id DESC LIMIT 20",
+            (org_id,),
+        ):
+            facts.append(f"risk:{row['id']} score={row['score']} level={row['level']}")
+
+    scan_cols = columns("scan_run")
+    if {"id", "org_id", "status"}.issubset(scan_cols):
+        mode_expr = "COALESCE(scan_type,mode)" if {"scan_type", "mode"}.issubset(scan_cols) else (
+            "scan_type" if "scan_type" in scan_cols else (
+                "mode" if "mode" in scan_cols else "'unknown'"
+            )
+        )
+        for row in c.execute(
+            f"SELECT id,{mode_expr} AS scan_mode,status FROM scan_run "
+            "WHERE org_id=? ORDER BY id DESC LIMIT 20", (org_id,)
+        ):
+            facts.append(f"scan:{row['id']} type={row['scan_mode']} status={row['status']}")
+
+    change_cols = columns("change_event")
+    if {"id", "org_id"}.issubset(change_cols):
+        kind_expr = "COALESCE(event_type,kind)" if {"event_type", "kind"}.issubset(change_cols) else (
+            "event_type" if "event_type" in change_cols else (
+                "kind" if "kind" in change_cols else "'change'"
+            )
+        )
+        text_expr = "COALESCE(message,text)" if {"message", "text"}.issubset(change_cols) else (
+            "message" if "message" in change_cols else (
+                "text" if "text" in change_cols else "''"
+            )
+        )
+        for row in c.execute(
+            f"SELECT id,{kind_expr} AS kind,{text_expr} AS text FROM change_event "
+            "WHERE org_id=? ORDER BY id DESC LIMIT 20", (org_id,)
+        ):
+            facts.append(f"change:{row['id']} [{row['kind']}] {row['text']}")
 
     return facts
 
