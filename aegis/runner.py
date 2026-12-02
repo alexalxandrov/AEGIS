@@ -292,13 +292,17 @@ def _run_source_checks(
             value, "A", tuple(getattr(config, "DNS_RESOLVERS", ()))
         )
         for ip in dns_result.get("values", []):
-            _ip_asset_id, is_new = _insert_asset(
+            ip_asset_id, is_new = _insert_asset(
                 conn, org_id, "ip", ip, scope="THIRD_PARTY"
             )
             if is_new:
                 stats["assets_new"] += 1
             if _observe(conn, asset_id, "dns_A", ip, ip):
                 stats["obs_new"] += 1
+            cursor.execute(
+                "INSERT OR IGNORE INTO edge(src,dst,rel,first_seen,last_seen) VALUES(?,?,?,?,?)",
+                (asset_id, ip_asset_id, "resolves_to", time.time(), time.time()),
+            )
     except Exception:
         logger.exception("Passive DNS resolution failed for %s", value)
 
