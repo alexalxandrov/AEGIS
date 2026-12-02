@@ -47,8 +47,9 @@ def test_gau_imports_only_same_domain_urls_without_fetching_them():
         assert first["assets_new"] == 2
         assert first["urls_seen"] == 2
         assert second["assets_new"] == 0
-        assert second["urls_seen"] == 2
-        assert run.call_count == 2
+        assert second["urls_seen"] == 0
+        assert second["cached"] == 1
+        assert run.call_count == 1
 
         urls = {
             row["value"]
