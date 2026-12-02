@@ -300,7 +300,7 @@ class PassiveCollectorPipelineTests(unittest.TestCase):
         self.assertEqual(first["source_errors"], [])
         self.assertEqual(second["source_errors"], [])
         cve = self.connection.execute(
-            "SELECT id FROM asset WHERE kind='cve_hint' AND value='cve-2024-12345'"
+            "SELECT id FROM asset WHERE kind='cve_hint' AND value='CVE-2024-12345'"
         ).fetchone()
         self.assertIsNotNone(cve)
         edge = self.connection.execute(
@@ -345,7 +345,7 @@ class PassiveCollectorPipelineTests(unittest.TestCase):
         lookup.assert_called_once_with(cpe)
         self.assertEqual(result["source_errors"], [])
         cve_asset = self.connection.execute(
-            "SELECT id,kind,value FROM asset WHERE kind='cve_hint' AND value='cve-2024-12345'"
+            "SELECT id,kind,value FROM asset WHERE kind='cve_hint' AND value='CVE-2024-12345'"
         ).fetchone()
         self.assertIsNotNone(cve_asset)
         edge = self.connection.execute(
@@ -436,7 +436,7 @@ class PassiveCollectorPipelineTests(unittest.TestCase):
         self.assertIn(("cidr", "198.51.100.0/24"), assets)
         self.assertIn(("asn", "as64501"), assets)
         self.assertIn(("domain", "portal.example.net"), assets)
-        self.assertIn(("cve_hint", "cve-2024-12345"), assets)
+        self.assertIn(("cve_hint", "CVE-2024-12345"), assets)
         self.assertTrue(any(kind == "cpe_hint" for kind, _ in assets))
         self.assertNotIn(("domain", "bad.example.net"), assets)
         self.assertNotIn(("domain", "localhost"), assets)
