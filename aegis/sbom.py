@@ -6,6 +6,9 @@ versions are guessed from banners, filenames or other incomplete metadata.
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -122,13 +125,17 @@ def parse_sbom(payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def import_file(conn, org_id: int, file_path: str | Path) -> dict[str, Any]:
-    """Import explicit PURLs from an SBOM into an organization's package inventory."""
-    path = Path(file_path).expanduser()
-    size = path.stat().st_size
-    if size <= 0 or size > MAX_SBOM_BYTES:
+def import_payload(
+    conn,
+    org_id: int,
+    payload: dict[str, Any],
+    *,
+    source: str = "sbom_import",
+) -> dict[str, Any]:
+    """Import explicit package PURLs from an already-decoded SBOM object."""
+    encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    if len(encoded) <= 0 or len(encoded) > MAX_SBOM_BYTES:
         raise ValueError(f"SBOM size must be between 1 byte and {MAX_SBOM_BYTES} bytes")
-    payload = json.loads(path.read_text(encoding="utf-8-sig"))
     report = parse_sbom(payload)
     components = report["components"]
     added = 0
@@ -145,7 +152,7 @@ def import_file(conn, org_id: int, file_path: str | Path) -> dict[str, Any]:
             "component": component,
         }
         if db.insert_observation(
-            conn, package_id, "sbom_import", "component", value,
+            conn, package_id, source, "component", value,
             source_class="software-inventory", confidence=0.9,
         ):
             observations_new += 1
@@ -156,8 +163,81 @@ def import_file(conn, org_id: int, file_path: str | Path) -> dict[str, Any]:
         "packages_imported": len(components),
         "assets_new": added,
         "observations_new": observations_new,
-        "source": str(path),
+        "source": source,
     }
 
 
-__all__ = ["parse_sbom", "import_file", "MAX_SBOM_BYTES", "MAX_COMPONENTS"]
+def import_file(conn, org_id: int, file_path: str | Path) -> dict[str, Any]:
+    """Import explicit PURLs from an SBOM file into an organization's inventory."""
+    path = Path(file_path).expanduser()
+    size = path.stat().st_size
+    if size <= 0 or size > MAX_SBOM_BYTES:
+        raise ValueError(f"SBOM size must be between 1 byte and {MAX_SBOM_BYTES} bytes")
+    payload = json.loads(path.read_text(encoding="utf-8-sig"))
+    result = import_payload(conn, org_id, payload, source="sbom_import")
+    result["source"] = str(path)
+    return result
+
+
+def scan_local_directory(
+    conn,
+    org_id: int,
+    directory: str | Path,
+    *,
+    timeout: int = 300,
+) -> dict[str, Any]:
+    """Generate a local CycloneDX SBOM with Syft and import its package PURLs.
+
+    This deliberately uses Syft's dir: source, never a container daemon,
+    registry reference, Docker socket, remote image, shell, or network target.
+    """
+    target = Path(directory).expanduser().resolve(strict=True)
+    if not target.is_dir():
+        raise ValueError("Syft local scan requires an existing directory")
+    binary = shutil.which("syft")
+    if not binary:
+        raise FileNotFoundError("syft is not installed; install the standalone Syft binary")
+    timeout_value = max(10, min(int(timeout), 1800))
+    command = [binary, f"dir:{target}", "-o", "cyclonedx-json"]
+
+    with tempfile.TemporaryFile() as stdout_file, tempfile.TemporaryFile() as stderr_file:
+        try:
+            process = subprocess.run(
+                command,
+                stdin=subprocess.DEVNULL,
+                stdout=stdout_file,
+                stderr=stderr_file,
+                timeout=timeout_value,
+                check=False,
+                shell=False,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise TimeoutError(f"Syft timed out after {timeout_value} seconds") from exc
+        stderr_file.seek(0, 2)
+        stderr_size = stderr_file.tell()
+        stderr_file.seek(max(0, stderr_size - 8192))
+        stderr_text = stderr_file.read(8192).decode("utf-8", errors="replace")
+        if process.returncode != 0:
+            raise RuntimeError(
+                f"Syft exited with {process.returncode}: {stderr_text[-1000:]}"
+            )
+        stdout_file.seek(0, 2)
+        output_size = stdout_file.tell()
+        if output_size <= 0 or output_size > MAX_SBOM_BYTES:
+            raise ValueError(
+                f"Syft SBOM size must be between 1 byte and {MAX_SBOM_BYTES} bytes"
+            )
+        stdout_file.seek(0)
+        payload = json.loads(stdout_file.read(MAX_SBOM_BYTES + 1).decode("utf-8-sig"))
+
+    result = import_payload(
+        conn, org_id, payload,
+        source="local_syft",
+    )
+    result["scanner"] = "syft"
+    result["path"] = str(target)
+    result["stderr"] = stderr_text[-2000:]
+    return result
+
+
+__all__ = ["parse_sbom", "import_payload", "import_file", "scan_local_directory", "MAX_SBOM_BYTES", "MAX_COMPONENTS"]
