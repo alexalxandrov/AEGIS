@@ -44,8 +44,8 @@ export function Onboarding() {
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">Welcome to AEGIS</h1>
           <p className="text-sm text-[var(--text-muted)] mt-2">
-            Create your first organization and add a verified seed to begin mapping external attack
-            surface. All data stays local.
+            Create an organization and add a seed. Seeds are CANDIDATE by default; explicitly attest
+            ownership or authorization only for assets you are permitted to assess. All data stays local.
           </p>
         </div>
         <div className="space-y-4">
