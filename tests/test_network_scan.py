@@ -30,9 +30,13 @@ def test_detect_subnet_handles_ipv6():
     assert network_scan.detect_subnet("2001:db8::/64", max_hosts=256) == "2001:db8::/120"
 
 
-def test_scan_subnet_loopback_avoidance_without_network():
-    assert network_scan.scan_subnet("127.0.0.0/30", max_hosts=2) == []
-    assert network_scan.scan_subnet("::1/128", max_hosts=2) == []
+def test_scan_subnet_does_not_silently_skip_explicit_loopback_targets():
+    with patch("aegis.tentacles.network_scan.run_network_scan", side_effect=lambda host, timeout: [{"host": host}]) as scan:
+        ipv4 = network_scan.scan_subnet("127.0.0.0/30", max_hosts=2)
+        ipv6 = network_scan.scan_subnet("::1/128", max_hosts=2)
+    assert ipv4 == [{"host": "127.0.0.0"}]
+    assert ipv6 == [{"host": "::1"}]
+    assert scan.call_count == 2
 
 
 def test_scan_subnet_applies_hard_host_cap():
