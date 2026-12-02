@@ -34,8 +34,18 @@ SQLite integrity/schema/foreign keys и доступность публичны�
 - NVD CVE API 2.0 — CPE applicability enrichment; ключ необязателен.
 - CISA KEV + CISA alerts RSS + публичный каталог NSA — без API-ключей.
 - CIA FOIA Reading Room — только публичные declassified-документы, отдельная историческая коллекция, не live cyber threat feed.
+- CIRCL Vulnerability-Lookup — открытый CVE/advisory JSON API без регистрации и API-ключей.
+- FIRST EPSS — ежедневная вероятность эксплуатации CVE и percentile; API без регистрации, с атрибуцией FIRST.
+- Feodo Tracker — публичный JSON-фид C2 IP; Spamhaus DROP — CIDR; ThreatHive — IP blocklist CC BY 4.0. AEGIS сопоставляет их с IP инвентаря локально и не обращается к адресам из списков.
 - WHOIS — регистрационные метаданные без сохранения registrant/contact PII.
-- Amass и Subfinder — optional локальные бинарники в passive режиме.
+- Amass и Subfinder — optional локальные бинарники в passive режиме; для отдельных провайдеров могут быть необязательные ключи.
+- Локальный каталог обнаруживает Nmap, Naabu, Masscan, RustScan, Nuclei, httpx, dnsx, Subfinder, Amass, Katana, gau, waybackurls, tlsx, testssl.sh, WhatWeb, Nikto, ffuf, Feroxbuster, Gobuster, Dirsearch, Gowitness, Wafw00f, Sherlock, theHarvester и SpiderFoot.
 
 Краулер соблюдает robots.txt, читает sitemap.xml, ограничивает обход исходным host,
 не следует cross-origin redirects и поддерживает настраиваемые пределы одного запуска.
+
+### Реальное значение «без ключей»
+
+Новые встроенные адаптеры CIRCL, FIRST EPSS, Feodo Tracker, Spamhaus DROP и ThreatHive не требуют API-ключей, подписки или пользовательского аккаунта. Публичные сервисы всё равно могут ограничивать частоту/объём запросов и менять условия доступа: это не обходится и не отключается. Кэш AEGIS соблюдает заявленные интервалы обновления; NVD также работает без ключа, но с более строгим интервалом запросов.
+
+Полноценный глобальный поиск Shodan и Censys в список бесплатных источников не включён: эти API требуют аутентификации. Shodan InternetDB остаётся открытым lookup по IP, но не заменяет глобальный индекс.
