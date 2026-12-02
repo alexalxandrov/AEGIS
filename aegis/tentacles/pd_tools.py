@@ -368,6 +368,20 @@ def enrich_archive_urls(c, org_id, source: str, limit: int = 1000, timeout: int 
             )
             seed_asset = {"id": seed_id}
 
+        cached = c.execute(
+            """SELECT last_confirmed FROM observation
+               WHERE asset_id=? AND source=? AND key='collection_status'
+               ORDER BY id DESC LIMIT 1""",
+            (seed_asset["id"], source),
+        ).fetchone()
+        if (
+            cached is not None
+            and cached["last_confirmed"] is not None
+            and time.time() - float(cached["last_confirmed"]) < 24 * 3600
+        ):
+            stats["cached"] = stats.get("cached", 0) + 1
+            continue
+
         command = (
             ["gau", "--subs", domain]
             if source == "gau"
@@ -441,6 +455,10 @@ def enrich_archive_urls(c, org_id, source: str, limit: int = 1000, timeout: int 
                 )
                 stats["urls_seen"] += 1
                 remaining -= 1
+            store.observe(
+                c, int(seed_asset["id"]), source, "collection_status",
+                {"provider": source, "url_count": len(seen), "cached_for_seconds": 86400},
+            )
         except Exception as exc:
             stats["source_errors"].append({
                 "source": source,
