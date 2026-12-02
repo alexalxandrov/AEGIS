@@ -759,8 +759,10 @@ def create_app() -> FastAPI:
             result.append({
                 "name": row.get("name"),
                 "available": int(row.get("available") or 0),
-                "last_check": row.get("last_ok"),
-                "last_error": row.get("last_error"),
+                "health_ok": row.get("health_ok"),
+                "last_check": row.get("last_checked"),
+                "last_success": row.get("last_ok"),
+                "last_error": row.get("last_error") or row.get("health_note"),
                 "description": row.get("category") or "",
             })
         return result
