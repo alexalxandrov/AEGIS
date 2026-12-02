@@ -13,7 +13,7 @@ def _conn():
 
 
 def mark_stale_on_boot(c=None):
-    """Mark unfinished work as interrupted after a process restart."""
+    """Interrupt in-flight work while preserving runs that were still queued."""
     own = c is None
     if own:
         c = _conn()
@@ -31,7 +31,7 @@ def mark_stale_on_boot(c=None):
         )
         c.execute(
             """UPDATE scan_task SET status='failed', message='interrupted on restart', finished=?
-               WHERE status IN ('queued','running')""",
+               WHERE status='running'""",
             (time.time(),),
         )
         if own:
