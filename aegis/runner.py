@@ -264,6 +264,16 @@ def _run_source_checks(
                     stats["obs_new"] += 1
         except Exception as e:  # pragma: no cover - defensive
             source_failed("email_policy", e, f"Email check failed for {value}")
+    # -- Operator-selected bounded port scan -------------------------------
+    if allow_active and _source_enabled(enabled_sources, "network_scan"):
+        try:
+            from .tentacles import network_scan
+            port_results = network_scan.run_network_scan(value)
+            if _observe(conn, asset_id, "network_scan", "ports", port_results, allow_empty=True):
+                stats["obs_new"] += 1
+        except Exception as e:
+            source_failed("network_scan", e, f"Network scan failed for {value}")
+
     # -- Operator-selected active web probe ---------------------------------
     if allow_active and _source_enabled(enabled_sources, "http_tls") and web_fn:
         try:
@@ -483,26 +493,38 @@ def run_org(
         total_stats["assets_new"] += stats["assets_new"]
         total_stats["source_errors"].extend(stats.get("source_errors", []))
 
-    # IP enrichment is passive and uses public datasets only. The IP itself is
-    # never contacted; its RIPEstat/InternetDB metadata is queried instead.
-    if real_sources:
+    # IP enrichment is passive; optional active network scanning runs only
+    # when the operator selected active mode and the network_scan source.
+    if real_sources or (allow_active and _source_enabled(enabled_sources, "network_scan")):
         ip_rows = cur.execute(
             "SELECT id,value FROM asset WHERE org_id=? AND kind='ip' ORDER BY id",
             (org_id,),
         ).fetchall()
         for ip_row in ip_rows[:max(0, int(limit))] if limit is not None else ip_rows:
             requested_ip_sources = None if enabled_sources is None else set(enabled_sources) & {"ripestat", "internetdb"}
-            if requested_ip_sources is not None and not requested_ip_sources:
-                continue
-            items = (
-                collectors.ip_intelligence(ip_row["value"])
-                if requested_ip_sources is None
-                else collectors.ip_intelligence(ip_row["value"], sources=requested_ip_sources)
-            )
-            for item in items:
-                key = str(item.get("key") or "intel")
-                if _observe(conn, ip_row["id"], "intel", key, item.get("value")):
-                    total_stats["obs_new"] += 1
+            if real_sources and (requested_ip_sources is None or requested_ip_sources):
+                items = (
+                    collectors.ip_intelligence(ip_row["value"])
+                    if requested_ip_sources is None
+                    else collectors.ip_intelligence(ip_row["value"], sources=requested_ip_sources)
+                )
+                for item in items:
+                    key = str(item.get("key") or "intel")
+                    if _observe(conn, ip_row["id"], "intel", key, item.get("value")):
+                        total_stats["obs_new"] += 1
+            if allow_active and _source_enabled(enabled_sources, "network_scan"):
+                try:
+                    from .tentacles import network_scan
+                    port_results = network_scan.run_network_scan(ip_row["value"])
+                    if _observe(conn, ip_row["id"], "network_scan", "ports", port_results, allow_empty=True):
+                        total_stats["obs_new"] += 1
+                except Exception as e:
+                    total_stats["source_errors"].append({
+                        "source": "network_scan",
+                        "error": type(e).__name__,
+                        "message": str(e)[:240],
+                    })
+                    logger.exception("Network scan failed for IP %s", ip_row["value"])
     return total_stats
 
 
