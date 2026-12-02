@@ -37,7 +37,7 @@ class T(unittest.TestCase):
         store.upsert_asset(c,1,"domain","test.com",1,1,"VERIFIED"); c.execute("INSERT INTO seed(org_id,kind,value,verified) VALUES(1,'domain','test.com',1)")
         ctf=lambda c,a:[{"asset_value":n,"key":"ct_certs","value":sorted(v["certs"])} for n,v in ct.names_from_rows(ROWS,"test.com").items()]
         dnf=lambda c,a:[{"key":"dns_A","value":["9.9.9.9"],"agree":True}]
-        ipf=lambda ip:[{"key":"bgp","value":{"prefix":"9.9.9.0/24","asns":[{"asn":13335,"holder":"CLOUDFLARENET"}]}}]; domf=lambda d:[{"key":"rdap","value":{"ns":[]}}]
+        ipf=lambda ip:[{"key":"bgp","value":{"prefix":"9.9.9.0/24","asns":[{"asn":13335,"holder":"CLOUDFLARENET"}]}}]; domf=lambda d:[{"key":"local_geoip","value":{"country_code":"US"}}]
         kw=dict(log=lambda *_:0,ct_fn=ctf,dns_fn=dnf,ip_fn=ipf,dom_fn=domf)
         with patch("aegis.runner.dns.resolve", side_effect=lambda *args, **kwargs: {"values": [], "agree": True}), \
              patch("aegis.runner.email_tentacle.check", return_value={"spf": None, "dmarc": None, "dkim": []}), \
@@ -172,7 +172,7 @@ class LocalNvdSnapshotTests(unittest.TestCase):
         with patch(
             "aegis.tentacles.local_vuln_db.lookup_cpe", return_value=expected
         ) as lookup, patch(
-            "aegis.tentacles.cve.requests.get",
+            "aegis.tentacles.local_vuln_db.requests.get",
             side_effect=AssertionError("NVD per-CPE API must never be called"),
             create=True,
         ):
