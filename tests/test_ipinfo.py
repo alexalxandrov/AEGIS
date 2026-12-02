@@ -98,7 +98,7 @@ def test_runner_stores_ipinfo_graph_evidence_and_seven_day_cache():
             "SELECT id FROM asset WHERE kind='domain' AND value='dns.google'"
         ).fetchone()["id"]
         asn_id = connection.execute(
-            "SELECT id FROM asset WHERE kind='asn' AND value='AS15169'"
+            "SELECT id FROM asset WHERE kind='asn' AND value='as15169'"
         ).fetchone()["id"]
         relations = {
             row["rel"] for row in connection.execute(
