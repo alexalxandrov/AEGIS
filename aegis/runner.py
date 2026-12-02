@@ -676,51 +676,28 @@ def run_org(
                     })
                     logger.exception("Network scan failed for IP %s", ip_row["value"])
 
-    # Team Cymru bulk origin mapping is refreshed every four hours, matching
-    # the publisher's BGP data cadence. Submit only global IPs and only missing/
-    # stale records; IPv4 and IPv6 are split into separate WHOIS bulk requests.
-    if real_sources and _source_enabled(enabled_sources, "team_cymru"):
-        team_rows = conn.execute(
+    # Local IP-to-ASN matching is an indexed SQLite lookup. No IP is
+    # transmitted to a public service and no per-scan provider quota applies.
+    if real_sources and _source_enabled(enabled_sources, "local_ip2asn"):
+        local_ip_rows = conn.execute(
             "SELECT id,value FROM asset WHERE org_id=? AND kind='ip' ORDER BY id",
             (org_id,),
         ).fetchall()
-        due_team_rows = []
-        for row in team_rows:
-            cached = conn.execute(
-                """SELECT last_confirmed FROM observation
-                   WHERE asset_id=? AND source='intel' AND key='team_cymru'
-                   ORDER BY id DESC LIMIT 1""",
-                (row["id"],),
-            ).fetchone()
-            fresh = (
-                cached is not None and cached["last_confirmed"] is not None
-                and time.time() - float(cached["last_confirmed"]) < 4 * 3600
-            )
-            if fresh:
-                total_stats["team_cymru_cached"] = total_stats.get("team_cymru_cached", 0) + 1
-                continue
+        if not local_ip_rows:
+            total_stats.setdefault("source_skipped", []).append("local_ip2asn")
+        else:
             try:
-                address = ipaddress.ip_address(str(row["value"]))
-            except ValueError:
-                continue
-            if address.is_global:
-                due_team_rows.append(row)
-        if not team_rows:
-            total_stats.setdefault("source_skipped", []).append("team_cymru")
-        elif due_team_rows:
-            selected_rows = due_team_rows
-            try:
-                result = collectors.team_cymru_ip_mappings(
-                    [row["value"] for row in selected_rows]
+                result = collectors.local_ip_asn_mappings(
+                    [row["value"] for row in local_ip_rows]
                 )
                 for error in getattr(result, "source_errors", []) or []:
                     if isinstance(error, dict):
                         total_stats["source_errors"].append({
-                            "source": str(error.get("source") or "team_cymru"),
+                            "source": str(error.get("source") or "local_ip2asn"),
                             "error": str(error.get("error") or "SourceError"),
-                            "message": str(error.get("message") or "Team Cymru lookup failed")[:240],
+                            "message": str(error.get("message") or "Local IP-to-ASN lookup failed")[:240],
                         })
-                ip_id_by_value = {str(row["value"]): int(row["id"]) for row in selected_rows}
+                ip_id_by_value = {str(row["value"]): int(row["id"]) for row in local_ip_rows}
                 for item in result:
                     ip_value = str(item.get("asset_value") or "")
                     ip_id = ip_id_by_value.get(ip_value)
@@ -728,20 +705,20 @@ def run_org(
                     if ip_id is None or not isinstance(value_payload, dict):
                         continue
                     if _observe(
-                        conn, ip_id, "intel", "team_cymru",
+                        conn, ip_id, "intel", "local_ip2asn",
                         value_payload, allow_empty=True,
                     ):
                         total_stats["obs_new"] += 1
                     _expand_ip_intelligence_graph(
-                        conn, org_id, ip_id, "team_cymru", value_payload, total_stats
+                        conn, org_id, ip_id, "local_ip2asn", value_payload, total_stats
                     )
-                total_stats["team_cymru_checked"] = len(selected_rows)
+                total_stats["local_ip2asn_checked"] = len(local_ip_rows)
             except Exception as exc:
                 total_stats["source_errors"].append({
-                    "source": "team_cymru", "error": type(exc).__name__,
+                    "source": "local_ip2asn", "error": type(exc).__name__,
                     "message": str(exc)[:240],
                 })
-                logger.exception("Team Cymru bulk mapping failed")
+                logger.exception("Local IP-to-ASN lookup failed")
 
     # Optional NVD enrichment is a separate passive source. It consumes only
     # CPE hints already stored by the public IP-intelligence collector; it
