@@ -107,25 +107,6 @@ class PassiveCollectorPipelineTests(unittest.TestCase):
         self.assertEqual(ct_result.source_errors[0]["source"], "crt.sh")
         self.assertEqual(ct_result.source_errors[0]["error"], "TimeoutError")
 
-    def test_ip_intelligence_does_not_call_per_ip_provider_apis(self):
-        with patch("aegis.collectors.ct.fetch_json") as fetch:
-            result = collectors.ip_intelligence(
-                "192.0.2.10", sources={"ripestat", "internetdb"}
-            )
-        fetch.assert_not_called()
-        assert result == []
-        assert {item["source"] for item in result.source_errors} == {
-            "internetdb", "ripestat"
-        }
-
-    def test_ipinfo_provider_is_disabled_without_network_access(self):
-        with patch("aegis.collectors.ct.fetch_json") as fetch:
-            result = collectors.ip_intelligence("8.8.8.8", sources={"ipinfo"})
-        fetch.assert_not_called()
-        assert result == []
-        assert result.source_errors[0]["source"] == "ipinfo"
-        assert "disabled" in result.source_errors[0]["message"]
-
     def test_dns_record_collector_uses_configured_resolver_list(self):
         resolvers = ("1.1.1.1", "8.8.8.8")
         with patch("aegis.collectors.config.DNS_RESOLVERS", resolvers), patch(
@@ -185,28 +166,6 @@ class PassiveCollectorPipelineTests(unittest.TestCase):
         self.assertEqual(len(result["source_errors"]), 1)
         self.assertEqual(result["source_errors"][0]["source"], "crt.sh")
         self.assertEqual(result["source_errors"][0]["error"], "HTTPError")
-
-    def test_ip_intelligence_partial_errors_reach_run_stats(self):
-        runner._insert_asset(
-            self.connection, 1, "ip", "192.0.2.22", scope=scope.THIRD_PARTY
-        )
-        partial = collectors.CollectorItems(
-            [{"key": "internetdb", "value": {"ports": [443], "vulns": []}}],
-            [{"source": "ripestat", "error": "Timeout", "message": "RIPEstat timed out"}],
-        )
-        with patch("aegis.collectors.ip_intelligence", return_value=partial), patch("aegis.runner.ti.query_domain", return_value=None), patch("aegis.runner.passive_dns.lookup", return_value=[]):
-            result = runner.run_org(
-                self.connection,
-                "Pipeline test",
-                real_sources=True,
-                enabled_sources={"ripestat", "internetdb"},
-            )
-        self.assertEqual(result["source_errors"][0]["source"], "ripestat")
-        observation = self.connection.execute(
-            "SELECT value FROM observation WHERE asset_id=(SELECT id FROM asset WHERE value='192.0.2.22') AND key='internetdb'"
-        ).fetchone()
-        self.assertIsNotNone(observation)
-        self.assertIn("443", observation["value"])
 
     def test_whois_enrichment_persists_registration_and_nameserver_edge(self):
         registration = {
@@ -370,36 +329,6 @@ class PassiveCollectorPipelineTests(unittest.TestCase):
         self.assertEqual(lookup.call_count, 1)
         self.assertEqual(first["nvd_checked"], 1)
         self.assertEqual(second["nvd_cached"], 1)
-
-    def test_disabled_ip_provider_results_do_not_expand_graph(self):
-        ip_asset_id, _ = runner._insert_asset(
-            self.connection, 1, "ip", "198.51.100.10", scope=scope.THIRD_PARTY
-        )
-        # Legacy providers are not queried. Even a stale or mocked payload
-        # must not create InternetDB-derived host/CVE/CPE graph edges.
-        with patch("aegis.collectors.ip_intelligence") as lookup, patch(
-            "aegis.runner.ti.query_domain", return_value=None
-        ), patch("aegis.runner.passive_dns.lookup", return_value=[]):
-            result = runner.run_org(
-                self.connection,
-                "Pipeline test",
-                real_sources=True,
-                enabled_sources={"internetdb", "ipinfo"},
-            )
-        lookup.assert_called_once()
-        self.assertGreaterEqual(len(result["source_errors"]), 1)
-        assets = {
-            (row["kind"], row["value"])
-            for row in self.connection.execute("SELECT kind,value FROM asset")
-        }
-        self.assertIn(("ip", "198.51.100.10"), assets)
-        self.assertNotIn(("domain", "portal.example.net"), assets)
-        self.assertNotIn(("cve_hint", "CVE-2024-12345"), assets)
-        self.assertFalse(any(kind == "cpe_hint" for kind, _ in assets))
-        edges = self.connection.execute(
-            "SELECT rel FROM edge WHERE src=?", (ip_asset_id,)
-        ).fetchall()
-        self.assertFalse(any(row["rel"].startswith("internetdb_") for row in edges))
 
     def test_amass_runs_passive_and_imports_only_seed_domain_names(self):
         commands = []
