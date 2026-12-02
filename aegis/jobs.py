@@ -108,7 +108,7 @@ def _default_sources(mode):
     # Local-first, credential-free intelligence sources. Archive APIs and
     # per-object provider lookups are deliberately not part of the default run.
     base = [
-        "crt.sh", "dns", "email_policy", "local_ip2asn", "local_rir_stats", "sslbl_cert",
+        "crt.sh", "dns", "email_policy", "local_ip2asn", "local_rir_stats", "local_geoip", "sslbl_cert",
         "nvd", "gov_advisories", "vuln_intel", "osv_packages", "public_feeds",
     ]
     if mode in ("active", "full"):
