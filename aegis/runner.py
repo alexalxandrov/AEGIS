@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import ipaddress
 import logging
+import os
 import re
 import sqlite3
 from typing import Callable, Dict, List, Tuple
@@ -721,6 +722,106 @@ def run_org(
                         "message": str(e)[:240],
                     })
                     logger.exception("Network scan failed for IP %s", ip_row["value"])
+
+    # Optional NVD enrichment is a separate passive source. It consumes only
+    # CPE hints already stored by the public IP-intelligence collector; it
+    # never scans hosts or promotes a CVE match to a confirmed finding.
+    if real_sources and _source_enabled(enabled_sources, "nvd"):
+        cpe_rows = conn.execute(
+            """SELECT id,value FROM asset
+               WHERE org_id=? AND kind='cpe_hint' ORDER BY id LIMIT 5""",
+            (org_id,),
+        ).fetchall()
+        if not cpe_rows:
+            total_stats.setdefault("source_skipped", []).append("nvd")
+        else:
+            has_nvd_key = bool(os.environ.get("NVD_API_KEY", "").strip())
+            min_interval = 0.7 if has_nvd_key else 6.0
+            previous_request_at = None
+            total_stats["nvd_checked"] = 0
+            total_stats["nvd_cached"] = 0
+            for cpe_row in cpe_rows:
+                cached = conn.execute(
+                    """SELECT id,last_confirmed FROM observation
+                       WHERE asset_id=? AND source='nvd' AND key='cves'
+                       ORDER BY id DESC LIMIT 1""",
+                    (cpe_row["id"],),
+                ).fetchone()
+                now = time.time()
+                if (
+                    cached is not None
+                    and cached["last_confirmed"] is not None
+                    and now - float(cached["last_confirmed"]) < 86400
+                ):
+                    total_stats["nvd_cached"] += 1
+                    continue
+
+                if previous_request_at is not None:
+                    elapsed = time.monotonic() - previous_request_at
+                    if elapsed < min_interval:
+                        time.sleep(min_interval - elapsed)
+                previous_request_at = time.monotonic()
+
+                try:
+                    result = collectors.cpe_vulnerabilities(cpe_row["value"])
+                    for error in getattr(result, "source_errors", []) or []:
+                        if not isinstance(error, dict):
+                            continue
+                        total_stats["source_errors"].append({
+                            "source": str(error.get("source") or "nvd"),
+                            "error": str(error.get("error") or "SourceError"),
+                            "message": str(error.get("message") or "NVD lookup failed")[:240],
+                            "asset": cpe_row["value"],
+                        })
+
+                    for item in result:
+                        key = str(item.get("key") or "cves")
+                        if _observe(
+                            conn, cpe_row["id"], "nvd", key, item.get("value"),
+                            allow_empty=True,
+                        ):
+                            total_stats["obs_new"] += 1
+
+                        if key != "cves":
+                            continue
+                        observation = conn.execute(
+                            """SELECT id FROM observation
+                               WHERE asset_id=? AND source='nvd' AND key='cves'
+                               ORDER BY id DESC LIMIT 1""",
+                            (cpe_row["id"],),
+                        ).fetchone()
+                        if not observation:
+                            continue
+                        evidence_id = int(observation["id"])
+                        payload = item.get("value")
+                        if not isinstance(payload, dict):
+                            continue
+                        for vulnerability in (payload.get("items") or [])[:200]:
+                            if not isinstance(vulnerability, dict):
+                                continue
+                            cve_id_value = str(vulnerability.get("id") or "").strip().upper()
+                            if not _CVE_HINT_RE.fullmatch(cve_id_value):
+                                continue
+                            cve_asset_id, created = _insert_asset(
+                                conn, org_id, "cve_hint", cve_id_value,
+                                scope="THIRD_PARTY",
+                            )
+                            if created:
+                                total_stats["assets_new"] += 1
+                            store.edge(
+                                conn, cpe_row["id"], cve_asset_id, "nvd_cve_match",
+                                confidence=0.7, obs_ids=[evidence_id],
+                            )
+                    total_stats["nvd_checked"] += 1
+                except Exception as e:
+                    total_stats["source_errors"].append({
+                        "source": "nvd",
+                        "error": type(e).__name__,
+                        "message": str(e)[:240],
+                        "asset": cpe_row["value"],
+                    })
+                    logger.exception("NVD CPE enrichment failed for %s", cpe_row["value"])
+
     return total_stats
 
 
