@@ -453,26 +453,50 @@ def claim(
     conn: sqlite3.Connection,
     run_id: int | None = None,
     kind: str | None = None,
+    *,
+    strict_run_id: bool = False,
 ) -> dict | None:
-    """Atomically lease one eligible task, confined to the requested queue."""
+    """Atomically lease one eligible task.
+
+    The general queue preserves its legacy behavior: a run-specific claim first
+    prefers that run's task, then may fall back to an unassigned task. Scan
+    workers pass strict_run_id=True so they can never consume another queue.
+    """
     savepoint = "aegis_claim_task"
     conn.execute(f"SAVEPOINT {savepoint}")
     try:
         now = time.time()
-        clauses = ["status='queued'", "run_after<=?"]
+        base = ["status='queued'", "run_after<=?"]
         params: list[Any] = [now]
-        if run_id is None:
-            clauses.append("run_id IS NULL")
-        else:
-            clauses.append("run_id=?")
-            params.append(run_id)
         if kind is not None:
-            clauses.append("kind=?")
+            base.append("kind=?")
             params.append(kind)
-        row = conn.execute(
-            f"SELECT * FROM task WHERE {' AND '.join(clauses)} ORDER BY id LIMIT 1",
-            params,
-        ).fetchone()
+
+        if run_id is None:
+            clauses = [*base, "run_id IS NULL"]
+            row = conn.execute(
+                f"SELECT * FROM task WHERE {' AND '.join(clauses)} ORDER BY id LIMIT 1",
+                params,
+            ).fetchone()
+        elif strict_run_id:
+            clauses = [*base, "run_id=?"]
+            row = conn.execute(
+                f"SELECT * FROM task WHERE {' AND '.join(clauses)} ORDER BY id LIMIT 1",
+                [*params, run_id],
+            ).fetchone()
+        else:
+            clauses = [*base, "run_id=?"]
+            row = conn.execute(
+                f"SELECT * FROM task WHERE {' AND '.join(clauses)} ORDER BY id LIMIT 1",
+                [*params, run_id],
+            ).fetchone()
+            if row is None:
+                clauses = [*base, "run_id IS NULL"]
+                row = conn.execute(
+                    f"SELECT * FROM task WHERE {' AND '.join(clauses)} ORDER BY id LIMIT 1",
+                    params,
+                ).fetchone()
+
         if row is None:
             conn.execute(f"RELEASE SAVEPOINT {savepoint}")
             return None
