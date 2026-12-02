@@ -18,7 +18,6 @@ from .. import config
 QUERY_BATCH_URL = "https://api.osv.dev/v1/querybatch"
 VULN_URL = "https://api.osv.dev/v1/vulns/"
 MAX_PACKAGES = 100
-MAX_DETAILS = 50
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 
 PURL_ECOSYSTEM = {
@@ -156,12 +155,15 @@ def _normalize_vulnerability(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def query_many(packages, *, limit: int = MAX_PACKAGES, timeout: float = 20.0) -> dict[str, Any]:
-    """Query up to 100 package versions in one OSV querybatch request."""
+    """Query every valid package version, splitting into OSV API-sized batches.
+
+    The limit parameter controls packages per HTTP batch only. It never
+    truncates the total inventory. OSV currently documents no request-rate
+    limit; responses remain bounded to protect local memory.
+    """
     normalized = []
     errors = []
     for raw in packages or []:
-        if len(normalized) >= max(1, min(int(limit), MAX_PACKAGES)):
-            break
         try:
             normalized.append(normalize_package(raw))
         except Exception as exc:
@@ -178,48 +180,56 @@ def query_many(packages, *, limit: int = MAX_PACKAGES, timeout: float = 20.0) ->
         return result
 
     try:
-        payload = _post_json(
-            QUERY_BATCH_URL,
-            {"queries": [
-                {
-                    "package": {"ecosystem": item["ecosystem"], "name": item["name"]},
-                    "version": item["version"],
-                }
-                for item in normalized
-            ]},
-            timeout,
-        )
-        rows = payload.get("results")
-        if not isinstance(rows, list) or len(rows) != len(normalized):
-            raise ValueError("OSV querybatch result count does not match package queries")
-    except Exception as exc:
-        result["source_errors"].append({
-            "source": "osv_querybatch", "error": type(exc).__name__,
-            "message": str(exc)[:240],
-        })
-        return result
+        batch_size = max(1, min(int(limit), MAX_PACKAGES))
+    except (TypeError, ValueError):
+        batch_size = MAX_PACKAGES
 
     unique_ids = []
-    for index, package in enumerate(normalized):
-        row = rows[index] if isinstance(rows[index], dict) else {}
-        vulnerabilities = []
-        for vuln in (row.get("vulns") or [])[:100]:
-            if not isinstance(vuln, dict):
-                continue
-            vuln_id = str(vuln.get("id") or "").strip()
-            if not vuln_id or len(vuln_id) > 120:
-                continue
-            vulnerabilities.append({"id": vuln_id, "modified": vuln.get("modified")})
-            if vuln_id not in unique_ids:
-                unique_ids.append(vuln_id)
-        result["items"].append({
-            "package": package,
-            "vulnerability_ids": vulnerabilities,
-            "vulnerabilities": [],
-        })
+    for offset in range(0, len(normalized), batch_size):
+        chunk = normalized[offset:offset + batch_size]
+        try:
+            payload = _post_json(
+                QUERY_BATCH_URL,
+                {"queries": [
+                    {
+                        "package": {"ecosystem": item["ecosystem"], "name": item["name"]},
+                        "version": item["version"],
+                    }
+                    for item in chunk
+                ]},
+                timeout,
+            )
+            rows = payload.get("results")
+            if not isinstance(rows, list) or len(rows) != len(chunk):
+                raise ValueError("OSV querybatch result count does not match package queries")
+        except Exception as exc:
+            result["source_errors"].append({
+                "source": "osv_querybatch",
+                "error": type(exc).__name__,
+                "message": f"batch {offset // batch_size + 1}: {str(exc)[:200]}",
+            })
+            rows = [{} for _ in chunk]
+
+        for index, package in enumerate(chunk):
+            row = rows[index] if isinstance(rows[index], dict) else {}
+            vulnerabilities = []
+            for vuln in row.get("vulns") or []:
+                if not isinstance(vuln, dict):
+                    continue
+                vuln_id = str(vuln.get("id") or "").strip()
+                if not vuln_id or len(vuln_id) > 120:
+                    continue
+                vulnerabilities.append({"id": vuln_id, "modified": vuln.get("modified")})
+                if vuln_id not in unique_ids:
+                    unique_ids.append(vuln_id)
+            result["items"].append({
+                "package": package,
+                "vulnerability_ids": vulnerabilities,
+                "vulnerabilities": [],
+            })
 
     details_by_id = {}
-    for vuln_id in unique_ids[:MAX_DETAILS]:
+    for vuln_id in unique_ids:
         try:
             response = requests.get(
                 VULN_URL + quote(vuln_id, safe="-._"),
@@ -234,12 +244,12 @@ def query_many(packages, *, limit: int = MAX_PACKAGES, timeout: float = 20.0) ->
                 body = response.content
                 if len(body) > 2 * 1024 * 1024:
                     raise ValueError("OSV vulnerability detail exceeds 2 MiB")
-                payload = json.loads(body)
+                detail_payload = json.loads(body)
             finally:
                 response.close()
-            if not isinstance(payload, dict):
+            if not isinstance(detail_payload, dict):
                 raise ValueError("OSV vulnerability detail must be an object")
-            details_by_id[vuln_id] = _normalize_vulnerability(payload)
+            details_by_id[vuln_id] = _normalize_vulnerability(detail_payload)
         except Exception as exc:
             result["source_errors"].append({
                 "source": "osv_vulnerability",
