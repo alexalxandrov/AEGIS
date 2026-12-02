@@ -580,6 +580,72 @@ def _run_source_checks(
         # provide a lightweight placeholder that records an observation.
         # ------------------------------------------------------------------
         # Generic probe observation removed to avoid duplicate counts
+    # Dual-provider DNS-over-HTTPS cross-check is restricted to the
+    # operator-provided root seed, not every discovered subdomain. This limits
+    # public-resolver traffic while preserving independent DNS evidence.
+    if real_sources and _source_enabled(enabled_sources, "doh"):
+        is_root_seed = conn.execute(
+            """SELECT 1 FROM seed
+               WHERE org_id=? AND kind='domain' AND lower(value)=lower(?)
+               LIMIT 1""",
+            (org_id, value),
+        ).fetchone()
+        if is_root_seed:
+            cached_doh = conn.execute(
+                """SELECT last_confirmed FROM observation
+                   WHERE asset_id=? AND source='doh' AND key='comparison'
+                   ORDER BY id DESC LIMIT 1""",
+                (asset_id,),
+            ).fetchone()
+            due_doh = (
+                cached_doh is None or cached_doh["last_confirmed"] is None
+                or time.time() - float(cached_doh["last_confirmed"]) >= 12 * 3600
+            )
+            if not due_doh:
+                stats["doh_cached"] = stats.get("doh_cached", 0) + 1
+            else:
+                try:
+                    result = collectors.doh_crosscheck(value)
+                    record_collector_errors(result, "doh")
+                    for item in result:
+                        payload = item.get("value")
+                        if not isinstance(payload, dict):
+                            continue
+                        if _observe(conn, asset_id, "doh", "comparison", payload, allow_empty=True):
+                            stats["obs_new"] += 1
+                        evidence = conn.execute(
+                            """SELECT id FROM observation
+                               WHERE asset_id=? AND source='doh' AND key='comparison'
+                               ORDER BY id DESC LIMIT 1""",
+                            (asset_id,),
+                        ).fetchone()
+                        evidence_ids = [int(evidence["id"])] if evidence else []
+                        for provider, records in (payload.get("providers") or {}).items():
+                            if not isinstance(records, dict):
+                                continue
+                            for rtype, provider_result in records.items():
+                                if not isinstance(provider_result, dict):
+                                    continue
+                                for answer in (provider_result.get("records") or [])[:100]:
+                                    if not isinstance(answer, dict):
+                                        continue
+                                    try:
+                                        address = ipaddress.ip_address(str(answer.get("address") or ""))
+                                    except ValueError:
+                                        continue
+                                    ip_id, created = _insert_asset(
+                                        conn, org_id, "ip", str(address), scope="THIRD_PARTY"
+                                    )
+                                    if created:
+                                        stats["assets_new"] += 1
+                                    store.edge(
+                                        conn, asset_id, ip_id,
+                                        f"resolves_to_doh_{provider}_{rtype.lower()}",
+                                        confidence=0.8, obs_ids=evidence_ids,
+                                    )
+                except Exception as exc:
+                    source_failed("doh", exc, f"DNS-over-HTTPS failed for {value}")
+
     # Common Crawl provides an independent public archive index. Do not
     # fetch archived URLs: persist only the URL and CDX metadata. Query once
     # per domain every seven days to respect the public index service.
