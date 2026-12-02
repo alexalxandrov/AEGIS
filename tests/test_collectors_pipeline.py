@@ -216,6 +216,81 @@ class PassiveCollectorPipelineTests(unittest.TestCase):
         self.assertIsNotNone(observation)
         self.assertIn("443", observation["value"])
 
+    def test_nvd_enrichment_links_cves_to_cpe_and_observation(self):
+        cpe = "cpe:2.3:a:apache:http_server:2.4.58:*:*:*:*:*:*:*"
+        cpe_asset_id, _ = runner._insert_asset(
+            self.connection, 1, "cpe_hint", cpe, scope=scope.THIRD_PARTY
+        )
+        result_payload = {
+            "cpe": cpe,
+            "total_results": 1,
+            "returned": 1,
+            "truncated": False,
+            "items": [{"id": "CVE-2024-12345", "cvss_score": 9.8}],
+        }
+        response = collectors.CollectorItems([
+            {"key": "cves", "value": result_payload}
+        ])
+        with patch("aegis.collectors.cpe_vulnerabilities", return_value=response) as lookup, patch(
+            "aegis.runner.ti.query_domain", return_value=None
+        ), patch("aegis.runner.passive_dns.lookup", return_value=[]):
+            result = runner.run_org(
+                self.connection,
+                "Pipeline test",
+                real_sources=True,
+                enabled_sources={"nvd"},
+            )
+
+        lookup.assert_called_once_with(cpe)
+        self.assertEqual(result["source_errors"], [])
+        cve_asset = self.connection.execute(
+            "SELECT id,kind,value FROM asset WHERE kind='cve_hint' AND value='cve-2024-12345'"
+        ).fetchone()
+        self.assertIsNotNone(cve_asset)
+        edge = self.connection.execute(
+            "SELECT obs_ids FROM edge WHERE src=? AND dst=? AND rel='nvd_cve_match'",
+            (cpe_asset_id, cve_asset["id"]),
+        ).fetchone()
+        self.assertIsNotNone(edge)
+        evidence_id = json.loads(edge["obs_ids"])[0]
+        evidence = self.connection.execute(
+            "SELECT asset_id,source,key FROM observation WHERE id=?", (evidence_id,)
+        ).fetchone()
+        self.assertEqual((evidence["asset_id"], evidence["source"], evidence["key"]),
+                         (cpe_asset_id, "nvd", "cves"))
+
+    def test_nvd_is_skipped_when_no_cpe_hints_exist(self):
+        with patch("aegis.collectors.cpe_vulnerabilities") as lookup, patch(
+            "aegis.runner.ti.query_domain", return_value=None
+        ), patch("aegis.runner.passive_dns.lookup", return_value=[]):
+            result = runner.run_org(
+                self.connection,
+                "Pipeline test",
+                real_sources=True,
+                enabled_sources={"nvd"},
+            )
+        lookup.assert_not_called()
+        self.assertEqual(result["source_skipped"], ["nvd"])
+
+    def test_nvd_results_are_cached_for_twenty_four_hours(self):
+        cpe = "cpe:2.3:a:apache:http_server:2.4.58:*:*:*:*:*:*:*"
+        runner._insert_asset(self.connection, 1, "cpe_hint", cpe, scope=scope.THIRD_PARTY)
+        response = collectors.CollectorItems([
+            {"key": "cves", "value": {"cpe": cpe, "items": []}}
+        ])
+        with patch("aegis.collectors.cpe_vulnerabilities", return_value=response) as lookup, patch(
+            "aegis.runner.ti.query_domain", return_value=None
+        ), patch("aegis.runner.passive_dns.lookup", return_value=[]):
+            first = runner.run_org(
+                self.connection, "Pipeline test", real_sources=True, enabled_sources={"nvd"}
+            )
+            second = runner.run_org(
+                self.connection, "Pipeline test", real_sources=True, enabled_sources={"nvd"}
+            )
+        self.assertEqual(lookup.call_count, 1)
+        self.assertEqual(first["nvd_checked"], 1)
+        self.assertEqual(second["nvd_cached"], 1)
+
     def test_ip_intelligence_expands_graph_with_observation_provenance(self):
         ip_asset_id, _ = runner._insert_asset(
             self.connection, 1, "ip", "198.51.100.10", scope=scope.THIRD_PARTY
