@@ -13,21 +13,27 @@ def _conn():
 
 
 def mark_stale_on_boot(c=None):
-    """После рестарта незавершённые runs не продолжаются бесконтрольно."""
+    """Mark unfinished work as interrupted after a process restart."""
     own = c is None
     if own:
         c = _conn()
-    c.execute(
-        """UPDATE scan_run SET status='interrupted', stage='interrupted',
-           finished=COALESCE(finished,?), error=COALESCE(error,'process restarted')
-           WHERE status IN ('queued','running')""",
-        (time.time(),),
-    )
-    c.execute(
-        """UPDATE task SET status='failed', error='interrupted on restart', finished=?
-           WHERE status IN ('queued','running')""",
-        (time.time(),),
-    )
+    try:
+        c.execute(
+            """UPDATE scan_run SET status='interrupted', stage='interrupted',
+               finished=COALESCE(finished,?), error=COALESCE(error,'process restarted')
+               WHERE status IN ('queued','running')""",
+            (time.time(),),
+        )
+        c.execute(
+            """UPDATE task SET status='failed', error='interrupted on restart', finished=?
+               WHERE status IN ('queued','running')""",
+            (time.time(),),
+        )
+        if own:
+            c.commit()
+    finally:
+        if own:
+            c.close()
 
 
 def list_runs(c, org_id=None, limit=50):
@@ -63,7 +69,9 @@ def _run_dict(r):
 def create_run(c, org_id, mode="passive", source_names=None, limit=300, brute=False, wayback=True, hours=48):
     if mode not in ("passive", "active", "full"):
         raise ValueError("mode must be passive|active|full")
-    srcs = source_names or _default_sources(mode)
+    srcs = list(_default_sources(mode) if source_names is None else dict.fromkeys(source_names))
+    if not srcs:
+        raise ValueError("at least one source must be selected")
     now = time.time()
     cur = c.execute(
         """INSERT INTO scan_run(org_id,mode,status,stage,sources_json,stats_json,created,progress_done,progress_total)
@@ -112,8 +120,11 @@ def _cancelled(run_id):
         if _cancel.get(run_id):
             return True
     c = _conn()
-    r = c.execute("SELECT cancel_requested FROM scan_run WHERE id=?", (run_id,)).fetchone()
-    return bool(r and r["cancel_requested"])
+    try:
+        r = c.execute("SELECT cancel_requested FROM scan_run WHERE id=?", (run_id,)).fetchone()
+        return bool(r and r["cancel_requested"])
+    finally:
+        c.close()
 
 
 def _set_stage(c, run_id, stage, done=None, total=None, message=None, status=None):
@@ -210,6 +221,7 @@ def execute_run(run_id: int):
                     brute=brute,
                     wb=wayback and "wayback" in srcs,
                     real_sources=True,
+                    enabled_sources=set(srcs),
                 )
                 stats["runner"] = st
                 for s in srcs:
@@ -235,7 +247,13 @@ def execute_run(run_id: int):
             _task_status(c, run_id, "http_tls", "running")
             _set_stage(c, run_id, "active_probes", done, total, "active HTTP/TLS")
             try:
-                st = runner.probe_org(c, org["name"], real_sources=True)
+                st = runner.probe_org(
+                    c,
+                    org["name"],
+                    real_sources=True,
+                    limit=limit,
+                    enabled_sources={"http_tls"},
+                )
                 stats["probe"] = st
                 _task_status(c, run_id, "http_tls", "done", f"probed={st.get('probed', 0)}")
             except Exception as e:
@@ -248,6 +266,14 @@ def execute_run(run_id: int):
 
         if _cancelled(run_id):
             raise InterruptedError("cancelled")
+
+        integrated = {
+            "crt.sh", "dns", "wayback", "email_policy", "rdap",
+            "ripestat", "internetdb", "subfinder", "http_tls",
+        }
+        for source_name in srcs:
+            if source_name not in integrated:
+                _task_status(c, run_id, source_name, "skipped", "adapter not integrated in scan orchestration")
 
         _set_stage(c, run_id, "diff_risk", done, total, "computing changes & findings")
         events = diff.compute(c, run["org_id"], time.time() - hours * 3600)
@@ -304,6 +330,8 @@ def execute_run(run_id: int):
         )
         if payload_row:
             db.finish(c, payload_row["id"], str(e))
+    finally:
+        c.close()
 
 
 def start_run_async(run_id: int):
@@ -326,9 +354,13 @@ def start_run_async(run_id: int):
 
 
 def kick_queued(c=None):
-    """Запускает потоки для queued runs (после create или ручного вызова). Не возобновляет interrupted."""
+    """Start queued runs; interrupted runs are deliberately not resumed implicitly."""
     own = c is None
     if own:
         c = _conn()
-    for r in c.execute("SELECT id FROM scan_run WHERE status='queued' ORDER BY id").fetchall():
-        start_run_async(r["id"])
+    try:
+        for row in c.execute("SELECT id FROM scan_run WHERE status='queued' ORDER BY id").fetchall():
+            start_run_async(row["id"])
+    finally:
+        if own:
+            c.close()
