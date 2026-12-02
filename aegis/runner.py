@@ -188,44 +188,24 @@ def _expand_ip_intelligence_graph(
         return
     evidence_id = int(observation["id"])
 
-    if source_key == "team_cymru":
-        asn = payload.get("asn")
+    if source_key == "local_ip2asn":
+        if payload.get("unmapped"):
+            return
         try:
-            asn_number = int(asn)
+            asn_number = int(payload.get("asn"))
         except (TypeError, ValueError):
-            asn_number = 0
-        if 1 <= asn_number <= 4294967295:
-            asn_id, created = _insert_asset(
-                conn, org_id, "asn", f"AS{asn_number}", scope="THIRD_PARTY"
-            )
-            if created:
-                stats["assets_new"] += 1
-            relation = (
-            "local_ip2asn_origin_asn"
-            if source_key == "local_ip2asn"
-            else "team_cymru_origin_asn"
+            return
+        if not 1 <= asn_number <= 4294967295:
+            return
+        asn_id, created = _insert_asset(
+            conn, org_id, "asn", f"AS{asn_number}", scope="THIRD_PARTY"
         )
+        if created:
+            stats["assets_new"] += 1
         store.edge(
-            conn, ip_asset_id, asn_id, relation,
+            conn, ip_asset_id, asn_id, "local_ip2asn_origin_asn",
             confidence=0.9, obs_ids=[evidence_id],
         )
-        prefix = payload.get("prefix")
-        if isinstance(prefix, str):
-            try:
-                network = ipaddress.ip_network(prefix.strip(), strict=False)
-                address = ipaddress.ip_address(str(payload.get("ip") or ""))
-                if network.version == address.version and address in network:
-                    prefix_id, created = _insert_asset(
-                        conn, org_id, "cidr", str(network), scope="THIRD_PARTY"
-                    )
-                    if created:
-                        stats["assets_new"] += 1
-                    store.edge(
-                        conn, ip_asset_id, prefix_id, "team_cymru_announced_prefix",
-                        confidence=0.9, obs_ids=[evidence_id],
-                    )
-            except ValueError:
-                pass
 
 
 def cached_email(email: str) -> List[dict]:
