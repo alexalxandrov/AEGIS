@@ -71,6 +71,43 @@ class ApiScopeContractTests(unittest.TestCase):
             config.DB_PATH = old_db_path
             config.DATA_DIR = old_data_dir
 
+    def test_package_purl_can_be_seeded_for_osv_inventory(self):
+        old_db_path, old_data_dir = config.DB_PATH, config.DATA_DIR
+        try:
+            with tempfile.TemporaryDirectory(prefix="aegis-package-api-") as tmp, patch.dict(os.environ, {"AEGIS_DATA": tmp}):
+                config.DATA_DIR = Path(tmp)
+                config.DB_PATH = Path(tmp) / "aegis.db"
+                app = create_app()
+                with TestClient(app) as client:
+                    org = client.post("/api/orgs", json={"name": "Package API"}).json()
+                    org_id = org["id"]
+                    purl = "pkg:maven/Org.Example/Library@1.2.3"
+                    created = client.post(
+                        f"/api/orgs/{org_id}/seeds",
+                        json={"kind": "package", "value": purl},
+                    )
+                    self.assertEqual(created.status_code, 201)
+                    asset_id = created.json()["asset_id"]
+
+                    connection = db.connect()
+                    try:
+                        row = connection.execute(
+                            "SELECT kind,value FROM asset WHERE id=?", (asset_id,)
+                        ).fetchone()
+                    finally:
+                        connection.close()
+                    self.assertEqual(row["kind"], "package")
+                    self.assertEqual(row["value"], purl)
+
+                    invalid = client.post(
+                        f"/api/orgs/{org_id}/seeds",
+                        json={"kind": "package", "value": "pkg:pypi/requests"},
+                    )
+                    self.assertEqual(invalid.status_code, 422)
+        finally:
+            config.DB_PATH = old_db_path
+            config.DATA_DIR = old_data_dir
+
     def test_health_organization_seed_and_scope_contract(self):
         old_db_path, old_data_dir = config.DB_PATH, config.DATA_DIR
         try:
