@@ -29,6 +29,11 @@ def mark_stale_on_boot(c=None):
                WHERE status IN ('queued','running')""",
             (time.time(),),
         )
+        c.execute(
+            """UPDATE scan_task SET status='failed', message='interrupted on restart', finished=?
+               WHERE status IN ('queued','running')""",
+            (time.time(),),
+        )
         if own:
             c.commit()
     finally:
@@ -160,8 +165,10 @@ def execute_run(run_id: int):
     c = _conn()
     run = c.execute("SELECT * FROM scan_run WHERE id=?", (run_id,)).fetchone()
     if not run:
+        c.close()
         return
     if run["status"] == "interrupted":
+        c.close()
         return
     org = c.execute("SELECT name FROM organization WHERE id=?", (run["org_id"],)).fetchone()
     if not org:
@@ -169,6 +176,8 @@ def execute_run(run_id: int):
             "UPDATE scan_run SET status='failed', error='org missing', finished=? WHERE id=?",
             (time.time(), run_id),
         )
+        c.commit()
+        c.close()
         return
 
     payload_row = c.execute(
