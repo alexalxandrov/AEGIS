@@ -64,10 +64,19 @@ The recovery branch repairs the most dangerous regressions introduced in the Dec
 - Inventory baselines now persist an organisation-level baseline timestamp, so existing assets are hidden from future NEW_ASSET events while assets discovered later remain visible. Remediation revalidation and further baseline/diff edge-case coverage remain outstanding.
 
 ### P3 — AI Analyst
-- Make all AI tools strictly read-only and allow-listed; validate every citation against stored IDs.
-- Add prompt-injection isolation for collected web/repository/banner/document content.
-- Verify that answers distinguish observed facts, hypotheses and missing evidence.
-- Test optional Ollama behavior with unavailable service/model and configured model; do not silently downgrade.
+
+Implemented in the current recovery increment:
+- The primary `POST /api/ai/ask` route now uses `aegis.ai_advanced.ask_with_tools`.
+- The model can request only four fixed read-only queries: get one asset, list findings, list recent changes, and retrieve one asset's observation history. Tool arguments are validated, queries are parameterized and constrained to the current organisation, and each request is capped at four tool calls. Arbitrary SQL, caller-supplied tool implementations and write operations are not supported.
+- Citation IDs are validated against the SQLite records and organisation ownership before they are returned or saved. Supported identifiers include observations, findings, assets, changes, events, risk assessments and scan runs.
+- Collected evidence and tool results are serialized as data and marked untrusted in the prompt. Finding explanations reference the finding ID; raw finding text is not spliced into the operator question.
+- The read-only tool path checks local Ollama availability and the configured model before inference; it does not silently select another model.
+- Regression tests cover tool allowlisting, organisation isolation, strict arguments, prompt-data separation and evidence-aware cache invalidation.
+
+Remaining AI work:
+- Citation validation currently proves that referenced IDs exist in the right organisation; it does not independently prove that every sentence, number, date or causal interpretation in the model's answer is entailed by those records.
+- Fact-versus-hypothesis labeling still needs deterministic enforcement and additional adversarial prompt-injection tests across collector evidence types.
+- Validate the full Ollama lifecycle on the operator's Linux inference host. No Ollama URL, host, port, transport setting or network collector was changed in this increment.
 
 ### P4 — product finish (deferred)
 - Website/UI implementation and browser validation are explicitly deferred by the operator; do not spend the current development pass on frontend work.
