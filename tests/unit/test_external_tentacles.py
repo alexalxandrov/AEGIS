@@ -95,10 +95,10 @@ def test_cached_dns_expiration(monkeypatch, capsys):
     assert third is not first
     assert call_count == 2
 
-    # Second call with same args – should hit cache, not resolver
+    # The refreshed entry is now cached; subsequent reads must return it.
     result2 = runner.cached_dns("example.com", "A", tuple([]))
-    assert result2 is result1  # same dict object from cache
-    assert call_count == 1
+    assert result2 is third
+    assert call_count == 2
 
 
 def test_cached_email_uses_cache(monkeypatch):
