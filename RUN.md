@@ -135,7 +135,9 @@ python starter.py --sync-dns-history --dns-root example.com
 
 ~~~bash
 python -m pip install -r requirements-bgp.txt
-~~~ Вначале задайте точные префиксы и небольшой временной
+~~~
+
+Вначале задайте точные префиксы и небольшой временной
 отрезок:
 
 ~~~bash
