@@ -184,7 +184,7 @@ def import_file(file_path, *, path=None, sha256=None, etag=None, last_modified=N
         with source.open("rb") as raw:
             for raw_line in raw:
                 if len(raw_line) > MAX_LINE_BYTES:
-                    continue
+                    raise ValueError(f"NRO/RIR delegated record exceeds {MAX_LINE_BYTES} bytes")
                 line = raw_line.decode("utf-8", errors="replace")
                 if not line or line.startswith("#") or line.startswith("2|"):
                     continue
