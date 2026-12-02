@@ -303,6 +303,7 @@ def _run_source_checks(
     log: Callable | None,
     allow_active: bool = False,
     enabled_sources: set[str] | None = None,
+    real_sources: bool = False,
 ):
     """Internal helper that performs source checks for a single asset.
 
@@ -587,7 +588,7 @@ def _run_source_checks(
     # ------------------------------------------------------------------
     try:
         # Threat‑intelligence lookup – domain level
-        ti_data = ti.query_domain(value) if _source_enabled(enabled_sources, "threat_intel") else None
+        ti_data = ti.query_domain(value) if real_sources and _source_enabled(enabled_sources, "threat_intel") else None
         if ti_data:
             if _observe(conn, asset_id, "ti_domain", "data", ti_data):
                 stats["obs_new"] += 1
@@ -596,7 +597,7 @@ def _run_source_checks(
 
     try:
         # Passive DNS – resolve domain to IPs
-        ips = passive_dns.lookup(value) if _source_enabled(enabled_sources, "passive_dns") else []
+        ips = passive_dns.lookup(value) if real_sources and _source_enabled(enabled_sources, "passive_dns") else []
         if ips:
             for ip in ips:
                 if _observe(conn, asset_id, "dns_passive", "ip", ip):
@@ -697,6 +698,7 @@ def run_org(
             log,
             allow_active=allow_active,
             enabled_sources=enabled_sources,
+            real_sources=real_sources,
         )
         total_stats["obs_new"] += stats["obs_new"]
         total_stats["assets_new"] += stats["assets_new"]
