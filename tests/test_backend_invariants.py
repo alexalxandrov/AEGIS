@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import tempfile
 import unittest
+from pathlib import Path
 from contextlib import ExitStack
 from unittest.mock import patch
 
@@ -250,6 +252,92 @@ class ScanSourceSelectionTests(unittest.TestCase):
             ).fetchone()["status"],
             "failed",
         )
+
+
+class ScanWorkerExecutionTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="aegis-worker-test-")
+        self.path = Path(self.temp.name) / "worker.sqlite"
+        self.connection = db.connect(self.path)
+        self.connection.execute(
+            "INSERT INTO organization(name,created) VALUES('Worker test',1)"
+        )
+        self.connection.commit()
+
+    def tearDown(self):
+        try:
+            self.connection.close()
+        except Exception:
+            pass
+        self.temp.cleanup()
+
+    def _execute(self, run_id):
+        with patch("aegis.jobs._conn", side_effect=lambda: db.connect(self.path)), \\
+             patch("aegis.jobs.diff.compute", return_value=[]), \\
+             patch("aegis.jobs.diff.save", return_value=[]):
+            jobs.execute_run(run_id)
+
+    def test_passive_worker_claims_its_own_task_and_completes(self):
+        # An older unscoped task must not be stolen by this run's worker.
+        global_task_id = db.enqueue(self.connection, "maintenance", {"keep": True})
+        run_id = jobs.create_run(
+            self.connection, 1, mode="passive", source_names=["rdap"]
+        )
+        self.connection.close()
+
+        with patch(
+            "aegis.jobs.runner.run_org",
+            return_value={"source_errors": [], "obs_new": 0, "assets_new": 0},
+        ):
+            self._execute(run_id)
+
+        check = db.connect(self.path)
+        try:
+            run = check.execute(
+                "SELECT status,error FROM scan_run WHERE id=?", (run_id,)
+            ).fetchone()
+            task = check.execute(
+                "SELECT status,attempts,run_id FROM task WHERE run_id=? AND kind='scan'",
+                (run_id,),
+            ).fetchone()
+            unrelated = check.execute(
+                "SELECT status,attempts FROM task WHERE id=?", (global_task_id,)
+            ).fetchone()
+            source_task = check.execute(
+                "SELECT status,finished FROM scan_task WHERE run_id=? AND source='rdap'",
+                (run_id,),
+            ).fetchone()
+            self.assertEqual(run["status"], "done", run["error"])
+            self.assertEqual((task["status"], task["attempts"], task["run_id"]), ("done", 1, run_id))
+            self.assertEqual((unrelated["status"], unrelated["attempts"]), ("queued", 0))
+            self.assertEqual(source_task["status"], "done")
+            self.assertIsNotNone(source_task["finished"])
+        finally:
+            check.close()
+
+    def test_brute_flag_selects_and_executes_dns_brute_in_active_phase(self):
+        run_id = jobs.create_run(
+            self.connection,
+            1,
+            mode="active",
+            source_names=["rdap"],
+            brute=True,
+        )
+        self.connection.close()
+        with patch(
+            "aegis.jobs.runner.run_org",
+            return_value={"source_errors": [], "obs_new": 0, "assets_new": 0},
+        ) as passive, patch(
+            "aegis.jobs.runner.probe_org",
+            return_value={"source_errors": [], "obs_new": 0, "assets_new": 0},
+        ) as active:
+            self._execute(run_id)
+
+        self.assertIn("dns_brute", passive.call_args.kwargs["enabled_sources"])
+        self.assertTrue(active.call_args.kwargs["brute"])
+        self.assertEqual(active.call_args.kwargs["enabled_sources"], {"dns_brute"})
+
+
 
 
 if __name__ == "__main__":
