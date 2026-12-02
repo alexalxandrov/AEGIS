@@ -321,7 +321,7 @@ def _normalise_tool_call(call: Any) -> tuple[str | None, Dict[str, Any]]:
     return (name if isinstance(name, str) else None, arguments if isinstance(arguments, dict) else {})
 
 
-def _validated_answer(c, org_id: int, raw: Any) -> Dict[str, Any]:
+def _validated_answer(c, org_id: int, raw: Any, question: str = "") -> Dict[str, Any]:
     if not isinstance(raw, dict):
         return {
             "answer": "Модель вернула ответ неподдерживаемого формата.",
@@ -341,7 +341,7 @@ def _validated_answer(c, org_id: int, raw: Any) -> Dict[str, Any]:
         answer += "\n\nНет подтверждённых ссылок на записи этой организации."
     elif invalid_count:
         answer += "\n\nНекоторые ссылки модели отклонены как неподтверждённые."
-    ai_analyst._save_analysis(c, org_id, "", answer, cites, config.MODEL)
+    ai_analyst._save_analysis(c, org_id, question, answer, cites, config.MODEL)
     return {
         "answer": answer,
         "cites": cites,
@@ -411,7 +411,7 @@ def ask_with_tools(
             "error": str(exc)[:200],
         }
     if not isinstance(plan, dict):
-        return _validated_answer(c, org_id, plan)
+        return _validated_answer(c, org_id, plan, clean_question)
 
     raw_calls = plan.get("tool_calls")
     if not isinstance(raw_calls, list) or not raw_calls:
@@ -452,7 +452,7 @@ def ask_with_tools(
             "cites": [], "insufficient": True, "model": config.MODEL,
             "error": str(exc)[:200],
         }
-    return _validated_answer(c, org_id, final_raw)
+    return _validated_answer(c, org_id, final_raw, clean_question)
 
 
 def ask_with_cache(
