@@ -50,7 +50,7 @@ def _component_record(row: dict[str, Any], purl: str) -> dict[str, Any]:
 
 def _cyclonedx(payload: dict[str, Any]) -> list[dict[str, Any]]:
     found = []
-    stack = list(payload.get("components") or [])
+    stack = list(reversed(payload.get("components") or []))
     visited = 0
     while stack and visited < MAX_COMPONENTS:
         row = stack.pop()
