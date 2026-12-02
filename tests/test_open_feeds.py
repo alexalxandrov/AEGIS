@@ -10,9 +10,9 @@ def test_public_feeds_match_exact_ips_and_cidrs(tmp_path, monkeypatch):
             "port": 443,
             "malware": "ExampleBot",
         }]),
-        "spamhaus_drop": "198.51.100.0/24 ; example range\n# comment\n",
-        "threathive": "# generated feed\n198.51.100.11\nnot-an-ip\n",
-        "firehol_level1": "# generated feed\n198.51.100.0/24\n",
+        "spamhaus_drop": "8.8.8.0/24 ; example range\\n# comment\\n",
+        "threathive": "# generated feed\\n8.8.8.8\\nnot-an-ip\\n",
+        "firehol_level1": "# generated feed\\n9.9.9.0/24\\n",
     }
 
     def fake_get_feed(spec, cache_dir, timeout):
@@ -25,7 +25,7 @@ def test_public_feeds_match_exact_ips_and_cidrs(tmp_path, monkeypatch):
 
     monkeypatch.setattr(open_feeds, "_get_feed", fake_get_feed)
     result = open_feeds.collect_matches(
-        ["203.0.113.10", "198.51.100.7", "8.8.8.8", "192.0.2.1"],
+        ["1.2.3.4", "8.8.8.7", "8.8.8.8", "9.9.9.9"],
         cache_dir=tmp_path,
     )
 
@@ -33,10 +33,8 @@ def test_public_feeds_match_exact_ips_and_cidrs(tmp_path, monkeypatch):
     assert pairs == {
         ("1.2.3.4", "feodo"),
         ("8.8.8.7", "spamhaus_drop"),
-        ("198.51.100.11", "spamhaus_drop"),
-        ("198.51.100.11", "threathive"),
-        ("9.9.9.9", "firehol_level1"),
-        ("9.9.9.9", "firehol_level1"),
+        ("8.8.8.8", "spamhaus_drop"),
+        ("8.8.8.8", "threathive"),
         ("9.9.9.9", "firehol_level1"),
     }
     assert result["source_errors"] == []
@@ -45,7 +43,7 @@ def test_public_feeds_match_exact_ips_and_cidrs(tmp_path, monkeypatch):
 
 def test_private_and_documentation_targets_are_not_matched(monkeypatch, tmp_path):
     monkeypatch.setattr(open_feeds, "_get_feed", lambda spec, cache_dir, timeout: (
-        "10.0.0.0/8\n203.0.113.0/24\n",
+        "10.0.0.0/8\\n203.0.113.0/24\\n",
         {"source": spec["slug"], "name": spec["name"], "status": "fresh",
          "entries": None, "cache_age_seconds": 0, "attribution": spec["attribution"]},
         None,
@@ -56,10 +54,11 @@ def test_private_and_documentation_targets_are_not_matched(monkeypatch, tmp_path
     )
     assert result["matches"] == []
 
+
 def test_feed_parser_ignores_comments_and_invalid_indicators():
     spec = next(item for item in open_feeds.FEEDS if item["slug"] == "threathive")
     exact, networks = open_feeds._feed_indicators(
-        spec, "# heading\n203.0.113.2\ninvalid\n203.0.113.0/24\n"
+        spec, "# heading\\n203.0.113.2\\ninvalid\\n203.0.113.0/24\\n"
     )
     assert exact == {"203.0.113.2"}
     assert len(networks) == 1
@@ -71,6 +70,5 @@ def test_feed_sources_are_credential_free_and_cached_per_source():
     assert {spec["slug"] for spec in open_feeds.FEEDS} == {
         "feodo", "spamhaus_drop", "threathive", "firehol_level1",
     }
-    # Spamhaus's published download guidance is stricter than hourly polling.
     spamhaus = next(item for item in open_feeds.FEEDS if item["slug"] == "spamhaus_drop")
     assert spamhaus["ttl"] >= 24 * 60 * 60
