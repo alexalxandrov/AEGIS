@@ -1,4 +1,5 @@
 import unittest, threading, http.server
+from unittest.mock import patch
 from aegis import db, store, runner, diff
 from aegis.tentacles import web
 class H(http.server.BaseHTTPRequestHandler):
@@ -29,7 +30,7 @@ class T(unittest.TestCase):
         c = db.connect(":memory:")
         c.execute("INSERT INTO organization(name) VALUES('active')")
         store.upsert_asset(c, 1, "domain", "localhost.test")
-        with __import__("unittest").mock.patch(
+        with patch(
             "aegis.tentacles.web.probe_https",
             return_value={
                 "http": {"status": 200, "title": "test"},
