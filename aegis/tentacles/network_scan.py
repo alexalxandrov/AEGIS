@@ -148,7 +148,7 @@ def scan_subnet(
         hosts = [str(bounded.network_address)]
     results: List[Dict[str, str]] = []
     for host in hosts:
-        results.extend(run_network_scan(host, timeout=timeout, authorize=authorize))
+        results.extend(run_network_scan(host, timeout=timeout))
     return results
 
 
@@ -176,7 +176,6 @@ def dns_records_scan(
     target: str,
     timeout: int | None = 30,
     *,
-    authorize: Authorizer | None = None,
 ) -> List[Dict[str, str]]:
     """Run a direct DNS query."""
     output = _run_tool(
@@ -189,7 +188,6 @@ def traceroute_scan(
     target: str,
     timeout: int | None = 30,
     *,
-    authorize: Authorizer | None = None,
 ) -> List[Dict[str, str]]:
     """Run traceroute."""
     executable = _which("traceroute") or _which("tracepath")
@@ -206,7 +204,6 @@ def run_scan(
     run_id: int | None = None,
     timeout: int | None = 30,
     *,
-    authorize: Authorizer | None = None,
 ) -> list[dict[str, str]]:
     """Run the active scanner suite."""
     results: list[dict[str, str]] = []
