@@ -22,6 +22,7 @@ from .tentacles import open_feeds as open_feeds_tentacle
 from .tentacles import common_crawl as common_crawl_tentacle
 from .tentacles import doh as doh_tentacle
 from .tentacles import ipinfo as ipinfo_tentacle
+from .tentacles import team_cymru as team_cymru_tentacle
 from .tentacles import sslbl as sslbl_tentacle
 from .tentacles import osv as osv_tentacle
 
@@ -335,6 +336,21 @@ def public_feed_matches(ip_values, cache_dir=None) -> CollectorItems:
         log.warning("Public IOC feed collection failed: %s", type(exc).__name__)
         return CollectorItems(source_errors=[_source_error("public_feeds", exc)])
 
+def team_cymru_ip_mappings(ip_values) -> CollectorItems:
+    """Map a bounded IP inventory to public origin ASN/prefix metadata."""
+    try:
+        payload = team_cymru_tentacle.lookup_many(ip_values, limit=250)
+        items = [
+            {"key": "team_cymru", "asset_value": row["ip"], "value": row}
+            for row in (payload.get("items") or [])
+            if isinstance(row, dict) and row.get("ip")
+        ]
+        return CollectorItems(items, payload.get("source_errors") or [])
+    except Exception as exc:
+        log.warning("Team Cymru bulk IP-to-ASN lookup failed: %s", type(exc).__name__)
+        return CollectorItems(source_errors=[_source_error("team_cymru", exc)])
+
+
 def domain_whois(domain: str) -> CollectorItems:
     """Fetch only registration metadata; omit registrant and contact PII."""
     try:
@@ -384,5 +400,5 @@ __all__ = [
     "CollectorItems", "certificate_names", "dns_records",
     "domain_registration", "domain_whois", "ip_intelligence",
     "cpe_vulnerabilities", "public_government_advisories",
-    "vulnerability_enrichment", "public_feed_matches", "common_crawl_urls", "doh_crosscheck", "osv_package_vulnerabilities", "sslbl_certificate_matches",
+    "vulnerability_enrichment", "public_feed_matches", "common_crawl_urls", "doh_crosscheck", "osv_package_vulnerabilities", "sslbl_certificate_matches", "team_cymru_ip_mappings",
 ]
