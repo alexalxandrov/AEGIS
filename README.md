@@ -54,7 +54,9 @@ Starter принимает несколько целей:
 - aegis/db.py — SQLite schema, миграции, observations, очередь.
 - aegis/scope.py — состояния scope, exclusions и журнал активных решений.
 - aegis/engine.py — реестр и исполнитель планов щупалец.
-- aegis/runner.py / aegis/jobs.py — сбор источников, scan runs и фоновые задачи.\n- aegis/tentacles/local_vuln_db.py — локальные снимки NVD 2.0 и FIRST EPSS.\n- aegis/tentacles/local_ip_asn.py — локальная IPv4/IPv6 IPtoASN база.
+- aegis/runner.py / aegis/jobs.py — сбор источников, scan runs и фоновые задачи.
+- aegis/tentacles/local_vuln_db.py — локальные снимки NVD 2.0 и FIRST EPSS.
+- aegis/tentacles/local_ip_asn.py — локальная IPv4/IPv6 IPtoASN база.
 - aegis/store.py, aegis/graph.py, aegis/diff.py — граф, история, изменения.
 - aegis/ai_analyst.py, aegis/digest.py — локальный аналитик и цитируемые дайджесты.
 - aegis/risk_engine.py — explainable risk scoring.
