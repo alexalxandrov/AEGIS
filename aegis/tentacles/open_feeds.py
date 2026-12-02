@@ -17,7 +17,7 @@ import requests
 from .. import config
 
 USER_AGENT = getattr(config, "USER_AGENT", "AEGIS-local-recon/1.0")
-MAX_FEED_BYTES = 12 * 1024 * 1024
+MAX_FEED_BYTES = 64 * 1024 * 1024
 FEEDS = (
     {
         "name": "IPsum (30+ upstream lists)",
@@ -287,7 +287,7 @@ def _feed_indicators(spec: dict, body: str) -> tuple[set[str], list[tuple[Any, s
             raise ValueError("Feodo JSON feed is malformed") from exc
         if not isinstance(rows, list):
             raise ValueError("Feodo JSON feed must be an array")
-        for row in rows[:100000]:
+        for row in rows:
             if not isinstance(row, dict):
                 continue
             raw = str(row.get("ip_address") or "").strip()
@@ -313,8 +313,6 @@ def _feed_indicators(spec: dict, body: str) -> tuple[set[str], list[tuple[Any, s
                         count += 1
                     except ValueError:
                         pass
-                if count >= 300000:
-                    break
                 continue
             if spec["format"] == "dshield_cidr":
                 # DShield block.txt is TSV: start_ip, end_ip, prefix, ...
@@ -347,8 +345,6 @@ def _feed_indicators(spec: dict, body: str) -> tuple[set[str], list[tuple[Any, s
             except ValueError:
                 continue
             count += 1
-            if count >= 300000:
-                break
     return exact, networks
 
 
@@ -371,8 +367,6 @@ def _feed_ip_counts(body: str) -> dict[str, int]:
         if not address.is_global or count < 1 or count > 100:
             continue
         counts[str(address)] = count
-        if len(counts) >= 250000:
-            break
     return counts
 def collect_matches(
     ip_values,
