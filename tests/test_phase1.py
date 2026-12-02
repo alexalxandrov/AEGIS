@@ -6,6 +6,27 @@ ROWS=[{"id":3,"name_value":"bad@a.test.com"},{"id":1,"name_value":"a.test.com\n*
 class T(unittest.TestCase):
     def test_names(self):
         n=ct.names_from_rows(ROWS,"test.com"); self.assertEqual(set(n),{"a.test.com","test.com","mail.test.com"})
+    def test_resolve_does_not_claim_agreement_when_a_resolver_times_out(self):
+        def query(name, record_type, resolver):
+            if resolver == "1.1.1.1":
+                return ["192.0.2.10"]
+            raise dns.exception.Timeout
+
+        result = dns.resolve("example.com", "A", ["1.1.1.1", "8.8.8.8"], query)
+        self.assertEqual(result["values"], ["192.0.2.10"])
+        self.assertFalse(result["agree"])
+        self.assertEqual(result["errors"]["8.8.8.8"], "timeout")
+
+    def test_resolve_treats_matching_nxdomain_as_consistent_negative_answer(self):
+        def query(name, record_type, resolver):
+            raise dns.resolver.NXDOMAIN
+
+        result = dns.resolve("missing.example", "A", ["1.1.1.1", "8.8.8.8"], query)
+        self.assertEqual(result["values"], [])
+        self.assertTrue(result["agree"])
+        self.assertEqual(result["errors"]["1.1.1.1"], "nxdomain")
+        self.assertEqual(result["errors"]["8.8.8.8"], "nxdomain")
+
     def test_resolve_disagree(self):
         f=lambda n,t,r:["1.1.1.1"] if r=="1.1.1.1" else ["2.2.2.2"]
         r=dns.resolve("x","A",["1.1.1.1","8.8.8.8"],f); self.assertFalse(r["agree"]); self.assertEqual(r["values"],["1.1.1.1","2.2.2.2"])
