@@ -233,7 +233,8 @@ python starter.py --cert-intel --cert-root example.com --cert-no-tls
 
 Основные таблицы: certificate_ct_inventory, certificate_current,
 certificate_event, ct_certificate и ct_name. Текущие сертификаты и история
-изменений доступны через /api/orgs/{org_id}/certificates и
+изменений доступны через /api/orgs/{org_id}/certificates,
+/api/orgs/{org_id}/certificates/ct и
 /api/orgs/{org_id}/certificates/events. Данные также связаны с asset
 observations и temporal graph API.
 
