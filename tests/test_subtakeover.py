@@ -60,8 +60,8 @@ def test_takeover_fallback_http(monkeypatch, mock_dns):
         url = req.full_url
         call_order.append(url)
         if url.startswith("https://"):
-            return _mock_urlopen_factory(return_code=200)()(req)
-        return _mock_urlopen_factory(return_code=404)()(req)
+            return _mock_urlopen_factory(return_code=200)(req)
+        return _mock_urlopen_factory(return_code=404)(req)
 
     monkeypatch.setattr(urllib.request, "urlopen", side_effect)
     result = Subtakeover.check("example.com")
