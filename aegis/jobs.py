@@ -106,7 +106,7 @@ def create_run(c, org_id, mode="passive", source_names=None, limit=300, brute=Fa
 
 
 def _default_sources(mode):
-    base = ["crt.sh", "dns", "wayback", "email_policy", "rdap", "ripestat", "internetdb", "vuln_intel", "public_feeds"]
+    base = ["crt.sh", "dns", "wayback", "email_policy", "rdap", "ripestat", "internetdb", "nvd", "gov_advisories", "vuln_intel", "public_feeds"]
     if mode in ("active", "full"):
         base += ["http_tls", "network_scan"]
     return base
