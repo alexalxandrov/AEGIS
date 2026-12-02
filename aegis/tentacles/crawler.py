@@ -23,7 +23,18 @@ class CrawlerTentacle(BaseTentacle):
         if not base_url.startswith(("http://", "https://")):
             base_url = "https://" + base_url
         parsed_base = urlparse(base_url)
-        if parsed_base.scheme not in {"http", "https"} or not parsed_base.netloc:
+        try:
+            hostname = parsed_base.hostname
+            parsed_base.port  # Validate malformed ports before making a request.
+        except ValueError:
+            return {"crawler_error": "invalid_http_target"}
+        if (
+            parsed_base.scheme not in {"http", "https"}
+            or not parsed_base.netloc
+            or not hostname
+            or parsed_base.username
+            or parsed_base.password
+        ):
             return {"crawler_error": "invalid_http_target"}
 
         origin = f"{parsed_base.scheme}://{parsed_base.netloc}"
