@@ -22,7 +22,7 @@ The scan orchestrator passes the selected source set down to the runner. Selecti
 # AEGIS — Implementation status and recovery plan
 
 Last reviewed: 2026-12-02
-Recovery branch: `aegis/recovery-2026-12-02`
+Current branch: `main` (PR #2 merged)
 Product target: `concept.txt` + `roadmap.txt`
 Deployment constraints: local-first, SQLite default, no Docker, loopback bind by default.
 
@@ -100,11 +100,13 @@ Remaining AI work:
 
 ## Latest verified revision
 
-- Previous baseline code/tests were verified on `56314e203b1f19bf79243fb8015c3836c41e8426`; that successful run predates the provider-quota cleanup below.
-- The prior GitHub Actions run [#376](https://github.com/alexalxandrov/AEGIS/actions/runs/46890098919) passed on the earlier baseline only. The current quota-cleanup head has no returned workflow runs or combined status checks; do not treat it as CI-verified.
-- Draft PR: [#1 — Restore AEGIS scope-first core and complete local operator workflows](https://github.com/alexalxandrov/AEGIS/pull/1), base `main`.
-- The open draft PR has since grown; use the live PR page for the current diff summary.
-- The PR remains draft; it has not been merged into `main`.
+- Main merge commit: `dafc0a445f2c49d942a4b59ba2babfadd50edbd7`.
+- PR #2 (unified Ollama agent, Russian prompts, monitoring loop and VERIFIED scope enforcement) was merged into `main` on 2026-12-02.
+- Full GitHub Actions CI run [#1090](https://github.com/alexalxandrov/AEGIS/actions/runs/46960742792) passed on merge commit `003c32d41c8492bfe87f8ecf37bc90797a099919`: Python compilation, Python test suite and frontend production build.
+- The final documentation-updated branch head `b53fb2c0d3dfab27a73e9c9be160796c10c1e60c` passed Python tests in [run #257](https://github.com/alexalxandrov/AEGIS/actions/runs/46961287533). The documentation-only commit did not change frontend code.
+- The actual merge commit is the current `main` head. GitHub did not return a separate workflow run for the merge commit itself.
+- Live inference and native tool calling against the operator's Ollama host have not been tested from GitHub Actions; they require the local operator-side smoke test.
+- The branch does not modify configured Ollama URL/model, resolver values or network target addresses.
 
 ## Known limitations in the current recovery branch
 
