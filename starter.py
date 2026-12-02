@@ -51,7 +51,10 @@ ACTIVE_TENTACLES = (
 def _data_path() -> Path:
     directory = Path(os.environ.get("AEGIS_DATA", str(config.DATA_DIR))).expanduser()
     directory.mkdir(parents=True, exist_ok=True)
-    return directory / "aegis.db"
+    # Keep db.connect() without an explicit path aligned with runtime overrides.
+    config.DATA_DIR = directory
+    config.DB_PATH = directory / "aegis.db"
+    return config.DB_PATH
 
 
 def _ensure_database() -> None:
