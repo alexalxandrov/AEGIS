@@ -33,6 +33,8 @@ def observe(c, asset_id, source, key, value, allow_empty=False):
 def edge(c, src, dst, rel, confidence=0.5, obs_ids=None):
     """Upsert the current edge and append a temporal graph sighting."""
     t = now()
+    from .graph import Graph
+    history = Graph(c)  # create/backfill history before inserting a new edge
     c.execute(
         """INSERT INTO edge(src,dst,rel,first_seen,last_seen,confidence,obs_ids)
            VALUES(?,?,?,?,?,?,?)
@@ -42,5 +44,4 @@ def edge(c, src, dst, rel, confidence=0.5, obs_ids=None):
              obs_ids=CASE WHEN excluded.obs_ids='[]' THEN edge.obs_ids ELSE excluded.obs_ids END""",
         (src, dst, rel, t, t, confidence, json.dumps(sorted(set(obs_ids or [])))),
     )
-    from .graph import Graph
-    Graph(c).add_edge(src, dst, rel, confidence=confidence, obs_ids=obs_ids, observed_at=t)
+    history.add_edge(src, dst, rel, confidence=confidence, obs_ids=obs_ids, observed_at=t)
