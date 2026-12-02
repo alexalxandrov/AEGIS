@@ -12,7 +12,7 @@ def test_public_feeds_match_exact_ips_and_cidrs(tmp_path, monkeypatch):
         }]),
         "spamhaus_drop": "8.8.8.0/24 ; example range\n# comment\n",
         "threathive": "# generated feed\n8.8.8.8\nnot-an-ip\n",
-        "firehol_level1": "# generated feed\n9.9.9.0/24\n",
+        "firehol_level1": "# generated feed\n9.9.9.0/24\n",\n        "blocklist_de": "4.2.2.2\n",\n        "dshield_topips": "1.0.0.1\\thost.example.net.\\n",
     }
 
     def fake_get_feed(spec, cache_dir, timeout):
@@ -25,7 +25,7 @@ def test_public_feeds_match_exact_ips_and_cidrs(tmp_path, monkeypatch):
 
     monkeypatch.setattr(open_feeds, "_get_feed", fake_get_feed)
     result = open_feeds.collect_matches(
-        ["1.2.3.4", "8.8.8.7", "8.8.8.8", "9.9.9.9"],
+        ["1.2.3.4", "8.8.8.7", "8.8.8.8", "9.9.9.9", "4.2.2.2", "1.0.0.1"],
         cache_dir=tmp_path,
     )
 
@@ -35,10 +35,19 @@ def test_public_feeds_match_exact_ips_and_cidrs(tmp_path, monkeypatch):
         ("8.8.8.7", "spamhaus_drop"),
         ("8.8.8.8", "spamhaus_drop"),
         ("8.8.8.8", "threathive"),
-        ("9.9.9.9", "firehol_level1"),
+        ("9.9.9.9", "firehol_level1"),\n        ("4.2.2.2", "blocklist_de"),\n        ("1.0.0.1", "dshield_topips"),
     }
     assert result["source_errors"] == []
     assert all(feed["entries"] is not None for feed in result["feeds"])
+
+
+def test_dshield_tab_separated_ip_feed_uses_first_column():
+    spec = next(item for item in open_feeds.FEEDS if item["slug"] == "dshield_topips")
+    exact, networks = open_feeds._feed_indicators(
+        spec, "1.0.0.1\\thost.example.net.\\n8.8.8.8\\tTIMEOUT\\n"
+    )
+    assert exact == {"1.0.0.1", "8.8.8.8"}
+    assert networks == []
 
 
 def test_private_and_documentation_targets_are_not_matched(monkeypatch, tmp_path):
@@ -68,7 +77,7 @@ def test_feed_parser_ignores_comments_and_invalid_indicators():
 def test_feed_sources_are_credential_free_and_cached_per_source():
     assert all(spec["url"].startswith("https://") for spec in open_feeds.FEEDS)
     assert {spec["slug"] for spec in open_feeds.FEEDS} == {
-        "feodo", "spamhaus_drop", "threathive", "firehol_level1",
+        "feodo", "spamhaus_drop", "threathive", "firehol_level1", "blocklist_de", "dshield_topips",
     }
     spamhaus = next(item for item in open_feeds.FEEDS if item["slug"] == "spamhaus_drop")
     assert spamhaus["ttl"] >= 24 * 60 * 60
