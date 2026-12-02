@@ -70,11 +70,11 @@ REGISTRY: List[Dict[str, Any]] = [
         "meta": {"collector": "local_vuln_db", "api_key_required": False, "network_per_asset": False},
     },
     {
-        "name": "OSV.dev", "category": "vulnerability-intelligence",
-        "mode": "passive", "requires_key": 0, "url": "",
-        "license_note": "Public OSV query and batch API; no authentication. Query requires package ecosystem/name/version",
-        "capabilities": ["package-version-matching", "GHSA", "CVE", "OSV"],
-        "meta": {"collector": "osv_packages", "api_key_required": False, "max_packages_per_batch": 100},
+        "name": "Local OSV full database snapshot", "category": "vulnerability-intelligence",
+        "mode": "local", "requires_key": 0, "url": "https://storage.googleapis.com/osv-vulnerabilities/all.zip",
+        "license_note": "Complete public OSV database ZIP across ecosystems; imported into local SQLite; ecosystem records retain original upstream licences and attribution",
+        "capabilities": ["package-version-matching", "GHSA", "CVE", "OSV", "offline-lookup", "all-ecosystems"],
+        "meta": {"collector": "local_osv", "api_key_required": False, "network_per_package": False},
     },
     {
         "name": "Tor Exit Relay List", "category": "network-context",
@@ -290,9 +290,16 @@ def check_source(source: Dict[str, Any], timeout: float = 8.0) -> tuple[bool, st
             return bool(snapshot.get("ready")), f"local IP ranges: {snapshot.get('ranges', 0)}"
         except Exception as exc:
             return False, f"{type(exc).__name__}: {str(exc)[:160]}"
-    if name == "OSV.dev":
-        # Doctor does not fabricate a package target just to test this source.
-        return True, "public no-auth API configured; a package/version is required for a meaningful query"
+    if name == "Local OSV full database snapshot":
+        try:
+            from .tentacles import local_osv_db
+            snapshot = local_osv_db.status()
+            return bool(snapshot.get("ready")), (
+                f"local OSV vulnerabilities={snapshot.get('vulnerabilities', 0)}, "
+                f"ecosystems={snapshot.get('ecosystems', 0)}"
+            )
+        except Exception as exc:
+            return False, f"{type(exc).__name__}: {str(exc)[:160]}"
     if name == "Local OSS reconnaissance tools":
         try:
             from .tentacles.tool_catalog import installed
