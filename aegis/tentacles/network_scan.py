@@ -151,31 +151,27 @@ def run_network_scan(
 
 
 def detect_subnet(cidr: str, max_hosts: int | None = None) -> str:
-    """Return a CIDR that is suitable for scanning.
+    """Return the first deterministic subnet containing at most max_hosts IPs.
 
-    Parameters
-    ----------
-    cidr:
-        Input network in CIDR notation. ``ipaddress.ip_network`` is used for
-        parsing and normalisation.
-    max_hosts:
-        When ``None`` the input is returned unchanged.  When a number is
-        supplied the network is truncated to a ``/24`` block if it contains
-        more hosts than ``max_hosts``.  The behaviour is intentionally simple
-        and deterministic: it always returns a ``/24`` subnet for oversized
-        networks.  This matches the expectations of the test suite.
+    Supports IPv4 and IPv6 without enumerating all subnets of a large network.
+    When max_hosts is None, the normalized input network is returned unchanged.
     """
     import ipaddress
+
     network = ipaddress.ip_network(cidr, strict=False)
-    if max_hosts is None or network.num_addresses <= max_hosts:
+    if max_hosts is None:
         return str(network)
-    try:
-        # ``subnets`` returns a generator of subnets with the requested
-        # ``new_prefix``.  For oversized networks we pick the first one.
-        subnets = list(network.subnets(new_prefix=24))
-        return str(subnets[0])
-    except Exception:
+    if max_hosts < 1:
+        raise ValueError("max_hosts must be positive")
+    if network.num_addresses <= max_hosts:
         return str(network)
+
+    address_bits = network.max_prefixlen
+    host_bits = max(0, (max_hosts - 1).bit_length())
+    new_prefix = max(network.prefixlen, address_bits - host_bits)
+    if new_prefix <= network.prefixlen:
+        return str(network)
+    return str(next(network.subnets(new_prefix=new_prefix)))
 
 
 def _is_loopback(network) -> bool:
