@@ -580,6 +580,62 @@ def _run_source_checks(
         # provide a lightweight placeholder that records an observation.
         # ------------------------------------------------------------------
         # Generic probe observation removed to avoid duplicate counts
+    # Common Crawl provides an independent public archive index. Do not
+    # fetch archived URLs: persist only the URL and CDX metadata. Query once
+    # per domain every seven days to respect the public index service.
+    if real_sources and _source_enabled(enabled_sources, "common_crawl"):
+        cached_archive = conn.execute(
+            """SELECT last_confirmed FROM observation
+               WHERE asset_id=? AND source='common_crawl' AND key='urls'
+               ORDER BY id DESC LIMIT 1""",
+            (asset_id,),
+        ).fetchone()
+        due_archive = (
+            cached_archive is None or cached_archive["last_confirmed"] is None
+            or time.time() - float(cached_archive["last_confirmed"]) >= 7 * 86400
+        )
+        if not due_archive:
+            stats["common_crawl_cached"] = stats.get("common_crawl_cached", 0) + 1
+        else:
+            try:
+                archived = collectors.common_crawl_urls(value, limit=200)
+                record_collector_errors(archived, "common_crawl")
+                records = [item for item in archived if isinstance(item, dict)]
+                payload = [
+                    item.get("value") for item in records
+                    if isinstance(item.get("value"), dict)
+                ]
+                if _observe(conn, asset_id, "common_crawl", "urls", payload, allow_empty=True):
+                    stats["obs_new"] += 1
+                evidence = conn.execute(
+                    """SELECT id FROM observation
+                       WHERE asset_id=? AND source='common_crawl' AND key='urls'
+                       ORDER BY id DESC LIMIT 1""",
+                    (asset_id,),
+                ).fetchone()
+                for item in records:
+                    original = str(item.get("asset_value") or "").strip()
+                    parsed = urllib.parse.urlparse(original)
+                    host = (parsed.hostname or "").lower().rstrip(".")
+                    if (
+                        parsed.scheme not in {"http", "https"} or not host
+                        or (host != value and not host.endswith("." + value))
+                    ):
+                        continue
+                    url_id, created = _insert_asset(
+                        conn, org_id, "url", original, scope="THIRD_PARTY"
+                    )
+                    if created:
+                        stats["assets_new"] += 1
+                    if _observe(conn, url_id, "common_crawl", "cdx", item.get("value"), allow_empty=True):
+                        stats["obs_new"] += 1
+                    store.edge(
+                        conn, asset_id, url_id, "historical_url", confidence=0.65,
+                        obs_ids=[int(evidence["id"])] if evidence else [],
+                    )
+            except Exception as exc:
+                source_failed("common_crawl", exc, f"Common Crawl failed for {value}")
+
     # ------------------------------------------------------------------
     # Post‑processing using the expanded tentacles.  These calls are
     # intentionally lightweight stubs that simply log the request.  The
