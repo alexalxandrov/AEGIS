@@ -1,4 +1,4 @@
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 from aegis.tentacles import gov_advisories
 
@@ -34,11 +34,6 @@ def test_public_advisory_collector_keeps_all_cisa_kev_entries():
         }
         for index in range(650)
     ]
-    response = Mock()
-    response.raise_for_status.return_value = None
-    response.text = "<html></html>"
-    response.close.return_value = None
-
     with patch.object(
         gov_advisories,
         "fetch_json",
@@ -46,7 +41,7 @@ def test_public_advisory_collector_keeps_all_cisa_kev_entries():
     ), patch.object(
         gov_advisories, "_fetch_xml", return_value=_rss(650)
     ), patch.object(
-        gov_advisories.requests, "get", return_value=response
+        gov_advisories, "_fetch_html", return_value="<html></html>"
     ):
         result = gov_advisories.collect_public_advisories()
 
