@@ -1,4 +1,4 @@
-# Запуск (без docker, только Python 3.10+, без pip-зависимостей)
+# Запуск (без Docker; Python 3.10+ и зависимости из requirements.txt)
     python -m aegis init
     python -m aegis check
     python -m aegis org MyOrg
@@ -33,6 +33,7 @@ SQLite integrity/schema/foreign keys и доступность публичны�
 - Shodan InternetDB — публичные IP metadata, порты, CPE и CVE hints.
 - NVD CVE API 2.0 — CPE applicability enrichment; ключ необязателен.
 - CISA KEV + CISA alerts RSS + публичный каталог NSA — без API-ключей.
+- CIA FOIA Reading Room — только публичные declassified-документы, отдельная историческая коллекция, не live cyber threat feed.
 - WHOIS — регистрационные метаданные без сохранения registrant/contact PII.
 - Amass и Subfinder — optional локальные бинарники в passive режиме.
 
