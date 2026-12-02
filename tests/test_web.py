@@ -10,7 +10,7 @@ class T(unittest.TestCase):
         s = http.server.HTTPServer(("127.0.0.1", 0), H); threading.Thread(target=s.serve_forever, daemon=True).start()
         r = web.probe_http("127.0.0.1", s.server_port, 3); s.shutdown()
         self.assertEqual((r["status"], r["title"], r["server"], r["sec"]["xfo"], r["sec"]["hsts"]), (200, "Hi", "T/1", True, False))
-    def test_scope_blocks(self):
+    def test_scope_is_informational(self):
         c = db.connect(":memory:"); c.execute("INSERT INTO organization(name) VALUES('o')")
         store.upsert_asset(c, 1, "domain", "a.test"); store.upsert_asset(c, 1, "domain", "b.test", scope="VERIFIED")
         called = []
