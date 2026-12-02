@@ -355,6 +355,8 @@ def execute_run(run_id: int):
                             continue
                         if source_name in skipped_sources:
                             _task_status(c, run_id, source_name, "skipped", "no matching CPE assets")
+                        elif source_name == "sslbl_cert" and st.get("sslbl_cert_skipped"):
+                            _task_status(c, run_id, source_name, "skipped", "no stored TLS certificate fingerprints")
                         elif source_name in failed_sources:
                             _task_status(c, run_id, source_name, "partial", "one or more assets failed")
                         else:
