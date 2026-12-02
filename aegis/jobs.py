@@ -85,7 +85,7 @@ def create_run(c, org_id, mode="passive", source_names=None, limit=300, brute=Fa
     cur = c.execute(
         """INSERT INTO scan_run(org_id,mode,status,stage,sources_json,stats_json,created,progress_done,progress_total)
            VALUES(?,?,?,?,?,?,?,?,?)""",
-        (org_id, mode, "queued", "queued", json.dumps(srcs), "{}", now, 0, max(1, len(srcs) + 2)),
+        (org_id, mode, "queued", "queued", json.dumps(srcs), "{}", now, 0, max(1, len(srcs))),
     )
     run_id = cur.lastrowid
     for s in srcs:
