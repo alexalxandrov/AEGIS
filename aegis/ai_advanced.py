@@ -338,7 +338,7 @@ def _validated_answer(c, org_id: int, raw: Any, question: str = "") -> Dict[str,
     if not answer:
         answer = "Модель вернула пустой ответ."
     if not cites:
-        answer += "\n\nНет подтверждённых ссылок на записи этой организации."
+        answer += "\n\nНет подтверждённых ссылок на записи этой организации; ответ следует считать неподтверждённым."
     elif invalid_count:
         answer += "\n\nНекоторые ссылки модели отклонены как неподтверждённые."
     ai_analyst._save_analysis(c, org_id, question, answer, cites, config.MODEL)
