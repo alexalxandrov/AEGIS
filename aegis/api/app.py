@@ -27,7 +27,7 @@ class OrganizationCreate(BaseModel):
 
 class SeedCreate(BaseModel):
     kind: str = Field(min_length=1, max_length=24)
-    value: str = Field(min_length=1, max_length=255)
+    value: str = Field(min_length=1, max_length=2048)
     verified: bool = False
 
 
@@ -243,8 +243,16 @@ def create_app() -> FastAPI:
     def add_seed(org_id: int, payload: SeedCreate, connection=Depends(get_db)):
         _org_or_404(connection, org_id)
         kind = payload.kind.strip().lower()
-        value = payload.value.strip().lower().rstrip(".")
-        if kind not in {"domain", "ip", "cidr", "asn"}:
+        if kind == "package":
+            value = payload.value.strip()
+            try:
+                from ..tentacles.osv import parse_purl
+                parse_purl(value)
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=f"Invalid package PURL: {exc}")
+        else:
+            value = payload.value.strip().lower().rstrip(".")
+        if kind not in {"domain", "ip", "cidr", "asn", "package"}:
             raise HTTPException(status_code=422, detail="Unsupported seed kind")
         if not value:
             raise HTTPException(status_code=422, detail="Seed value cannot be blank")
