@@ -17,6 +17,7 @@ from .. import config
 CISA_KEV_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
 CISA_ALERTS_URL = "https://www.cisa.gov/cybersecurity-advisories/alerts.xml"
 NSA_ADVISORIES_URL = "https://www.nsa.gov/Press-Room/Cybersecurity-Advisories-Guidance/"
+CIA_READING_ROOM_URL = "https://www.cia.gov/readingroom/"
 
 
 def _fetch_xml(url: str, max_bytes: int = 4_000_000) -> bytes:
@@ -66,7 +67,7 @@ def _rss_items(xml_bytes: bytes, source: str, limit: int = 300) -> list[dict]:
 def collect_public_advisories(limit: int = 300) -> dict:
     """Collect CISA KEV, CISA alerts RSS and NSA public advisory-page links."""
     cap = max(1, min(int(limit), 500))
-    result = {"kev": [], "advisories": [], "source_errors": []}
+    result = {"kev": [], "advisories": [], "cia_documents": [], "source_errors": []}
     try:
         payload = fetch_json(CISA_KEV_URL, timeout=20, retries=2, max_bytes=8 * 1024 * 1024)
         vulnerabilities = payload.get("vulnerabilities", []) if isinstance(payload, dict) else []
@@ -120,7 +121,40 @@ def collect_public_advisories(limit: int = 300) -> dict:
         } for title, url in sorted(found)[:cap])
     except Exception as exc:
         result["source_errors"].append({"source": "NSA", "error": type(exc).__name__, "message": str(exc)[:240]})
+    # CIA Reading Room is a public FOIA/declassification archive, not a live
+    # operational cyber-intelligence feed. Keep it in a separate collection.
+    try:
+        response = requests.get(
+            CIA_READING_ROOM_URL, timeout=(5, 20),
+            headers={"User-Agent": config.USER_AGENT, "Accept": "text/html"},
+        )
+        response.raise_for_status()
+        soup = BeautifulSoup(response.text[:4_000_000], "html.parser")
+        keywords = ("cyber", "computer", "cryptograph", "signal", "communication", "intelligence", "technology")
+        documents = set()
+        for anchor in soup.find_all("a", href=True):
+            href = urljoin(CIA_READING_ROOM_URL, anchor["href"])
+            parsed = urlparse(href)
+            title = anchor.get_text(" ", strip=True)
+            if (
+                parsed.scheme == "https" and parsed.hostname == "www.cia.gov"
+                and "/readingroom/" in parsed.path and title
+                and any(word in (title + " " + href).lower() for word in keywords)
+            ):
+                documents.add((title[:500], href[:2000]))
+        result["cia_documents"] = [
+            {"source": "CIA_FOIA", "title": title, "url": url}
+            for title, url in sorted(documents)[:cap]
+        ]
+    except Exception as exc:
+        result["source_errors"].append({
+            "source": "CIA_FOIA", "error": type(exc).__name__, "message": str(exc)[:240],
+        })
+
     return result
 
 
-__all__ = ["collect_public_advisories", "CISA_KEV_URL", "CISA_ALERTS_URL", "NSA_ADVISORIES_URL"]
+__all__ = [
+    "collect_public_advisories", "CISA_KEV_URL", "CISA_ALERTS_URL",
+    "NSA_ADVISORIES_URL", "CIA_READING_ROOM_URL",
+]
