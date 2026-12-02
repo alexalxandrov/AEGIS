@@ -20,7 +20,8 @@ log = logging.getLogger("aegis.engine")
 class AEGISEngine:
     """Run registered collectors against persisted assets.
 
-    Scope labels are inventory metadata only and never block execution.
+    Passive collectors can inspect candidate inventory. Active collectors require
+    a VERIFIED asset and are checked again immediately before execution.
     """
 
     def __init__(
@@ -148,6 +149,21 @@ class AEGISEngine:
             getattr(tentacle_cls, "mode", "passive") == "active"
             or bool(getattr(tentacle_cls, "requires_scope", False))
         )
+        if is_active:
+            try:
+                # Enforce scope at the execution boundary, not only in CLI/UI
+                # callers. This also protects jobs and future integrations.
+                target = scope.require_active(
+                    self.db,
+                    asset_id,
+                    actor="engine",
+                    action=f"tentacle:{name}",
+                )
+            except scope.ScopeDenied as exc:
+                self.db.commit()  # persist the denied action-log entry
+                log.warning("Blocked active collector %s: %s", name, exc)
+                return False
+
         tentacle = tentacle_cls(self)
         log.info("Running %s (%s) on %s", name, "active" if is_active else "passive", target)
         try:
