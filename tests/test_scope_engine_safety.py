@@ -59,24 +59,47 @@ class ScopeEngineSafetyTests(unittest.TestCase):
             self.engine.db.execute("SELECT COUNT(*) FROM observation").fetchone()[0], 2
         )
 
-    def test_active_probe_runs_for_candidate_without_ownership_confirmation(self):
+    def test_active_probe_requires_verified_scope_and_logs_denial(self):
         asset_id = self.engine.get_or_create_asset_id("198.51.100.10")
         row = self.engine.db.execute(
             "SELECT scope FROM asset WHERE id=?", (asset_id,)
         ).fetchone()
         self.assertEqual(row["scope"], scope.CANDIDATE)
+        self.assertFalse(self.engine.run_step({
+            "tentacle": ActiveProbe.name, "target": "198.51.100.10"
+        }))
+        self.assertFalse(ActiveProbe.called)
+        denied = self.engine.db.execute(
+            "SELECT allowed,reason FROM action_log ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        self.assertEqual(denied["allowed"], 0)
+        self.assertIn("CANDIDATE", denied["reason"])
+
+        scope.set_scope(self.engine.db, asset_id, scope.VERIFIED)
+        self.engine.db.commit()
         self.assertTrue(self.engine.run_step({
             "tentacle": ActiveProbe.name, "target": "198.51.100.10"
         }))
         self.assertTrue(ActiveProbe.called)
+        allowed = self.engine.db.execute(
+            "SELECT allowed FROM action_log ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        self.assertEqual(allowed["allowed"], 1)
 
-    def test_out_of_scope_label_does_not_block_operator_selected_probe(self):
+    def test_out_of_scope_label_blocks_operator_selected_probe(self):
         asset_id = self.engine.get_or_create_asset_id("out.example")
         scope.set_scope(self.engine.db, asset_id, scope.OUT_OF_SCOPE)
-        self.assertTrue(self.engine.run_step({
+        self.engine.db.commit()
+        self.assertFalse(self.engine.run_step({
             "tentacle": ActiveProbe.name, "target": "out.example"
         }))
-        self.assertTrue(ActiveProbe.called)
+        self.assertFalse(ActiveProbe.called)
+        self.assertEqual(
+            self.engine.db.execute(
+                "SELECT allowed FROM action_log ORDER BY id DESC LIMIT 1"
+            ).fetchone()["allowed"],
+            0,
+        )
 
 
 class LegacyOrganizationSchemaTests(unittest.TestCase):
