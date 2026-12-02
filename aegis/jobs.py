@@ -246,7 +246,7 @@ def execute_run(run_id: int):
                 raise InterruptedError("cancelled")
 
             # Passive discovery via the exact source selection.
-            if any(s in srcs for s in ("crt.sh", "dns", "wayback", "email_policy", "rdap", "ripestat", "internetdb", "subfinder", "amass", "nvd", "whois")):
+            if any(s in srcs for s in ("crt.sh", "dns", "wayback", "email_policy", "rdap", "ripestat", "internetdb", "subfinder", "amass", "nvd", "whois", "gov_advisories")):
                 _task_status(c, run_id, "crt.sh" if "crt.sh" in srcs else srcs[0], "running")
                 _set_stage(c, run_id, "passive_discovery", message="passive discovery")
                 try:
@@ -369,7 +369,7 @@ def execute_run(run_id: int):
 
             integrated = {
                 "crt.sh", "dns", "wayback", "email_policy", "rdap",
-                "ripestat", "internetdb", "subfinder", "amass", "nvd", "whois", "http_tls",
+                "ripestat", "internetdb", "subfinder", "amass", "nvd", "whois", "gov_advisories", "http_tls",
                 "network_scan", "dns_brute", "crawler",
             }
             for source_name in srcs:
