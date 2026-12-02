@@ -28,11 +28,11 @@ REGISTRY: List[Dict[str, Any]] = [
         "meta": {"collector": "ct_mirror", "api_key_required": False, "incremental": True},
     },
     {
-        "name": "crt.sh", "category": "certificate-transparency", "mode": "passive",
-        "requires_key": 0, "url": "https://crt.sh/?q=example.com&output=json",
-        "license_note": "Public Certificate Transparency records; observe service usage policy",
-        "capabilities": ["certificate-search", "subdomain-discovery"],
-        "meta": {"fixture": "example.com"},
+        "name": "crt.sh", "category": "certificate-transparency", "mode": "local",
+        "requires_key": 0, "url": "",
+        "license_note": "Local compatibility cache for previously imported crt.sh rows only; live per-domain queries are disabled; new collection uses the official CT log mirror",
+        "capabilities": ["historical-cache-read", "subdomain-discovery"],
+        "meta": {"collector": "crt_cache", "network_per_asset": False},
     },
     {
         "name": "DNS", "category": "dns", "mode": "passive", "requires_key": 0,
