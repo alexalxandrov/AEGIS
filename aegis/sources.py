@@ -41,6 +41,21 @@ REGISTRY: List[Dict[str, Any]] = [
         "meta": {"fixture": "example.com"},
     },
     {
+        "name": "DNS change history", "category": "dns-intelligence",
+        "mode": "passive", "requires_key": 0, "url": "",
+        "license_note": "Queries only explicitly supplied root domains and already-known in-scope names from local inventory/CT; resolver policy and query pacing apply",
+        "capabilities": ["DNS-record-history", "TTL", "A", "AAAA", "CNAME", "NS", "MX", "TXT", "SOA", "CAA", "SRV", "DS", "DNSKEY", "temporal-graph"],
+        "meta": {"collector": "dns_history", "api_key_required": False, "network_per_asset": False, "append_only_history": True},
+    },
+    {
+        "name": "RIPE RIS MRT archive", "category": "routing-intelligence",
+        "mode": "local", "requires_key": 0,
+        "url": "https://www.ris.ripe.net/docs/mrt/",
+        "license_note": "Public RIPE RIS MRT archives; archive schedule and collector availability are controlled by RIPE; retain source URL and timestamps",
+        "capabilities": ["BGP-RIB", "BGP-UPDATE", "prefix-filtered", "MRT-local-parser", "resumable-archive-index", "origin-ASN-history"],
+        "meta": {"collector": "bgp_ris_archive", "api_key_required": False, "network_per_asset": False, "parser": "pybgpkit-parser"},
+    },
+    {
         "name": "Local DB-IP City Lite GeoIP snapshot", "category": "geolocation",
         "mode": "local", "requires_key": 0,
         "url": "https://db-ip.com/db/download/ip-to-city-lite",
@@ -247,6 +262,28 @@ def _http_check(url: str, timeout: float) -> tuple[bool, str]:
 def check_source(source: Dict[str, Any], timeout: float = 8.0) -> tuple[bool, str]:
     """Check a source with a fixed public fixture, never an operator target."""
     name = str(source.get("name") or "")
+    if name == "DNS change history":
+        try:
+            from .tentacles import dns_history
+            snapshot = dns_history.status()
+            return bool(snapshot.get("history_events")), (
+                f"DNS current records={snapshot.get('current_records', 0)}, "
+                f"history events={snapshot.get('history_events', 0)}, "
+                f"queries={snapshot.get('queries', 0)}"
+            )
+        except Exception as exc:
+            return False, f"{type(exc).__name__}: {str(exc)[:160]}"
+    if name == "RIPE RIS MRT archive":
+        try:
+            from .tentacles import bgp_ris
+            snapshot = bgp_ris.status()
+            return bool(snapshot.get("events")), (
+                f"BGP route events={snapshot.get('events', 0)}, "
+                f"current routes={snapshot.get('routes_current', 0)}, "
+                f"archives={snapshot.get('archives', {})}"
+            )
+        except Exception as exc:
+            return False, f"{type(exc).__name__}: {str(exc)[:160]}"
     if name == "Local Certificate Transparency log mirror":
         try:
             from .tentacles import ct_mirror

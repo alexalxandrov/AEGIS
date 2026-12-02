@@ -438,6 +438,20 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--ct-max-entries-per-run", type=int, default=10000, help="CT entries per selected log per invocation; cursor resumes on the next run")
     parser.add_argument("--ct-batch-size", type=int, default=128, help="Requested entries per CT HTTP batch (the log may return fewer)")
     parser.add_argument("--ct-delay-seconds", type=float, default=1.0, help="Minimum delay between requests to the same CT log")
+    parser.add_argument("--sync-dns-history", action="store_true", help="Poll DNS records for explicitly supplied root domains and append changes to local history")
+    parser.add_argument("--dns-root", action="append", default=[], metavar="DOMAIN", help="Root domain for DNS history; may be repeated (otherwise positional targets are used)")
+    parser.add_argument("--dns-delay-seconds", type=float, default=0.05, help="Delay between DNS queries; does not cap total collected names")
+    parser.add_argument("--dns-timeout", type=float, default=5.0, help="DNS query timeout in seconds")
+    parser.add_argument("--dns-no-ct", action="store_true", help="Do not seed DNS history with names from the local CT mirror")
+    parser.add_argument("--dns-no-inventory", action="store_true", help="Do not add previously discovered in-scope domain assets")
+    parser.add_argument("--sync-bgp-ris", action="store_true", help="Index public RIPE RIS MRT archives for explicitly monitored prefixes")
+    parser.add_argument("--bgp-prefix", action="append", default=[], metavar="CIDR", help="IP or prefix to monitor in RIPE RIS; may be repeated")
+    parser.add_argument("--bgp-rrc", action="append", default=[], metavar="RRC", help="RIPE RIS collector (e.g. rrc00); may be repeated, default rrc00")
+    parser.add_argument("--bgp-kind", choices=("updates", "ribs", "both"), default="updates", help="Archive class: 5-minute updates, 8-hour RIB snapshots, or both")
+    parser.add_argument("--bgp-since", default=None, help="UTC start timestamp (ISO-8601); default: one hour before the latest completed update interval")
+    parser.add_argument("--bgp-until", default=None, help="UTC end timestamp (ISO-8601); default: latest completed update interval")
+    parser.add_argument("--bgp-batch-size", type=int, default=10000, help="In-memory/database batch size, not a total record limit")
+    parser.add_argument("--bgp-force", action="store_true", help="Reprocess previously completed RIPE RIS archive files")
     parser.add_argument("--org", default="Local", help="Organization profile name")
     parser.add_argument(
         "--active", action="store_true",
@@ -450,6 +464,40 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 if __name__ == "__main__":
     args = parse_args()
     try:
+        if args.sync_dns_history:
+            from aegis.tentacles import dns_history
+            roots = args.dns_root or args.targets
+            if not roots:
+                raise SystemExit("--sync-dns-history requires --dns-root DOMAIN or a positional root domain")
+            result = dns_history.collect(
+                roots,
+                org_name=args.org,
+                timeout=args.dns_timeout,
+                delay_seconds=args.dns_delay_seconds,
+                include_ct=not args.dns_no_ct,
+                include_inventory=not args.dns_no_inventory,
+            )
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            raise SystemExit(1 if result["status"] == "partial" else 0)
+        if args.sync_bgp_ris:
+            from aegis.tentacles import bgp_ris
+            if not args.bgp_prefix:
+                raise SystemExit("--sync-bgp-ris requires at least one --bgp-prefix")
+            kinds = ("updates", "ribs") if args.bgp_kind == "both" else (args.bgp_kind,)
+            result = bgp_ris.sync_range(
+                args.bgp_prefix,
+                since=args.bgp_since,
+                until=args.bgp_until,
+                collectors=args.bgp_rrc or ("rrc00",),
+                kinds=kinds,
+                batch_size=args.bgp_batch_size,
+                force=args.bgp_force,
+            )
+            correlation = bgp_ris.correlate_assets(org_name=args.org)
+            result["correlation"] = correlation
+            result["snapshot"] = bgp_ris.status()
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            raise SystemExit(1 if result["status"] == "partial" else 0)
         if args.refresh_ct_log_list or args.list_ct_logs or args.sync_ct_log or args.sync_ct_selected:
             from aegis.tentacles import ct_mirror
             refresh = ct_mirror.refresh_log_list(force=args.refresh_ct_log_list)
