@@ -43,10 +43,10 @@ def _fetch_xml(url: str, max_bytes: int = 4_000_000) -> bytes:
         response.close()
 
 
-def _rss_items(xml_bytes: bytes, source: str, limit: int = 300) -> list[dict]:
+def _rss_items(xml_bytes: bytes, source: str) -> list[dict]:
     root = ET.fromstring(xml_bytes)
     rows = []
-    for item in root.findall(".//item")[:max(1, min(int(limit), 500))]:
+    for item in root.findall(".//item"):
         title = (item.findtext("title") or "").strip()
         link = (item.findtext("link") or "").strip()
         description = (item.findtext("description") or "").strip()
@@ -64,14 +64,13 @@ def _rss_items(xml_bytes: bytes, source: str, limit: int = 300) -> list[dict]:
     return rows
 
 
-def collect_public_advisories(limit: int = 300) -> dict:
+def collect_public_advisories() -> dict:
     """Collect CISA KEV, CISA alerts RSS and NSA public advisory-page links."""
-    cap = max(1, min(int(limit), 500))
     result = {"kev": [], "advisories": [], "cia_documents": [], "source_errors": []}
     try:
         payload = fetch_json(CISA_KEV_URL, timeout=20, retries=2, max_bytes=8 * 1024 * 1024)
         vulnerabilities = payload.get("vulnerabilities", []) if isinstance(payload, dict) else []
-        for item in vulnerabilities[:cap]:
+        for item in vulnerabilities:
             if not isinstance(item, dict):
                 continue
             cve_id = str(item.get("cveID") or "").upper()
@@ -93,7 +92,7 @@ def collect_public_advisories(limit: int = 300) -> dict:
         result["source_errors"].append({"source": "CISA_KEV", "error": type(exc).__name__, "message": str(exc)[:240]})
 
     try:
-        result["advisories"].extend(_rss_items(_fetch_xml(CISA_ALERTS_URL), "CISA", cap))
+        result["advisories"].extend(_rss_items(_fetch_xml(CISA_ALERTS_URL), "CISA"))
     except Exception as exc:
         result["source_errors"].append({"source": "CISA_ALERTS", "error": type(exc).__name__, "message": str(exc)[:240]})
 
@@ -118,7 +117,7 @@ def collect_public_advisories(limit: int = 300) -> dict:
         result["advisories"].extend({
             "source": "NSA", "title": title, "url": url,
             "published": "", "summary": "",
-        } for title, url in sorted(found)[:cap])
+        } for title, url in sorted(found))
     except Exception as exc:
         result["source_errors"].append({"source": "NSA", "error": type(exc).__name__, "message": str(exc)[:240]})
     # CIA Reading Room is a public FOIA/declassification archive, not a live
@@ -144,7 +143,7 @@ def collect_public_advisories(limit: int = 300) -> dict:
                 documents.add((title[:500], href[:2000]))
         result["cia_documents"] = [
             {"source": "CIA_FOIA", "title": title, "url": url}
-            for title, url in sorted(documents)[:cap]
+            for title, url in sorted(documents)
         ]
     except Exception as exc:
         result["source_errors"].append({
