@@ -518,8 +518,8 @@ def sync_log(
     except Exception as exc:
         failure = _connect(path)
         try:
-            retry_match = re.search(r"retry_after=(\\d+)", str(exc))
-                retry_seconds = int(retry_match.group(1)) if retry_match else (300 if "429" in str(exc) or "503" in str(exc) else 60)
+            retry_match = re.search(r"retry_after=(\d+)", str(exc))
+            retry_seconds = int(retry_match.group(1)) if retry_match else (300 if "429" in str(exc) or "503" in str(exc) else 60)
             failure.execute(
                 "UPDATE ct_log_state SET retry_after=?,last_error=? WHERE log_id=?",
                 (time.time() + retry_seconds, str(exc)[:500], log_id),
@@ -622,7 +622,8 @@ def sync_log(
         except Exception as exc:
             failure = _connect(path)
             try:
-                retry_seconds = 300 if "429" in str(exc) or "503" in str(exc) else 60
+                retry_match = re.search(r"retry_after=(\d+)", str(exc))
+                retry_seconds = int(retry_match.group(1)) if retry_match else (300 if "429" in str(exc) or "503" in str(exc) else 60)
                 failure.execute(
                     """UPDATE ct_log_state SET retry_after=?,last_error=?
                        WHERE log_id=?""",
