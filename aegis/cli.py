@@ -36,7 +36,15 @@ def cmd_seed(a):
     try:
         org_id = _org_id(connection, a.org)
         kind = a.kind.lower()
-        value = a.value.strip().lower().rstrip(".")
+        if kind == "package":
+            value = a.value.strip()
+            try:
+                from .tentacles.osv import parse_purl
+                parse_purl(value)
+            except ValueError as exc:
+                raise SystemExit(f"invalid package PURL: {exc}")
+        else:
+            value = a.value.strip().lower().rstrip(".")
         if not value:
             raise SystemExit("seed cannot be empty")
         asset_id, _ = db.insert_asset(connection, org_id, kind, value, scope.CANDIDATE)
@@ -404,7 +412,7 @@ def main():
 
     command = subparsers.add_parser("seed")
     command.add_argument("org")
-    command.add_argument("kind", choices=["domain", "ip", "asn", "cidr"])
+    command.add_argument("kind", choices=["domain", "ip", "asn", "cidr", "package"])
     command.add_argument("value")
     command.add_argument("--verified", action="store_true")
     command.set_defaults(f=cmd_seed)
