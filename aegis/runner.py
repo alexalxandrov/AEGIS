@@ -75,7 +75,32 @@ def _insert_asset(
     asset was freshly created.
     """
     cursor = conn.cursor()
-    normalized_value = (value or "").strip() if kind == "package" else (value or "").strip().upper() if kind in {"cve_hint", "cve"} else (value or "").strip().lower().rstrip(".")
+    raw_value = (value or "").strip()
+    if kind == "package":
+        normalized_value = raw_value
+    elif kind in {"cve_hint", "cve", "asn"}:
+        normalized_value = raw_value.upper()
+    else:
+        normalized_value = raw_value.lower().rstrip(".")
+    if kind == "asn":
+        # ASNs are case-insensitive identifiers but use canonical AS12345 form.
+        existing = conn.execute(
+            "SELECT id,value FROM asset WHERE org_id=? AND kind=? AND LOWER(value)=LOWER(?)",
+            (org_id, kind, normalized_value),
+        ).fetchone()
+        if existing:
+            if existing["value"] != normalized_value:
+                conflict = conn.execute(
+                    "SELECT 1 FROM asset WHERE org_id=? AND kind=? AND value=? AND id<>?",
+                    (org_id, kind, normalized_value, existing["id"]),
+                ).fetchone()
+                if not conflict:
+                    conn.execute(
+                        "UPDATE asset SET value=? WHERE id=?",
+                        (normalized_value, existing["id"]),
+                    )
+                    conn.commit()
+            return int(existing["id"]), False
     cursor.execute(
         "INSERT OR IGNORE INTO asset(org_id, kind, value, scope) VALUES(?,?,?,?)",
         (org_id, kind, normalized_value, (scope or "CANDIDATE").upper()),

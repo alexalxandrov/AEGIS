@@ -14,6 +14,14 @@ class FakeResponse:
         if self.status_code >= 400:
             raise RuntimeError(f"HTTP {self.status_code}")
 
+    def iter_content(self, chunk_size=65536):
+        body = self.text.encode("utf-8")
+        for offset in range(0, len(body), chunk_size):
+            yield body[offset:offset + chunk_size]
+
+    def close(self):
+        return None
+
 
 def test_public_advisory_collector_reads_cisa_kev_without_api_key():
     kev = {

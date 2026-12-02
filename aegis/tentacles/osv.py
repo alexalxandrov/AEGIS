@@ -88,7 +88,33 @@ def query_many(
     controls nor truncates the local inventory lookup.
     """
     from . import local_osv_db
-    return local_osv_db.lookup_many(list(packages or []), path=path)
+    values = list(packages or [])
+    try:
+        return local_osv_db.lookup_many(values, path=path)
+    except RuntimeError as exc:
+        if "snapshot is missing" not in str(exc):
+            raise
+        errors = []
+        for raw in values:
+            try:
+                normalize_package(raw)
+            except Exception as invalid:
+                errors.append({
+                    "source": "local_osv",
+                    "error": type(invalid).__name__,
+                    "message": str(invalid)[:240],
+                })
+            else:
+                errors.append({
+                    "source": "local_osv",
+                    "error": "DatasetMissing",
+                    "message": "local OSV snapshot is missing; run --sync-local-osv",
+                })
+        return {
+            "items": [],
+            "source_errors": errors,
+            "sources": ["Local OSV full database snapshot"],
+        }
 
 
 __all__ = [

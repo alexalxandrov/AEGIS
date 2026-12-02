@@ -214,16 +214,43 @@ def vulnerability_enrichment(cve_ids) -> CollectorItems:
 def osv_package_vulnerabilities(packages) -> CollectorItems:
     """Match the complete package inventory against the local full OSV mirror."""
     try:
+        from .tentacles import osv as osv_tentacle
+        requested_by_key: dict[tuple[str, str, str], list[str]] = {}
+        for raw in list(packages or []):
+            try:
+                normalized = osv_tentacle.normalize_package(raw)
+                key = (
+                    normalized["ecosystem"],
+                    normalized["name"].casefold(),
+                    normalized["version"],
+                )
+                requested_by_key.setdefault(key, []).append(str(raw))
+            except Exception:
+                continue
         payload = local_osv_tentacle.lookup_many(list(packages or []))
-        items = [
-            {
+        items = []
+        for row in (payload.get("items") or []):
+            if not isinstance(row, dict):
+                continue
+            asset_value = str(row.get("asset_value") or "")
+            if not asset_value:
+                package = row.get("package") or {}
+                if isinstance(package, dict):
+                    key = (
+                        str(package.get("ecosystem") or ""),
+                        str(package.get("name") or "").casefold(),
+                        str(package.get("version") or ""),
+                    )
+                    candidates = requested_by_key.get(key) or []
+                    if candidates:
+                        asset_value = candidates.pop(0)
+            if not asset_value:
+                continue
+            items.append({
                 "key": "package_vulnerabilities",
-                "asset_value": str(row.get("asset_value") or ""),
+                "asset_value": asset_value,
                 "value": row,
-            }
-            for row in (payload.get("items") or [])
-            if isinstance(row, dict) and row.get("asset_value")
-        ]
+            })
         return CollectorItems(items, payload.get("source_errors") or [])
     except Exception as exc:
         return CollectorItems(source_errors=[_source_error("local_osv", exc)])

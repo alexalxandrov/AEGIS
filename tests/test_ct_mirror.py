@@ -62,7 +62,7 @@ def test_parse_ct_x509_and_precertificate_san_names():
     assert x509["entry_type"] == 0
     assert x509["subject_cn"] == "example.com"
     assert {value for kind, value in x509["names"] if kind == "domain"} == {
-        "www.example.com", "api.example.com",
+        "example.com", "www.example.com", "api.example.com",
     }
     assert precert["entry_type"] == 1
     assert precert["timestamp_ms"] == 987654321
