@@ -28,7 +28,7 @@ DBIP_DOWNLOAD_PAGE = "https://db-ip.com/db/download/ip-to-city-lite"
 ATTRIBUTION = "IP Geolocation by DB-IP"
 ATTRIBUTION_URL = "https://db-ip.com"
 MAX_COMPRESSED_BYTES = 1024 * 1024 * 1024
-MIN_FREE_SPACE_BYTES = 2 * 1024 * 1024 * 1024
+MIN_FREE_SPACE_BYTES = 3 * 1024 * 1024 * 1024
 MAX_LINE_BYTES = 64 * 1024
 IMPORT_BATCH_SIZE = 10_000
 
@@ -146,6 +146,7 @@ def import_csv_gz(file_path, *, path=None, release: str | None = None, sha256: s
     total = 0
     counts = {4: 0, 6: 0}
     batch = []
+    rejected = 0
     try:
         conn.execute("BEGIN IMMEDIATE")
         conn.execute("DROP TABLE IF EXISTS dbip_geo_range_stage")
@@ -163,6 +164,7 @@ def import_csv_gz(file_path, *, path=None, release: str | None = None, sha256: s
                 PRIMARY KEY(family,start_num)
             )
         """)
+        csv.field_size_limit(MAX_LINE_BYTES)
         with gzip.open(source, "rt", encoding="utf-8-sig", errors="replace", newline="") as stream:
             reader = csv.reader(stream)
             for row in reader:
@@ -172,6 +174,7 @@ def import_csv_gz(file_path, *, path=None, release: str | None = None, sha256: s
                 # by IP address parsing instead of assuming a fixed first line.
                 parsed = _parse_row(row)
                 if parsed is None:
+                    rejected += 1
                     continue
                 batch.append(parsed)
                 if len(batch) >= IMPORT_BATCH_SIZE:
@@ -236,6 +239,7 @@ def import_csv_gz(file_path, *, path=None, release: str | None = None, sha256: s
             "by_family": {str(k): v for k, v in counts.items()},
             "release": release or "unknown",
             "sha256": meta["sha256"],
+            "rejected_rows": rejected,
         }
     except Exception:
         conn.rollback()
@@ -255,7 +259,7 @@ def _file_sha256(path: Path) -> str:
 def _download(url, directory, timeout=900.0):
     directory.mkdir(parents=True, exist_ok=True)
     if shutil.disk_usage(directory).free < MIN_FREE_SPACE_BYTES:
-        raise OSError("DB-IP City Lite import requires at least 2 GiB free space")
+        raise OSError("DB-IP City Lite import requires at least 3 GiB free space")
     fd, name = tempfile.mkstemp(prefix="aegis-dbip-", suffix=".csv.gz.part", dir=str(directory))
     os.close(fd)
     destination = Path(name)
@@ -320,9 +324,16 @@ def sync(*, path=None, timeout=900.0, force=False, today=None) -> dict[str, Any]
                 errors.append(f"{release}: not published")
                 continue
             head.raise_for_status()
-        except requests.RequestException as exc:
-            errors.append(f"{release}: {type(exc).__name__}: {str(exc)[:120]}")
-            continue
+        except requests.HTTPError as exc:
+            status_code = getattr(getattr(exc, "response", None), "status_code", None)
+            if status_code == 404:
+                errors.append(f"{release}: monthly release not published (HTTP 404)")
+                continue
+            # Never try another filename to work around an upstream denial or
+            # rate-limit response. The operator can retry after Retry-After.
+            raise
+        except requests.RequestException:
+            raise
         finally:
             if head is not None:
                 head.close()
