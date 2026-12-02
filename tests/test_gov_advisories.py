@@ -33,7 +33,7 @@ def test_public_advisory_collector_reads_cisa_kev_without_api_key():
       <title>Test advisory</title><link>https://www.cisa.gov/test-advisory</link>
       <description>Public alert</description><pubDate>Tue, 02 Dec 2026 00:00:00 GMT</pubDate>
     </item></channel></rss>"""
-    nsa_html = '<html><a href="/Press-Room/Cybersecurity-Advisories-Guidance/test">NSA Advisory</a></html>'
+    nsa_html = '<html><a href="/Press-Room/Cybersecurity-Advisories-Guidance/test">NSA Advisory</a><a href="/readingroom/docs/cyber-communications">Cyber communications report</a></html>'
     with patch("aegis.tentacles.gov_advisories.fetch_json", return_value=kev), patch(
         "aegis.tentacles.gov_advisories._fetch_xml", return_value=rss
     ), patch(
@@ -44,6 +44,7 @@ def test_public_advisory_collector_reads_cisa_kev_without_api_key():
     assert result["kev"][0]["cve"] == "CVE-2024-12345"
     assert result["advisories"][0]["source"] == "CISA"
     assert any(item["source"] == "NSA" for item in result["advisories"])
+    assert any(item["source"] == "CIA_FOIA" for item in result["cia_documents"])
     assert result["source_errors"] == []
 
 
