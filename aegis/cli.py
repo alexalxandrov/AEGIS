@@ -77,7 +77,7 @@ def cmd_serve(a):
         connection.close()
     host = a.host or config.BIND_HOST
     port = a.port or config.BIND_PORT
-    print(f"AEGIS UI: http://{host}:{port}")
+    print(f"AEGIS API: http://{host}:{port}")
     print(f"API docs: http://{host}:{port}/api/docs")
     uvicorn.run(app, host=host, port=port, log_level="info")
 
