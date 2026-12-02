@@ -130,3 +130,6 @@ Do not mark AEGIS complete until all of the following pass on a clean machine an
   authenticated search APIs are not used. Publicly released CIA FOIA documents are a
   separate historical-document corpus, not a live cyber threat feed.
 - No AI/LLM modules, prompts, model calls or AI API routes were modified in this pass.
+
+- Wayback CDX now exposes historical original URLs with timestamp/status/MIME metadata;
+  URL nodes are linked as passive evidence and are not automatically fetched or probed.
