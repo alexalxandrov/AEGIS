@@ -98,25 +98,23 @@ def extended_context(c: "sqlite3.Cursor", org_id: int) -> List[str]:
     # Additional tables that might give the model more situational awareness.
     # We keep these queries simple and ordered by recent activity.
     for row in c.execute(
-        """SELECT e.id, e.kind, e.text FROM event e WHERE e.org_id=? ORDER BY e.id DESC LIMIT 20""",
+        """SELECT e.id, e.kind, e.text FROM change_event e
+           WHERE e.org_id=? ORDER BY e.id DESC LIMIT 20""",
         (org_id,),
     ):
-        facts.append(f"event:{row['id']} [{row['kind']}] {row['text']}")
+        facts.append(f"change:{row['id']} [{row['kind']}] {row['text']}")
     for row in c.execute(
         """SELECT r.id, r.score, r.level FROM risk_assessment r WHERE r.org_id=? ORDER BY r.id DESC LIMIT 20""",
         (org_id,),
     ):
         facts.append(f"risk:{row['id']} score={row['score']} level={row['level']}")
     for row in c.execute(
-        """SELECT s.id, s.scan_type, s.status FROM scan_run s WHERE s.org_id=? ORDER BY s.id DESC LIMIT 20""",
+        """SELECT s.id, s.mode, s.status FROM scan_run s
+           WHERE s.org_id=? ORDER BY s.id DESC LIMIT 20""",
         (org_id,),
     ):
-        facts.append(f"scan:{row['id']} type={row['scan_type']} status={row['status']}")
-    for row in c.execute(
-        """SELECT ch.id, ch.event_type, ch.message FROM change_event ch WHERE ch.org_id=? ORDER BY ch.id DESC LIMIT 20""",
-        (org_id,),
-    ):
-        facts.append(f"change:{row['id']} type={row['event_type']} message={row['message']}")
+        facts.append(f"scan:{row['id']} mode={row['mode']} status={row['status']}")
+
     return facts
 
 
