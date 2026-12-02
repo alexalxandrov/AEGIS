@@ -39,9 +39,10 @@ SQLite integrity/schema/foreign keys и доступность публичны�
 - Feodo Tracker — публичный JSON-фид C2 IP; Spamhaus DROP — CIDR; ThreatHive — IP blocklist CC BY 4.0. AEGIS сопоставляет их с IP инвентаря локально и не обращается к адресам из списков.
 - FireHOL Level 1 — агрегированный публичный netset; возможны ложные срабатывания, права и условия отдельных upstream-списков различаются.
 - Common Crawl — публичный CDX-индекс архивных URL, без аккаунта/API-ключа; недельный кэш и задержка между запросами. Архивные URL сохраняются как evidence и не загружаются автоматически.
+- DNS-over-HTTPS — параллельная проверка A/AAAA через Cloudflare и Google Public DNS, фиксация расхождений и DNSSEC AD; без аккаунтов/API-ключей, кэш 12 часов.
 - WHOIS — регистрационные метаданные без сохранения registrant/contact PII.
 - Amass и Subfinder — optional локальные бинарники в passive режиме; для отдельных провайдеров могут быть необязательные ключи.
-- Локальный каталог обнаруживает Nmap, Naabu, Masscan, RustScan, Nuclei, httpx, dnsx, Subfinder, Amass, Katana, gau, waybackurls, tlsx, testssl.sh, WhatWeb, Nikto, ffuf, Feroxbuster, Gobuster, Dirsearch, Gowitness, Wafw00f, Sherlock, theHarvester и SpiderFoot.
+- Локальный каталог обнаруживает 39 инструментов: Nmap, Naabu, Masscan, RustScan, Nuclei, httpx, dnsx, Subfinder, Amass, Katana, gau, waybackurls, tlsx, testssl.sh, WhatWeb, Nikto, ffuf, Feroxbuster, Gobuster, Dirsearch, Gowitness, Wafw00f, Sherlock, theHarvester, SpiderFoot, Assetfinder, Waymore, DNSRecon, DNSenum, Fierce, MassDNS, GoSpider, Hakrawler, ExifTool, Metagoofil, Unfurl, ASNmap, MapCIDR и CDNCheck.
 
 Краулер соблюдает robots.txt, читает sitemap.xml, ограничивает обход исходным host,
 не следует cross-origin redirects и поддерживает настраиваемые пределы одного запуска.
@@ -54,3 +55,5 @@ SQLite integrity/schema/foreign keys и доступность публичны�
 
 
 Стандартный passive profile дополнительно включает NVD, CISA/NSA/CIA public advisories, CIRCL/FIRST EPSS, открытые IP feeds и Common Crawl. NVD без ключа работает с более осторожным интервалом; при отсутствии CPE или CVE-индикаторов источник помечается skipped, а не выдаёт пустую находку.
+
+Для каждой seed-доменной записи профиль passive проверяет A/AAAA через DoH Cloudflare и Google, но не повторяет эту пару запросов по каждой найденной субдоменной записи. Common Crawl запускается отдельно от Wayback и обновляется не чаще раза в семь дней на домен.
