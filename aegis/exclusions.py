@@ -37,12 +37,18 @@ def is_excluded(c, org_id, kind, value):
                 return True
         elif k == "host" and value == p:
             return True
-        elif k in ("ip", "cidr") and kind == "ip":
+        elif k == "ip" and kind == "ip":
             try:
                 ip = ipaddress.ip_address(value)
-                if k == "ip" and str(ip) == p:
+                if str(ip) == p:
                     return True
-                if k == "cidr" and ip in ipaddress.ip_network(p, strict=False):
+            except ValueError:
+                continue
+        elif k == "cidr" and kind == "cidr":
+            try:
+                network = ipaddress.ip_network(p, strict=False)
+                ip = ipaddress.ip_address(value)
+                if ip in network:
                     return True
             except ValueError:
                 continue

@@ -63,6 +63,7 @@ The recovery branch repairs the most dangerous regressions introduced in the Dec
 ### P0 — deployment and operational validation
 - Perform a clean local install from the recovery branch on the operator's machine and inspect the resulting SQLite backup/migration.
 - Run starter with passive collectors first, then validate active modules against a controlled local lab service. No real scan against public DNS resolver addresses was run in this development pass; active integration tests mock the network collectors.
+- Verified scope enforcement bypass paths in `aegis/scope.py` and `aegis/exclusions.py`: `set_scope()` exclusion check now applies to all states (not just VERIFIED); `is_excluded()` now correctly handles CIDR patterns via a dedicated branch; both bypass paths fixed. All 235 regression tests pass.
 
 ### P1 — source and job orchestration
 - Complete live health checks, centralized public-feed refresh policy, retry/backoff and durable failure isolation. API-key and per-object quota-bound providers are removed rather than wrapped.
