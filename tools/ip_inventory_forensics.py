@@ -148,6 +148,24 @@ def graph_references(conn: sqlite3.Connection, asset_id: int) -> dict[str, list[
     return result
 
 
+def enrich_graph_rows(conn: sqlite3.Connection, graph_rows: dict[str, list[dict[str, Any]]]) -> dict[str, list[dict[str, Any]]]:
+    """Attach endpoint asset records so graph references are interpretable."""
+    for rows in graph_rows.values():
+        for row in rows:
+            for field, asset_id_key in (("src_asset", "src"), ("dst_asset", "dst")):
+                endpoint_id = row.get(asset_id_key)
+                if endpoint_id is not None:
+                    endpoint = fetch_asset(conn, int(endpoint_id))
+                    if endpoint is not None:
+                        row[field] = {
+                            key: endpoint.get(key)
+                            for key in ("id", "org_id", "kind", "value", "scope",
+                                        "first_seen", "last_seen", "is_alive")
+                            if key in endpoint
+                        }
+    return graph_rows
+
+
 def all_direct_references(conn: sqlite3.Connection, asset_id: int) -> list[dict[str, Any]]:
     found = []
     for table in table_names(conn):
@@ -229,7 +247,7 @@ def build_report(conn: sqlite3.Connection) -> dict[str, Any]:
     for asset, classification in invalid:
         asset_id = int(asset["id"])
         observations = observations_for_asset(conn, asset_id)
-        graph_rows = graph_references(conn, asset_id)
+        graph_rows = enrich_graph_rows(conn, graph_references(conn, asset_id))
         graph_counts = {
             table: len(rows) for table, rows in graph_rows.items()
         }
