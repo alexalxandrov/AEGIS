@@ -73,6 +73,8 @@ def test_report_classifies_bad_ip_and_follows_graph_evidence(tmp_path: Path) -> 
         assert bad["graph_reference_counts"]["graph_edge_event"] == 1
         assert bad["graph_evidence"]["ids"] == [10]
         assert bad["graph_evidence"]["resolved_count"] == 1
+        assert bad["current_edges"][0]["src_asset"]["value"] == "example.org"
+        assert bad["current_edges"][0]["dst_asset"]["value"] == "example.org"
     finally:
         conn.close()
 
