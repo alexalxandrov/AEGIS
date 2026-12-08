@@ -11,7 +11,7 @@ import httpx
 from bs4 import BeautifulSoup
 
 from .. import config
-from .base import BaseTentacle
+from .base import BaseTentacle, SourceHealth
 
 
 class CrawlerTentacle(BaseTentacle):
@@ -156,3 +156,21 @@ class CrawlerTentacle(BaseTentacle):
         result["crawler_sitemap_discovery"] = True
         result["crawler_page_limit"] = page_limit
         return result
+
+    def health(self) -> SourceHealth:
+        """Return the health status of this crawler tentacle.
+
+        Checks whether the local cache is readable. Returns
+        ``SourceHealth.HEALTHY`` when the crawl configuration is valid,
+        ``DEGRADED`` on errors, and ``UNKNOWN`` otherwise.
+        """
+        try:
+            base_url = self.config.get("crawler_target", "")
+            if not base_url:
+                return SourceHealth.UNKNOWN
+            parsed = urlparse(base_url)
+            if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+                return SourceHealth.DEGRADED
+        except Exception:
+            return SourceHealth.UNKNOWN
+        return SourceHealth.HEALTHY

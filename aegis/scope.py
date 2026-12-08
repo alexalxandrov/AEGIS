@@ -14,7 +14,8 @@ def set_scope(c, asset_id, state, actor="operator", method="manual", note=""):
         raise ValueError(state)
     r = c.execute("SELECT scope, org_id, kind, value FROM asset WHERE id=?", (asset_id,)).fetchone()
     if not r:
-        raise ValueError("unknown asset")
+        _log(c, actor, "set_scope", f"asset#{asset_id}", False, "unknown asset")
+        raise ScopeDenied("unknown asset")
     old = r["scope"]
     if exclusions.is_excluded(c, r["org_id"], r["kind"], r["value"]):
         raise ScopeDenied(f"{r['value']}: excluded from scope")

@@ -213,22 +213,61 @@ def cached_rows(domain: str, *, ttl_seconds: int = CT_CACHE_TTL_SECONDS):
         connection.close()
 
 
-from .base import BaseTentacle
+from .base import BaseTentacle, SourceHealth
 
 
 class CTLogsTentacle(BaseTentacle):
     """Backward-compatible local CT cache tentacle; new scans use ct_mirror."""
+
+    def __init__(self, engine=None) -> None:
+        super().__init__(engine)
     name = "ct_logs"
     mode = "passive"
 
+    # Command tree: list of (command_name, args) tuples defining execution order.
+    # Each command is executed in sequence during run().
+    command_tree = [
+        ("fetch_cached_rows", None),
+        ("parse_and_return_subdomains", None),
+    ]
+
+    def _execute_command(self, cmd: str, args: tuple) -> dict:
+        """Execute a single command from the tree and return its result."""
+        if cmd == "fetch_cached_rows":
+            rows = cached_rows(args[0] if args else "")
+            names = names_from_rows(rows, args[0] if args else "")
+            return {"ct_subdomains": ", ".join(sorted(names))}
+        elif cmd == "parse_and_return_subdomains":
+            # Already handled in fetch step; no additional work needed
+            return {}
+        return {}
+
     def run(self, target: str) -> Dict[str, str]:
+        """Traverse the command tree and execute each command in order.
+
+        Returns a merged dict of all command results.
+        """
+        results: Dict[str, str] = {}
+        for cmd, args in self.command_tree:
+            result = self._execute_command(cmd, args)
+            results.update(result)
+        return results
+
+    def health(self, target: str = "") -> SourceHealth:
+        """Return the health status of this CT tentacle.
+
+        Checks whether the local CT cache is readable. Returns
+        ``SourceHealth.HEALTHY`` when the cache can be read, ``DEGRADED``
+        on errors, and ``UNKNOWN`` otherwise.
+        """
         try:
             rows = cached_rows(target)
-            names = names_from_rows(rows, target)
-            return {"ct_subdomains": ", ".join(sorted(names))}
+            names_from_rows(rows, target)
+            return SourceHealth.HEALTHY
         except Exception as exc:
-            log.debug("Local CT cache lookup failed for %s – %s", target, type(exc).__name__)
-            return {"ct_error": str(exc)[:200]}
+            if "not found" in str(exc).lower():
+                return SourceHealth.UNKNOWN
+            return SourceHealth.DEGRADED
 
 
 __all__ = [

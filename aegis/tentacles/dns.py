@@ -19,7 +19,7 @@ import os
 from pathlib import Path
 from typing import Dict, Iterable
 
-from .base import BaseTentacle
+from .base import BaseTentacle, SourceHealth
 
 log = logging.getLogger("aegis.tentacles.dns")
 
@@ -45,6 +45,21 @@ class DNSTentacle(BaseTentacle):
             except (dns.resolver.NoAnswer, dns.resolver.NXDOMAIN, dns.exception.Timeout):
                 continue
         return records
+
+    def health(self) -> SourceHealth:
+        """Return the health status of this DNS tentacle.
+
+        Checks whether basic DNS resolution is working for the perimeter
+        node. Returns ``SourceHealth.HEALTHY`` when resolution succeeds,
+        ``DEGRADED`` on errors, and ``UNKNOWN`` otherwise.
+        """
+        try:
+            answers = dns.resolver.resolve("aegis-perimeter", "A", lifetime=5)
+            return SourceHealth.HEALTHY
+        except (dns.resolver.NoAnswer, dns.exception.Timeout):
+            return SourceHealth.DEGRADED
+        except Exception:
+            return SourceHealth.UNKNOWN
 
 
 class ActiveDNSBruteTentacle(BaseTentacle):

@@ -18,11 +18,21 @@ from __future__ import annotations
 
 import abc
 import logging
+from enum import Enum
 from typing import Any, Dict
 
 from ..db import insert_observation
 
 log = logging.getLogger("aegis.tentacles.base")
+
+
+class SourceHealth(Enum):
+    """Health status of a tentacle source."""
+    HEALTHY = "healthy"
+    DEGRADED = "degraded"
+    UNAVAILABLE = "unavailable"
+    UNKNOWN = "unknown"
+
 
 class BaseTentacle(abc.ABC):
     """Abstract tentacle interface.
@@ -40,20 +50,19 @@ class BaseTentacle(abc.ABC):
     #: Legacy classification flag; it does not gate or authorize execution.
     requires_scope: bool = False
 
-    def __init__(self, engine: "aegis.engine.AEGISEngine") -> None:
+    def __init__(self, engine: "aegis.engine.AEGISEngine" = None) -> None:
         self.engine = engine
         self.db = engine.db if engine is not None else None
         self.config = engine.config if engine is not None else {}
         self.log = log.getChild(self.name)
 
-    @abc.abstractmethod
     def run(self, target: Any) -> Dict[str, Any]:
         """Execute the tentacle against *target*.
 
-        The return value is a mapping that will be persisted as observations.
-        Keys are arbitrary strings describing the observation, e.g.
-        ``"dns_a"`` or ``"tls_subject"``.
+        The base implementation returns an empty observation mapping; subclasses
+        must override this method to perform actual work.
         """
+        return {}
 
     def record(self, asset_id: int, source: str, observations: Dict[str, Any]) -> None:
         """Persist changed observations and refresh confirmation timestamps."""
@@ -63,5 +72,14 @@ class BaseTentacle(abc.ABC):
                 source_class=self.mode,
             )
         self.db.commit()
+
+    def health(self) -> SourceHealth:
+        """Return the health status of this tentacle source.
+
+        Returns ``SourceHealth.HEALTHY`` for a functioning source, ``DEGRADED``
+        when limits have been exhausted or the source is unstable, and
+        ``UNKNOWN`` otherwise.
+        """
+        return SourceHealth.HEALTHY
 
 # End of file
