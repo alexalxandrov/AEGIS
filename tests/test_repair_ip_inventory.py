@@ -104,7 +104,7 @@ def test_unmatched_edge_blocks_apply(tmp_path: Path) -> None:
     db = tmp_path / "aegis.db"
     make_db(db)
     conn = sqlite3.connect(db)
-    conn.execute("UPDATE observation SET value='[]' WHERE id=11")
+    conn.execute("UPDATE observation SET value='[]' WHERE id IN (10,11)")
     conn.commit()
     conn.close()
 
