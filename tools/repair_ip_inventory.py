@@ -348,15 +348,18 @@ def apply_plan(db_path: Path, plan: dict[str, Any], backup_dir: Path) -> dict[st
     if plan["blockers"]:
         raise RuntimeError("Migration blocked:\n- " + "\n- ".join(plan["blockers"]))
 
-    backup = create_backup(db_path, backup_dir)
     conn = connect(db_path, readonly=False)
     repair_id = str(uuid.uuid4())
     changed_assets = changed_edges = 0
     try:
+        # Acquire the SQLite writer reservation before backing up. This prevents
+        # another writer from changing the database between the backup snapshot
+        # and the migration transaction. No writes have occurred at this point.
         conn.execute("BEGIN IMMEDIATE")
         current = make_plan(conn)
         if current["asset_actions"] != plan["asset_actions"] or current["edge_actions"] != plan["edge_actions"]:
             raise RuntimeError("Database changed after dry-run; refusing stale migration plan")
+        backup = create_backup(db_path, backup_dir)
 
         conn.execute("""
             CREATE TABLE IF NOT EXISTS ip_inventory_repair_log (
