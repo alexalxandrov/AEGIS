@@ -1,0 +1,52 @@
+(.venv) ┌─[oleg@parrot]─[~/AEGIS]
+└──╼ $ls -la /home/oleg/AEGIS/
+итого 548
+drwxrwxr-x 1 oleg oleg   1034 дек  6 00:03 .
+drwxrwxrwx 1 oleg oleg   3838 дек  8 19:01 ..
+drwxrwxr-x 1 oleg oleg    614 дек  5 00:56 aegis
+-rw-rw-r-- 1 oleg oleg      0 ноя 15 20:28 aegis.db
+-rw-rw-r-- 1 oleg oleg 226005 ноя 15 20:28 AEGIS_NO_API_WEB_SOURCE_CATALOG.json
+-rw-rw-r-- 1 oleg oleg    573 дек  2 23:23 AI.py
+-rw-rw-r-- 1 oleg oleg   4644 дек  2 23:23 browser.py
+-rw-rw-r-- 1 oleg oleg    236 ноя 25 21:55 check_http.py
+drwxrwxr-x 1 oleg oleg     26 ноя 16 00:17 .claude
+-rw-rw-r-- 1 oleg oleg  10812 ноя 15 20:28 competitors_analyse.txt
+-rw-rw-r-- 1 oleg oleg  38039 дек  2 23:23 concept.txt
+drwxrwxr-x 1 oleg oleg    312 дек  7 12:36 data
+drwxrwxr-x 1 oleg oleg     74 дек  2 23:23 docs
+-rw-rw-r-- 1 oleg oleg    295 ноя 15 20:28 .env.example
+-rw-rw-r-- 1 oleg oleg  10309 ноя 15 20:28 first_idea.txt
+drwxrwxr-x 1 oleg oleg    204 дек  8 20:01 .git
+drwxrwxr-x 1 oleg oleg     18 дек  2 23:23 .github
+-rw-rw-r-- 1 oleg oleg    234 дек  5 18:56 .gitignore
+drwxrwxr-x 1 oleg oleg      8 ноя 24 00:14 home
+-rw-rw-r-- 1 oleg oleg  24540 дек  5 01:55 IMPLEMENTATION_STATUS.md
+-rw-rw-r-- 1 oleg oleg     59 ноя 22 12:02 MEMORY.md
+-rw-rw-r-- 1 oleg oleg    221 ноя 15 20:28 network_scan.csv
+-rw-rw-r-- 1 oleg oleg    548 ноя 15 20:28 network_scan.json
+-rw-rw-r-- 1 oleg oleg    395 ноя 15 20:28 network_scan.txt
+-rw-rw-r-- 1 oleg oleg   1320 ноя 15 20:28 nmap_commands.txt
+drwxrwxr-x 1 oleg oleg    158 ноя 15 20:28 NOMAD
+drwxrwxr-x 1 oleg oleg    128 дек  2 23:46 __pycache__
+drwxrwxr-x 1 oleg oleg     22 дек  2 23:23 pytest
+drwxrwxr-x 1 oleg oleg     64 ноя 19 16:28 .pytest_cache
+-rw-rw-r-- 1 oleg oleg    718 ноя 15 20:28 pytest.ini
+-rw-rw-r-- 1 oleg oleg  11943 дек  6 16:44 README.md
+-rw-rw-r-- 1 oleg oleg   4412 дек  2 13:03 report.md
+-rw-rw-r-- 1 oleg oleg     78 дек  2 23:23 requirements-bgp.txt
+-rw-rw-r-- 1 oleg oleg     15 дек  2 23:23 requirements-dev.txt
+-rw-rw-r-- 1 oleg oleg    182 дек  2 23:23 requirements.txt
+-rw-rw-r-- 1 oleg oleg  13378 ноя 15 20:28 roadmap.txt
+-rw-rw-r-- 1 oleg oleg  20773 дек  2 23:23 RUN.md
+drwxrwxr-x 1 oleg oleg      4 ноя 15 20:28 scan-20261113_200130_192_168_0_1
+-rw-rw-r-- 1 oleg oleg  80831 ноя 15 20:28 SCAN_EXAMPLE.rtf
+-rw-rw-r-- 1 oleg oleg  31416 дек  2 23:23 starter.py
+-rw-rw-r-- 1 oleg oleg   3850 ноя 15 20:28 STEP_BY_STEP.txt
+drwxrwxr-x 1 oleg oleg   2212 дек  5 22:53 tests
+drwxrwxr-x 1 oleg oleg     72 ноя 15 20:28 tmp
+drwxrwxr-x 1 oleg oleg     70 ноя 15 20:28 .tools
+drwxrwxr-x 1 oleg oleg     76 ноя 17 22:51 .venv
+drwxrwxr-x 1 oleg oleg     76 ноя 20 13:29 venv
+drwxrwxr-x 1 oleg oleg    256 дек  2 23:23 web
+drwxrwxr-x 1 oleg oleg     44 ноя 26 11:27 whois
+(.venv) ┌─[oleg@parrot]─[~/AEGIS]
