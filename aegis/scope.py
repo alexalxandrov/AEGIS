@@ -18,6 +18,7 @@ def set_scope(c, asset_id, state, actor="operator", method="manual", note=""):
         raise ScopeDenied("unknown asset")
     old = r["scope"]
     if exclusions.is_excluded(c, r["org_id"], r["kind"], r["value"]):
+        _log(c, actor, "set_scope", r["value"], False, "excluded")
         raise ScopeDenied(f"{r['value']}: excluded from scope")
     c.execute("UPDATE asset SET scope=? WHERE id=?", (state, asset_id))
     if state == VERIFIED:

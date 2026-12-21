@@ -398,7 +398,38 @@ def _run_source_checks(
             else:
                 from .tentacles.crawler import CrawlerTentacle
                 pages = CrawlerTentacle(None).run(value)
+                page_count = int(pages.get("crawler_pages_count", 0))
+                for index in range(1, page_count + 1):
+                    page_url = str(pages.get(f"crawler_page_{index}_url", ""))
+                    page_html = str(pages.get(f"crawler_page_{index}_html", ""))
+                    page_status = int(pages.get(f"crawler_page_{index}_status", 0))
+                    if not page_url:
+                        continue
+                    payload = json.dumps({"url": page_url, "status": page_status}, ensure_ascii=False)
+                    if _observe(conn, asset_id, "crawler", "crawl_page", payload):
+                        stats["obs_new"] += 1
+                    obs = conn.execute(
+                        "SELECT id FROM observation WHERE asset_id=? AND source=? AND key=? ORDER BY id DESC LIMIT 1",
+                        (asset_id, "crawler", "crawl_page"),
+                    ).fetchone()
+                    obs_ids = json.dumps([obs["id"]] if obs else [])
+                    finding = conn.execute(
+                        "INSERT INTO finding(asset_id,kind,type,severity,state,text,description,obs_ids,created,confidence,evidence,rationale,recommendation) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (asset_id, "CRAWL_PAGE", "crawler", "info", "open", f"Collected page {page_url}",
+                         f"Crawler collected HTTP {page_status} page", obs_ids, time.time(), 0.9,
+                         "raw HTML evidence", "Observed directly by same-origin crawler", "Review collected page metadata"),
+                    )
+                    finding_id = int(finding.lastrowid)
+                    import hashlib
+                    digest = hashlib.sha256(page_html[:250_000].encode("utf-8", errors="replace")).hexdigest()
+                    conn.execute(
+                        "INSERT INTO evidence(finding_id,evidence_text,sha256,content_type,created) VALUES(?,?,?,?,?)",
+                        (finding_id, page_html[:250_000], digest, "text/html", time.time()),
+                    )
+                    conn.commit()
                 for key, page_data in pages.items():
+                    if key.startswith("crawler_page_"):
+                        continue
                     if _observe(conn, asset_id, "crawler", key, page_data):
                         stats["obs_new"] += 1
         except Exception as e:

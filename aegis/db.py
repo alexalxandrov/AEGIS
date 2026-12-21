@@ -374,6 +374,8 @@ def connect(db_path: Path | str | None = None) -> sqlite3.Connection:
     if path_text != ":memory:":
         conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA foreign_keys=ON")
+    _backup_before_migration(conn, path_text)
+    init_schema(conn)
     return conn
 
 

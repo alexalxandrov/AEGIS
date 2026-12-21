@@ -144,7 +144,7 @@ def _context(c, org_id: int, limit_findings: int = 30, limit_assets: int = 40):
             f"""SELECT o.id,o.source,o.key,o.value,{hash_expr} AS evidence_hash,
                        a.id aid,a.value asset_value
                 FROM observation o JOIN asset a ON a.id=o.asset_id
-                WHERE a.org_id=? ORDER BY o.id DESC LIMIT 60""",
+                WHERE a.org_id=? ORDER BY o.id DESC LIMIT 12""",
             (org_id,),
         ):
             facts.append(

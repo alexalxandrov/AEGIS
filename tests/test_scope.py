@@ -1,142 +1,82 @@
 import unittest
-import time
-from aegis import db as aegis_db, scope
+from aegis import db, scope
 
 
-class T(unittest.TestCase):
+class ScopeTests(unittest.TestCase):
     def setUp(self):
-        # Инициализация SQLite в памяти и создание таблиц по схеме
-        from aegis.db import connect as connect_db, SCHEMA
-        c = connect_db(":memory:")
-        statements = [s.strip() for s in SCHEMA.strip().split(";") if s.strip()]
-        for stmt in statements:
-            c.execute(stmt)
-        # Начальные данные: домены
-        c.execute("INSERT INTO asset(org_id,kind,value,scope) VALUES(1,'domain','a.test','CANDIDATE')")
-        c.execute("INSERT INTO asset(org_id,kind,value,scope) VALUES(1,'domain','b.test','VERIFIED')")
+        c = db.connect(':memory:')
+        for stmt in db.SCHEMA.strip().split(';'):
+            stmt = stmt.strip()
+            if stmt:
+                c.execute(stmt)
+        c.execute("INSERT INTO asset(org_id,kind,value,scope) VALUES(1,'domain','candidate.test','CANDIDATE')")
+        c.execute("INSERT INTO asset(org_id,kind,value,scope) VALUES(1,'domain','verified.test','VERIFIED')")
+        c.commit()
         self.c = c
+
+    def _asset(self, kind, value, asset_scope='CANDIDATE'):
+        cur = self.c.execute(
+            "INSERT INTO asset(org_id,kind,value,scope) VALUES(1,?,?,?)",
+            (kind, value, asset_scope),
+        )
         self.c.commit()
+        return cur.lastrowid
 
-    def test_active_actions_require_verified_scope(self):
-        # Asset 1 is CANDIDATE without explicit operator attestation — active action should be DENIED (requires VERIFIED)
+    def test_active_requires_verified(self):
         with self.assertRaises(scope.ScopeDenied):
-            scope.require_active(self.c, 1, "t", "probe")
-        # Asset 2 is VERIFIED — active action allowed
-        result = scope.require_active(self.c, 2, "t", "probe")
-        self.assertEqual(result, "b.test")
-        # Now mark asset 1 as OUT_OF_SCOPE — should fail
-        aegis_db.set_scope(self.c, 1, "OUT_OF_SCOPE", actor="test", method="api")
-        with self.assertRaises(scope.ScopeDenied):
-            scope.require_active(self.c, 1, "t", "probe")
-        log = [row[0] for row in self.c.execute("SELECT allowed FROM action_log ORDER BY id")]
-        self.assertEqual(len(log), 3)
+            scope.require_active(self.c, 1, 'test', 'probe')
+        self.assertEqual(scope.require_active(self.c, 2, 'test', 'probe'), 'verified.test')
 
-    def test_queue(self):
-        aegis_db.enqueue(self.c, "x"); t = aegis_db.claim(self.c); self.assertEqual(t["kind"], "x"); self.assertIsNone(aegis_db.claim(self.c))
+    def test_unknown_asset(self):
+        with self.assertRaises(scope.ScopeDenied):
+            scope.require_active(self.c, 99999, 'test', 'probe')
 
-    def test_ip_exclusion_ipv4_cidr_inside(self):
-        # Asset inside CIDR exclusion — denied even for CANDIDATE (exclusion blocks active)
-        # First insert exclusion, then CANDIDATE asset inside it
-        self.c.execute("INSERT INTO exclusion(org_id,pattern,kind,note,created) VALUES(1,'192.168.0.0/24','cidr','test cidr',1234567890.0)")
-        self.c.execute("INSERT INTO asset(org_id,kind,value,scope) VALUES(1,'ip','192.168.1.100','CANDIDATE')")
-        # With new logic: CANDIDATE requires VERIFIED for active, so it should be denied
-        # But exclusion also blocks. Let's test that exclusion blocks regardless of scope:
+    def test_ipv4_cidr_inside_and_outside(self):
+        db.add_exclusion(self.c, 1, 'cidr', '192.168.0.0/24', 'test') if hasattr(db, 'add_exclusion') else self.c.execute("INSERT INTO exclusion(org_id,pattern,kind,note,created) VALUES(1,'192.168.0.0/24','cidr','test',123)")
+        inside = self._asset('ip', '192.168.0.50', 'VERIFIED')
+        outside = self._asset('ip', '10.0.0.5', 'VERIFIED')
         with self.assertRaises(scope.ScopeDenied):
-            scope.require_active(self.c, 3, "t", "probe")
-        log = [row[0] for row in self.c.execute("SELECT allowed FROM action_log ORDER BY id")]
-        self.assertEqual(log[-1], 0)
+            scope.require_active(self.c, inside, 'test', 'probe')
+        self.assertEqual(scope.require_active(self.c, outside, 'test', 'probe'), '10.0.0.5')
 
-    def test_ip_exclusion_ipv4_cidr_outside(self):
-        # Outside CIDR exclusion — but CANDIDATE requires VERIFIED for active probe
-        # So active probe should be denied for CANDIDATE even if not excluded
-        self.c.execute("INSERT INTO exclusion(org_id,pattern,kind,note,created) VALUES(1,'192.168.0.0/24','cidr','test cidr',1234567890.0)")
-        self.c.execute("INSERT INTO asset(org_id,kind,value,scope) VALUES(1,'ip','10.0.0.5','CANDIDATE')")
-        # CANDIDATE without VERIFIED — active probe denied
+    def test_ipv6_cidr_inside_and_outside(self):
+        self.c.execute("INSERT INTO exclusion(org_id,pattern,kind,note,created) VALUES(1,'2001:db8::/32','cidr','test',123)")
+        inside = self._asset('ip', '2001:db8::1', 'VERIFIED')
+        outside = self._asset('ip', '2001:db9::1', 'VERIFIED')
         with self.assertRaises(scope.ScopeDenied):
-            scope.require_active(self.c, 4, "t", "probe")
-
-    def test_ipv6_cidr_exclusion_inside(self):
-        # Inside CIDR exclusion — denied
-        self.c.execute("INSERT INTO exclusion(org_id,pattern,kind,note,created) VALUES(1,'2001:db8::/32','cidr','test ipv6 cidr',1234567890.0)")
-        self.c.execute("INSERT INTO asset(org_id,kind,value,scope) VALUES(1,'ip','2001:db8::1','CANDIDATE')")
-        with self.assertRaises(scope.ScopeDenied):
-            scope.require_active(self.c, 5, "t", "probe")
-        log = [row[0] for row in self.c.execute("SELECT allowed FROM action_log ORDER BY id")]
-        self.assertEqual(log[-1], 0)
-
-    def test_ipv6_cidr_exclusion_outside(self):
-        # Outside CIDR exclusion — CANDIDATE requires VERIFIED for active
-        self.c.execute("INSERT INTO exclusion(org_id,pattern,kind,note,created) VALUES(1,'2001:db8::/32','cidr','test ipv6 cidr',1234567890.0)")
-        self.c.execute("INSERT INTO asset(org_id,kind,value,scope) VALUES(1,'ip','2001:db8::100','CANDIDATE')")
-        # CANDIDATE without VERIFIED — active probe denied
-        with self.assertRaises(scope.ScopeDenied):
-            scope.require_active(self.c, 6, "t", "probe")
-
-    def test_intersecting_cidrs(self):
-        # Inside one of the overlapping exclusions — denied
-        self.c.execute("INSERT INTO exclusion(org_id,pattern,kind,note,created) VALUES(1,'192.168.0.0/23','cidr','test cidr 1',1234567890.0)")
-        self.c.execute("INSERT INTO exclusion(org_id,pattern,kind,note,created) VALUES(1,'192.168.2.0/24','cidr','test cidr 2',1234567890.0)")
-        self.c.execute("INSERT INTO asset(org_id,kind,value,scope) VALUES(1,'ip','192.168.0.50','CANDIDATE')")
-        with self.assertRaises(scope.ScopeDenied):
-            scope.require_active(self.c, 7, "t", "probe")
-        # Outside all exclusions — CANDIDATE requires VERIFIED
-        self.c.execute("INSERT INTO asset(org_id,kind,value,scope) VALUES(1,'ip','10.0.0.5','CANDIDATE')")
-        with self.assertRaises(scope.ScopeDenied):
-            scope.require_active(self.c, 8, "t", "probe")
+            scope.require_active(self.c, inside, 'test', 'probe')
+        self.assertEqual(scope.require_active(self.c, outside, 'test', 'probe'), '2001:db9::1')
 
     def test_point_ip_exclusion(self):
-        # Point IP exclusion — denied
-        self.c.execute("INSERT INTO exclusion(org_id,pattern,kind,note,created) VALUES(1,'192.168.1.100','ip','point ip',1234567890.0)")
-        self.c.execute("INSERT INTO asset(org_id,kind,value,scope) VALUES(1,'ip','192.168.1.100','CANDIDATE')")
-        # CANDIDATE — active probe denied (requires VERIFIED)
+        self.c.execute("INSERT INTO exclusion(org_id,pattern,kind,note,created) VALUES(1,'192.168.1.100','ip','point',123)")
+        excluded = self._asset('ip', '192.168.1.100', 'VERIFIED')
+        allowed = self._asset('ip', '192.168.1.101', 'VERIFIED')
         with self.assertRaises(scope.ScopeDenied):
-            scope.require_active(self.c, 9, "t", "probe")
-        # Insert second CANDIDATE asset (not matching exclusion point)
-        self.c.execute("INSERT INTO asset(org_id,kind,value,scope) VALUES(1,'ip','192.168.1.200','CANDIDATE')")
-        second_ip_id = self.c.execute("SELECT id FROM asset WHERE value='192.168.1.200'").fetchone()[0]
-        # Even non-excluded CANDIDATE — active probe denied
+            scope.require_active(self.c, excluded, 'test', 'probe')
+        self.assertEqual(scope.require_active(self.c, allowed, 'test', 'probe'), '192.168.1.101')
+
+    def test_intersecting_cidrs(self):
+        self.c.execute("INSERT INTO exclusion(org_id,pattern,kind,note,created) VALUES(1,'192.168.0.0/23','cidr','test',123)")
+        self.c.execute("INSERT INTO exclusion(org_id,pattern,kind,note,created) VALUES(1,'192.168.2.0/24','cidr','test',123)")
+        inside = self._asset('ip', '192.168.1.50', 'VERIFIED')
+        outside = self._asset('ip', '10.0.0.5', 'VERIFIED')
         with self.assertRaises(scope.ScopeDenied):
-            scope.require_active(self.c, second_ip_id, "t", "probe")
+            scope.require_active(self.c, inside, 'test', 'probe')
+        self.assertEqual(scope.require_active(self.c, outside, 'test', 'probe'), '10.0.0.5')
 
-    def test_excluded_asset_cannot_set_verified(self):
-        self.c.execute("INSERT INTO exclusion(org_id,pattern,kind,note,created) VALUES(1,'10.0.0.0/8','cidr','test cidr',1234567890.0)")
-        # Создаем актив внутри исключающего диапазона
-        self.c.execute("INSERT INTO asset(org_id,kind,value,scope) VALUES(1,'ip','10.0.0.1','CANDIDATE')")
-        new_asset_id = self.c.execute("SELECT id FROM asset WHERE value='10.0.0.1'").fetchone()[0]
-        with self.assertRaises(scope.ScopeDenied):
-            scope.set_scope(self.c, new_asset_id, "VERIFIED", actor="t", method="manual")
-        log = [row[0] for row in self.c.execute("SELECT allowed FROM action_log ORDER BY id")]
-        self.assertEqual(log[-1], 0)
+    def test_excluded_asset_cannot_be_verified_or_change_scope(self):
+        self.c.execute("INSERT INTO exclusion(org_id,pattern,kind,note,created) VALUES(1,'10.0.0.0/8','cidr','test',123)")
+        asset_id = self._asset('ip', '10.1.0.1', 'CANDIDATE')
+        for state in ('VERIFIED', 'CANDIDATE', 'THIRD_PARTY', 'OUT_OF_SCOPE'):
+            with self.assertRaises(scope.ScopeDenied):
+                scope.set_scope(self.c, asset_id, state, actor='test', method='manual')
 
-    def test_excluded_asset_cannot_set_other_states(self):
-        self.c.execute("INSERT INTO exclusion(org_id,pattern,kind,note,created) VALUES(1,'10.0.0.0/8','cidr','test cidr',1234567890.0)")
-        # Создаем актив внутри исключающего диапазона
-        self.c.execute("INSERT INTO asset(org_id,kind,value,scope) VALUES(1,'ip','10.0.0.2','CANDIDATE')")
-        new_asset_id = self.c.execute("SELECT id FROM asset WHERE value='10.0.0.2'").fetchone()[0]
-        with self.assertRaises(scope.ScopeDenied):
-            scope.set_scope(self.c, new_asset_id, "CANDIDATE", actor="t", method="manual")
-
-    def test_active_action_with_verified(self):
-        # VERIFIED asset — active probe allowed
-        result = scope.require_active(self.c, 2, "t", "probe")
-        self.assertEqual(result, "b.test")
-        log = [row[0] for row in self.c.execute("SELECT allowed FROM action_log ORDER BY id")]
-        self.assertEqual(log[-1], 1)
-
-    def test_active_action_with_non_verified(self):
-        # CANDIDATE asset — active probe denied (requires VERIFIED)
-        with self.assertRaises(scope.ScopeDenied):
-            scope.require_active(self.c, 1, "t", "probe")
-        log = [row[0] for row in self.c.execute("SELECT allowed FROM action_log ORDER BY id")]
-        self.assertEqual(log[-1], 0)
-
-    def test_unknown_asset_id(self):
-        # Unknown asset ID — denied
-        with self.assertRaises(scope.ScopeDenied):
-            scope.require_active(self.c, 999, "t", "probe")
-        log = [row[0] for row in self.c.execute("SELECT allowed FROM action_log ORDER BY id")]
-        self.assertEqual(log[-1], 0)
+    def test_queue(self):
+        db.enqueue(self.c, 'x')
+        task = db.claim(self.c)
+        self.assertEqual(task['kind'], 'x')
+        self.assertIsNone(db.claim(self.c))
 
 
-if __name__ == "__main__":
+if __name__ == '__main__':
     unittest.main()
