@@ -44,7 +44,7 @@ def is_excluded(c, org_id, kind, value):
                     return True
             except ValueError:
                 continue
-        elif k == "cidr" and kind == "cidr":
+        elif k == "cidr":
             try:
                 network = ipaddress.ip_network(p, strict=False)
                 ip = ipaddress.ip_address(value)

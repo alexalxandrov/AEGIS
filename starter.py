@@ -94,12 +94,20 @@ def main(
     active: bool = False,
     no_llm: bool = False,
     organization: str = "Local",
+    debug: bool = False,
 ) -> dict[str, Any]:
     """Run passive discovery; optionally run active collectors for every supplied target."""
     target_list = [targets] if isinstance(targets, str) else list(targets)
     target_list = [str(value).strip() for value in target_list if str(value).strip()]
     if not target_list:
         raise ValueError("At least one target is required")
+
+    # Configure logging for maximum debug output
+    if debug:
+        import logging
+        logging.basicConfig(level=logging.DEBUG, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+        for mod in ["aegis", "aegis.engine", "aegis.tentacles"]:
+            logging.getLogger(mod).setLevel(logging.DEBUG)
 
     db_path = _data_path()
     engine = AEGISEngine(db_path=db_path, org_name=organization)
@@ -445,6 +453,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--doctor", action="store_true", help="Run comprehensive local and public-source diagnostics")
     parser.add_argument("--doctor-no-network", action="store_true", help="Skip external public-source health checks")
     parser.add_argument("--doctor-json", action="store_true", help="Emit machine-readable doctor JSON only")
+    parser.add_argument("--debug", action="store_true", help="Enable maximum debug output")
     parser.add_argument("--sync-local-intel", action="store_true", help="Update local NVD recent/modified feeds and the daily EPSS CSV")
     parser.add_argument("--sync-local-intel-full", action="store_true", help="Build/refresh the full local NVD yearly mirror plus daily EPSS CSV")
     parser.add_argument("--sync-local-asn", action="store_true", help="Download/update the local IPv4/IPv6 IPtoASN snapshot")
@@ -668,7 +677,7 @@ if __name__ == "__main__":
             raise SystemExit(0 if result["status"] != "failed" else 2)
         if not args.targets:
             raise SystemExit("Provide at least one target, or use --doctor")
-        main(args.targets, active=args.active, no_llm=args.no_llm, organization=args.org)
+        main(args.targets, active=args.active, no_llm=args.no_llm, organization=args.org, debug=args.debug)
     except KeyboardInterrupt:
         print("\nInterrupted", file=sys.stderr)
         raise SystemExit(130)

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import sqlite3
 import time
@@ -257,15 +258,29 @@ def ask(
                 error=status["warning"],
             )
         if not status["preferred_present"]:
-            return _empty_result(
-                f"Настроенная модель {status['configured_model']} не найдена: "
-                f"{', '.join(status['models']) or 'нет установленных моделей'}. "
-                f"Выполните ollama pull {status['configured_model']}. "
-                "Автоматический переход на другую модель отключён.",
-                model=status["configured_model"],
-                error="model_missing",
-            )
-        model_name = status["configured_model"]
+            # Fallback: try configured fallback models, then any installed model
+            fallback_models = [
+                m.strip()
+                for m in os.environ.get(
+                    "AEGIS_MODEL_FALLBACK", "qwen3.5:9b,mistral:7b,llama2:13b"
+                ).split(",")
+                if m.strip()
+            ]
+            model_name = None
+            for cand in fallback_models:
+                if cand in status["models"]:
+                    model_name = cand
+                    break
+            if model_name is None and status["models"]:
+                model_name = status["models"][0]
+            if model_name is None:
+                return _empty_result(
+                    "Настроенная модель не установлена и доступных моделей нет. "
+                    "Выполните ollama pull для любой модели или установите переменную AEGIS_MODEL_FALLBACK.",
+                    error="model_missing",
+                )
+        else:
+            model_name = status["configured_model"]
 
     if use_tools:
         # Keep the existing API/CLI call sites, but route them through the

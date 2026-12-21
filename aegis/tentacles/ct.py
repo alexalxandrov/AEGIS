@@ -249,6 +249,8 @@ class CTLogsTentacle(BaseTentacle):
         """
         results: Dict[str, str] = {}
         for cmd, args in self.command_tree:
+            if args is None:
+                args = (target,)
             result = self._execute_command(cmd, args)
             results.update(result)
         return results

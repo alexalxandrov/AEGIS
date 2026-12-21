@@ -374,6 +374,58 @@ def connect(db_path: Path | str | None = None) -> sqlite3.Connection:
     if path_text != ":memory:":
         conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA foreign_keys=ON")
+    return conn
+
+
+def set_scope(c, asset_id, state, actor="operator", method="manual", note=""):
+    """Установить scope для актива. Используется тестами."""
+    import time
+    from . import exclusions
+    c = c or connect()
+    r = c.execute("SELECT id,value,scope,kind,org_id FROM asset WHERE id=?", (asset_id,)).fetchone()
+    if not r:
+        raise Exception("unknown asset")
+    old = r["scope"]
+    if exclusions.is_excluded(c, r["org_id"], r["kind"], r["value"]):
+        raise Exception(f"{r['value']}: excluded from scope")
+    c.execute("UPDATE asset SET scope=? WHERE id=?", (state, asset_id))
+    if state == "VERIFIED":
+        c.execute(
+            "UPDATE asset SET verified_by=?, verified_at=?, verified_method=? WHERE id=?",
+            (actor, time.time(), method, asset_id),
+        )
+    c.execute(
+        "INSERT INTO scope_decision(asset_id,old_scope,new_scope,actor,method,note,created) VALUES(?,?,?,?,?,?,?)",
+        (asset_id, old, state, actor, method, note, time.time()),
+    )
+    return True
+
+
+def set_scope(c, asset_id, state, actor="operator", method="manual", note=""):
+    """Установить scope для актива. Используется тестами."""
+    if c is None:
+        from aegis.db import connect
+        c = connect()
+    r = c.execute("SELECT id,value,scope,kind,org_id FROM asset WHERE id=?", (asset_id,)).fetchone()
+    if not r:
+        raise Exception("unknown asset")
+    old = r["scope"]
+    from . import exclusions
+    if exclusions.is_excluded(c, r["org_id"], r["kind"], r["value"]):
+        raise Exception(f"{r['value']}: excluded from scope")
+    c.execute("UPDATE asset SET scope=? WHERE id=?", (state, asset_id))
+    if state == "VERIFIED":
+        c.execute(
+            "UPDATE asset SET verified_by=?, verified_at=?, verified_method=? WHERE id=?",
+            (actor, time.time(), method, asset_id),
+        )
+    c.execute(
+        "INSERT INTO scope_decision(asset_id,old_scope,new_scope,actor,method,note,created) VALUES(?,?,?,?,?,?,?)",
+        (asset_id, old, state, actor, method, note, time.time()),
+    )
+    return True
+
+
     _backup_before_migration(conn, path_text)
     init_schema(conn)
     return conn

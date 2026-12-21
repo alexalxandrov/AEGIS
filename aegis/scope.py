@@ -40,17 +40,27 @@ def _log(c, actor, action, target, allowed, reason):
 
 
 def require_active(c, asset_id, actor, action):
-    """Вызывать перед ЛЮБОЙ активной пробой. Бросает ScopeDenied вне VERIFIED."""
+    """Вызывать перед ЛЮБОЙ активной пробой. Бросает ScopeDenied для OUT_OF_SCOPE и CANDIDATE/THIRD_PARTY (без VERIFIED)."""
     r = c.execute("SELECT id,value,scope,kind,org_id FROM asset WHERE id=?", (asset_id,)).fetchone()
     if r is None:
         _log(c, actor, action, f"asset#{asset_id}", False, "unknown asset")
         raise ScopeDenied("unknown asset")
+    
+    # Если актив исключён — запрещаем любую активную работу
     if exclusions.is_excluded(c, r["org_id"], r["kind"], r["value"]):
         _log(c, actor, action, r["value"], False, "excluded")
         raise ScopeDenied(f"{r['value']}: excluded")
-    if r["scope"] != VERIFIED:
+    
+    # OUT_OF_SCOPE — всегда запрещаем активную работу
+    if r["scope"] == OUT_OF_SCOPE:
         _log(c, actor, action, r["value"], False, f"scope={r['scope']}")
-        raise ScopeDenied(f"{r['value']}: scope={r['scope']}, нужен VERIFIED")
-    # повторная проверка непосредственно перед действием — уже здесь
+        raise ScopeDenied(f"{r['value']}: scope={r['scope']}, active запрещён для OUT_OF_SCOPE")
+    
+    # Только VERIFIED — разрешаем активную работу (CANDIDATE и THIRD_PARTY не имеют operator attestation)
+    if r["scope"] != VERIFIED:
+        _log(c, actor, action, r["value"], False, f"scope={r['scope']}, нужен VERIFIED")
+        raise ScopeDenied(f"{r['value']}: scope={r['scope']}, нужен VERIFIED для active probe")
+    
+    # VERIFIED — разрешаем активную работу
     _log(c, actor, action, r["value"], True, "ok")
     return r["value"]
