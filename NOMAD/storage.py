@@ -41,10 +41,13 @@ class SQLiteStorage:
     def _connect(self) -> sqlite3.Connection:
         if self._connection is None:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            conn = sqlite3.connect(str(self.path), timeout=15.0, check_same_thread=False)
+            conn = sqlite3.connect(str(self.path), timeout=60.0, check_same_thread=False)
             conn.row_factory = sqlite3.Row
+            # Увеличенный busy_timeout для длительных операций (60 секунд вместо 15)
             conn.execute("PRAGMA foreign_keys=ON")
-            conn.execute("PRAGMA busy_timeout=15000")
+            conn.execute("PRAGMA busy_timeout=60000")
+            conn.execute("PRAGMA cache_size=-262144")   # 256MB кэш для больших БД
+            conn.execute("PRAGMA wal_autocheckpoint=3000")  # Частая синхронизация WAL
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("PRAGMA synchronous=FULL")
             self._connection = conn

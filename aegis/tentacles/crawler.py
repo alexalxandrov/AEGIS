@@ -51,6 +51,11 @@ class CrawlerTentacle(BaseTentacle):
         delay = max(0.25, min(10.0, float(self.config.get("CRAWLER_DELAY", 0.5))))
         user_agent = config.USER_AGENT
 
+        crawl_started = time.monotonic()
+        self.log.info(
+            "crawl_start origin=%s depth_limit=%d page_limit=%d timeout=%.1fs byte_limit=%d delay=%.2fs",
+            origin, depth_limit, page_limit, timeout, byte_limit, delay,
+        )
         result: dict[str, Any] = {}
         visited: set[str] = set()
         pages: list[tuple[str, str, int]] = []
@@ -63,10 +68,13 @@ class CrawlerTentacle(BaseTentacle):
                 response = client.get(robots_url)
                 if response.status_code >= 500:
                     robots.parse(["User-agent: *", "Disallow: /"])
+                    self.log.warning("robots_fetch_failed_closed status=%d", response.status_code)
                 elif response.status_code >= 400:
                     robots.parse([])
+                    self.log.info("robots_unavailable status=%d; RFC behavior permits crawl", response.status_code)
                 else:
                     robots.parse(response.text.splitlines())
+                    self.log.debug("robots_loaded status=%d", response.status_code)
             except Exception:
                 # If robots policy cannot be retrieved, fail closed for crawling.
                 robots.parse(["User-agent: *", "Disallow: /"])
@@ -86,8 +94,9 @@ class CrawlerTentacle(BaseTentacle):
                         parsed_candidate = urlparse(candidate)
                         if parsed_candidate.scheme in {"http", "https"} and parsed_candidate.netloc == parsed_base.netloc and robots.can_fetch(user_agent, candidate):
                             queue.append((candidate, 0))
-            except Exception as exc:
-                self.log.debug("Sitemap discovery failed for %s: %s", origin, type(exc).__name__)
+            except Exception:
+                self.log.exception("sitemap_discovery_failed origin=%s", origin)
+            self.log.debug("sitemap_discovery_complete queued=%d", len(queue))
             while queue and len(visited) < page_limit:
                 url, depth = queue.popleft()
                 url = urldefrag(url)[0]
@@ -101,6 +110,9 @@ class CrawlerTentacle(BaseTentacle):
                 ):
                     continue
                 visited.add(url)
+                page_started = time.monotonic()
+                safe_url = parsed._replace(query="", fragment="").geturl()
+                self.log.info("crawl_visit url=%s depth=%d visited=%d/%d", safe_url, depth, len(visited), page_limit)
                 try:
                     if pages and delay:
                         time.sleep(delay)
@@ -132,6 +144,7 @@ class CrawlerTentacle(BaseTentacle):
                         if final_parsed.netloc != parsed_base.netloc:
                             continue
                         pages.append((final_url, html, response.status_code))
+                        self.log.info("crawl_page_collected url=%s status=%d bytes=%d elapsed=%.3fs", safe_url, response.status_code, len(body), time.monotonic() - page_started)
                     if depth < depth_limit:
                         soup = BeautifulSoup(html, "html.parser")
                         for anchor in soup.find_all("a", href=True):
@@ -144,8 +157,8 @@ class CrawlerTentacle(BaseTentacle):
                                 and robots.can_fetch(user_agent, link)
                             ):
                                 queue.append((link, depth + 1))
-                except Exception as exc:
-                    self.log.debug("Crawler failed for %s: %s", url, type(exc).__name__)
+                except Exception:
+                    self.log.exception("crawl_page_failed url=%s depth=%d", safe_url, depth)
 
         for index, (url, html, status) in enumerate(pages, start=1):
             result[f"crawler_page_{index}_url"] = url
@@ -155,6 +168,8 @@ class CrawlerTentacle(BaseTentacle):
         result["crawler_robots_respected"] = True
         result["crawler_sitemap_discovery"] = True
         result["crawler_page_limit"] = page_limit
+        result["crawler_elapsed_seconds"] = round(time.monotonic() - crawl_started, 3)
+        self.log.info("crawl_finished origin=%s pages=%d visited=%d elapsed=%.3fs", origin, len(pages), len(visited), result["crawler_elapsed_seconds"])
         return result
 
     def health(self) -> SourceHealth:

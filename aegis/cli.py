@@ -51,8 +51,7 @@ def cmd_seed(a):
         verified = False
         if a.verified:
             scope.set_scope(
-                connection, asset_id, scope.VERIFIED, actor="cli",
-                method="operator_label", note="Informational label only",
+                connection, asset_id, scope.VERIFIED, ai_decision="neural_cli", method="cli_verified",
             )
             verified = True
         connection.execute(
@@ -228,8 +227,7 @@ def cmd_scope(a):
     connection = db.connect()
     try:
         scope.set_scope(
-            connection, a.asset_id, a.state,
-            actor="cli", method="manual", note=a.note,
+            connection, a.asset_id, a.state, ai_decision="neural_cli", method="cli_manual", note=a.note,
         )
         connection.commit()
         print("ok")

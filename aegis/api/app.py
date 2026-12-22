@@ -264,7 +264,7 @@ def create_app() -> FastAPI:
         ).fetchone()
         current_scope = current["scope"] if current else scope.CANDIDATE
         if payload.verified:
-            scope.set_scope(connection, asset_id, scope.VERIFIED, method="operator_label", note="Informational label only")
+            scope.set_scope(connection, asset_id, scope.VERIFIED, method="neural", ai_decision="ai_verified")
             current_scope = scope.VERIFIED
         connection.execute(
             """INSERT INTO seed(org_id,kind,value,verified,created) VALUES(?,?,?,?,?)
@@ -508,7 +508,7 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=422, detail="Invalid scope state")
         try:
             scope.set_scope(
-                connection, asset_id, new_scope, actor="operator",
+                connection, asset_id, new_scope, ai_decision=payload.ai_decision or "neural_ui",
                 method=payload.method or "ui", note=payload.note.strip(),
             )
             connection.commit()

@@ -47,7 +47,8 @@ class FakeClient:
         return FakeResponse(url, body)
 
 
-def test_crawler_respects_robots_and_stays_same_origin(monkeypatch):
+def test_crawler_respects_robots_and_stays_same_origin(monkeypatch, caplog):
+    caplog.set_level("INFO")
     client = FakeClient()
     monkeypatch.setattr("aegis.tentacles.crawler.httpx.Client", lambda *a, **kw: client)
     result = CrawlerTentacle(None).run("example.com")
@@ -55,6 +56,9 @@ def test_crawler_respects_robots_and_stays_same_origin(monkeypatch):
     assert result["crawler_robots_respected"] is True
     assert all("private" not in value for key, value in result.items() if key.endswith("_url"))
     assert "crawler_page_2_url" in result
+    assert result["crawler_elapsed_seconds"] >= 0
+    assert "crawl_visit" in caplog.text
+    assert "depth=0" in caplog.text
     assert not any("other.example" in url for url in client.requested)
 
 

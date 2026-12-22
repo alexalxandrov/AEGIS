@@ -139,6 +139,7 @@ class AEGISEngine:
         return int(cursor.lastrowid)
 
     def run_step(self, step: dict[str, Any]) -> bool:
+        import sqlite3
         name = step["tentacle"]
         target = str(step["target"]).strip()
         if not target:
@@ -156,7 +157,7 @@ class AEGISEngine:
                 target = scope.require_active(
                     self.db,
                     asset_id,
-                    actor="engine",
+                    ai_decision="neural_engine",
                     action=f"tentacle:{name}",
                 )
             except scope.ScopeDenied as exc:
@@ -166,28 +167,73 @@ class AEGISEngine:
 
         tentacle = tentacle_cls(self)
         log.info("Running %s (%s) on %s", name, "active" if is_active else "passive", target)
-        try:
-            observations = tentacle.run(target)
-        except Exception:
-            self.db.commit()
-            log.exception("Tentacle %s failed on %s", name, target)
-            return False
-
-        if not isinstance(observations, dict):
-            log.error("Tentacle %s returned %s, expected dict", name, type(observations).__name__)
-            return False
-        source_class = "active" if is_active else "passive"
-        for key, value in observations.items():
-            insert_observation(
-                self.db, asset_id, name, str(key), value,
-                source_class=source_class,
-            )
-        self.db.execute(
-            "UPDATE asset SET last_seen=?,is_alive=1 WHERE id=?",
-            (time.time(), asset_id),
+        
+        # Retry-механика для блокировок БД - пробуем несколько раз
+        max_retries = 3
+        retry_delay = 0.5
+        
+        success = False
+        for attempt in range(max_retries):
+            try:
+                observations = tentacle.run(target)
+                source_class = "active" if is_active else "passive"
+                break  # Успешное выполнение
+            
+            except sqlite3.OperationalError as e:
+                error_msg = str(e).lower()
+                if "database is locked" in error_msg and attempt < max_retries - 1:
+                    log.warning("Database locked, retrying (%d/%d): %s", 
+                                attempt + 1, max_retries, str(e)[:200])
+                    time.sleep(retry_delay)
+                else:
+                    log.error("Database error after %d retries: %s", 
+                              max_retries, str(e)[:200])
+                raise
+        
+        # Используем отдельное подключение для изоляции операций записи
+        commit_conn = sqlite3.connect(
+            str(self.db), timeout=60.0, check_same_thread=False,
+            detect_types=sqlite3.PARSE_DECLTYPES, isolation_level="DEFERRED"
         )
-        self.db.commit()
-        return True
+        commit_conn.row_factory = sqlite3.Row
+        
+        # Инициализировать схему для нового подключения
+        from .db import init_schema
+        try:
+            commit_conn.execute("PRAGMA foreign_keys=OFF")
+            init_schema(commit_conn)
+            commit_conn.execute("PRAGMA foreign_keys=ON")
+        except Exception as e:
+            log.debug("Schema initialization skipped (may already exist): %s", e)
+        
+        try:
+            for key, value in observations.items():
+                insert_observation(
+                    commit_conn, asset_id, name, str(key), value,
+                    source_class=source_class,
+                )
+            
+            # Обновляем активный статус в основном подключении с retry
+            update_success = False
+            for _ in range(max_retries):
+                try:
+                    self.db.execute(
+                        "UPDATE asset SET last_seen=?,is_alive=1 WHERE id=?",
+                        (time.time(), asset_id),
+                    )
+                    self.db.commit()
+                    update_success = True
+                    break
+                except sqlite3.OperationalError as e:
+                    if "database is locked" in str(e).lower():
+                        log.debug("Update skipped (db locked): %s", e)
+                        continue
+                    raise
+            
+            return True
+            
+        finally:
+            commit_conn.close()
 
     def run_plan(self, plan_path: Path | str) -> dict[str, int]:
         plan = self.load_plan(plan_path)

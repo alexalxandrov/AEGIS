@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import sqlite3
@@ -16,6 +17,8 @@ MAX_QUESTION_CHARS = 4000
 MAX_FACT_CHARS = 3000
 MAX_ANSWER_CHARS = 12000
 MAX_CITATIONS = 100
+
+log = logging.getLogger("aegis.ai_analyst")
 
 SYS_CHAT = (
     "Ты локальный аналитик внешней поверхности атаки AEGIS. Всегда отвечай только на русском языке, "
@@ -70,6 +73,7 @@ def ollama_status():
         models = [m["name"] for m in json.load(r).get("models", [])]
         preferred = config.MODEL
         has_preferred = any(preferred == m or m.startswith(preferred.split(":")[0]) for m in models)
+        log.info("ollama_status available=true model=%s preferred_present=%s model_count=%d", preferred, has_preferred or preferred in models, len(models))
         return {
             "available": True,
             "url": config.OLLAMA_URL,
@@ -81,6 +85,7 @@ def ollama_status():
             else f"Configured model {preferred} not installed; refuse silent downgrade",
         }
     except Exception as e:
+        log.warning("ollama_status available=false error=%s", type(e).__name__)
         return {
             "available": False,
             "url": config.OLLAMA_URL,
@@ -149,10 +154,10 @@ def _context(c, org_id: int, limit_findings: int = 30, limit_assets: int = 40):
         ):
             facts.append(
                 _clip(
-                    f"obs:{o['id']} source={o['source']} key={o['key']} "
+                    f"obs:{o['id']} OBSERVATION source={o['source']} property={o['key']} "
                     f"asset:{o['aid']} {_clip(o['asset_value'], 512)} "
-                    f"value={_clip(o['value'], 1500)} "
-                    f"hash={_clip(o['evidence_hash'], 128)}"
+                    f"observed_value={_clip(o['value'], 1500)!r} "
+                    f"evidence_sha256_metadata_not_observed_value={_clip(o['evidence_hash'], 128)}"
                 )
             )
     return facts
@@ -244,6 +249,7 @@ def ask(
         return _empty_result("Введите вопрос для AI Analyst.", error="empty_question")
 
     context = _context(c, org_id)
+    log.debug("analysis_context org_id=%s facts=%d question_chars=%d use_tools=%s", org_id, len(context), len(clean_question), use_tools)
     if not context:
         return _empty_result(
             "Недостаточно данных: у организации пока нет активов, наблюдений или findings."
@@ -291,6 +297,8 @@ def ask(
         )
 
     prompt = _build_prompt(context, clean_question)
+    log.info("analysis_request_start org_id=%s facts=%d prompt_chars=%d model=%s", org_id, len(context), len(prompt), model_name or config.MODEL)
+    started = time.monotonic()
     try:
         raw = (llm_fn or llm.chat_json)(SYS_CHAT, prompt)
     except Exception as exc:
@@ -329,6 +337,7 @@ def ask(
         answer += "\n\nНекоторые ссылки модели отклонены: соответствующие записи не найдены."
 
     _save_analysis(c, org_id, clean_question, answer, citations, model_name)
+    log.info("analysis_request_finished org_id=%s elapsed=%.3fs answer_chars=%d citations=%d insufficient=%s", org_id, time.monotonic() - started, len(answer), len(citations), insufficient)
     return {
         "answer": answer,
         "cites": citations,

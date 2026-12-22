@@ -76,7 +76,7 @@ class T(unittest.TestCase):
         c = db.connect(":memory:")
         c.execute("INSERT INTO organization(name) VALUES('active')")
         asset_id, _ = store.upsert_asset(c, 1, "domain", "localhost.test")
-        scope.set_scope(c, asset_id, scope.VERIFIED)
+        scope.set_scope(c, asset_id, scope.VERIFIED, ai_decision='test_ai', method='web')
         c.commit()
         with patch(
             "aegis.tentacles.web.probe_https",

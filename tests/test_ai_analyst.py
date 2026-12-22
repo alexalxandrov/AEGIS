@@ -73,6 +73,13 @@ def conn():
     value.close()
 
 
+def test_context_labels_evidence_hash_as_metadata_not_observed_value(conn):
+    context = ai_analyst._context(conn, 1)
+    observation = next(item for item in context if item.startswith("obs:1 "))
+    assert "observed_value='[\"192.0.2.1\"]'" in observation
+    assert "evidence_sha256_metadata_not_observed_value=hash1" in observation
+
+
 def test_validate_cites_checks_real_ids_and_organisation(conn):
     cur = conn.cursor()
     actual = ai_analyst._validate_cites(

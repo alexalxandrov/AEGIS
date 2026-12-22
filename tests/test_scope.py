@@ -69,7 +69,7 @@ class ScopeTests(unittest.TestCase):
         asset_id = self._asset('ip', '10.1.0.1', 'CANDIDATE')
         for state in ('VERIFIED', 'CANDIDATE', 'THIRD_PARTY', 'OUT_OF_SCOPE'):
             with self.assertRaises(scope.ScopeDenied):
-                scope.set_scope(self.c, asset_id, state, actor='test', method='manual')
+                scope.set_scope(self.c, asset_id, state, ai_decision='test', method='manual')
 
     def test_queue(self):
         db.enqueue(self.c, 'x')

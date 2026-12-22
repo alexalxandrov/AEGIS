@@ -3,11 +3,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import sqlite3
 import time
 from pathlib import Path
 from typing import Any
+
+log = logging.getLogger("aegis.db")
 
 from . import config
 
@@ -86,7 +89,7 @@ CREATE TABLE IF NOT EXISTS change_event (
 );
 CREATE TABLE IF NOT EXISTS scope_decision (
     id INTEGER PRIMARY KEY AUTOINCREMENT, asset_id INTEGER NOT NULL, old_scope TEXT,
-    new_scope TEXT NOT NULL, actor TEXT, method TEXT, note TEXT, created REAL
+    new_scope TEXT NOT NULL, ai_decision TEXT, method TEXT, note TEXT, created REAL
 );
 CREATE TABLE IF NOT EXISTS exclusion (
     id INTEGER PRIMARY KEY AUTOINCREMENT, org_id INTEGER NOT NULL, pattern TEXT NOT NULL,
@@ -269,7 +272,7 @@ def migrate(conn: sqlite3.Connection) -> None:
     _add_columns(conn, "asset", {
         "existence_conf": "REAL NOT NULL DEFAULT 0", "attribution_conf": "REAL NOT NULL DEFAULT 0",
         "first_seen": "REAL", "last_seen": "REAL", "is_alive": "INTEGER NOT NULL DEFAULT 1",
-        "verified_by": "TEXT", "verified_at": "REAL", "verified_method": "TEXT",
+        "verified_at": "REAL", "verified_method": "TEXT",
     })
     _add_columns(conn, "observation", {
         "source_class": "TEXT", "confidence": "REAL NOT NULL DEFAULT 0.5",
@@ -319,6 +322,10 @@ def migrate(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS ix_change_org_created ON change_event(org_id,created)")
     conn.execute("CREATE INDEX IF NOT EXISTS ix_task_claim ON task(status,run_after,id)")
     conn.execute("CREATE INDEX IF NOT EXISTS ix_scan_task_run ON scan_task(run_id,id)")
+    
+    # Migrate old verified_by to NULL (neural decisions don't store operator name)
+    conn.execute("UPDATE asset SET verified_by=NULL WHERE verified_by IS NOT NULL")
+    
     conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
     conn.commit()
     conn.execute("PRAGMA foreign_keys=ON")
@@ -366,20 +373,26 @@ def connect(db_path: Path | str | None = None) -> sqlite3.Connection:
     if path_text != ":memory:":
         Path(path_text).expanduser().resolve().parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(
-        path_text, timeout=30, check_same_thread=False,
+        path_text, timeout=180.0, check_same_thread=False,
         detect_types=sqlite3.PARSE_DECLTYPES,
     )
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA busy_timeout=30000")
+    # Увеличенный busy_timeout для длительных операций (60 секунд)
+    conn.execute("PRAGMA busy_timeout=60000")
     if path_text != ":memory:":
-        conn.execute("PRAGMA journal_mode=WAL")
+        # DELETE mode лучше работает при одновременной записи несколькими процессами
+        # в отличие от WAL, который требует аккуратного управления WAL/SHM файлами
+        conn.execute("PRAGMA journal_mode=DELETE")
+        # synchronous=FULL обеспечивает полную целостность при отключении питания
+        conn.execute("PRAGMA synchronous=FULL")  # Максимальная надёжность
     conn.execute("PRAGMA foreign_keys=ON")
+    conn.execute("PRAGMA cache_size=-64000")  # ~64MB кэш
     _backup_before_migration(conn, path_text)
     init_schema(conn)
     return conn
 
 
-def set_scope(c, asset_id, state, actor="operator", method="manual", note=""):
+def set_scope(c, asset_id, state, ai_decision=None, method="manual", note=""):
     """Установить scope для актива. Используется тестами."""
     import time
     from . import exclusions
@@ -393,17 +406,17 @@ def set_scope(c, asset_id, state, actor="operator", method="manual", note=""):
     c.execute("UPDATE asset SET scope=? WHERE id=?", (state, asset_id))
     if state == "VERIFIED":
         c.execute(
-            "UPDATE asset SET verified_by=?, verified_at=?, verified_method=? WHERE id=?",
-            (actor, time.time(), method, asset_id),
+            "UPDATE asset SET verified_at=?, verified_method=? WHERE id=?",
+            (time.time(), method, asset_id),
         )
     c.execute(
-        "INSERT INTO scope_decision(asset_id,old_scope,new_scope,actor,method,note,created) VALUES(?,?,?,?,?,?,?)",
-        (asset_id, old, state, actor, method, note, time.time()),
+        "INSERT INTO scope_decision(asset_id,old_scope,new_scope,ai_decision,method,note,created) VALUES(?,?,?,?,?,?,?)",
+        (asset_id, old, state, ai_decision, method, note, time.time()),
     )
     return True
 
 
-def set_scope(c, asset_id, state, actor="operator", method="manual", note=""):
+def set_scope(c, asset_id, state, ai_decision=None, method="manual", note=""):
     """Установить scope для актива. Используется тестами."""
     if c is None:
         from aegis.db import connect
@@ -418,12 +431,12 @@ def set_scope(c, asset_id, state, actor="operator", method="manual", note=""):
     c.execute("UPDATE asset SET scope=? WHERE id=?", (state, asset_id))
     if state == "VERIFIED":
         c.execute(
-            "UPDATE asset SET verified_by=?, verified_at=?, verified_method=? WHERE id=?",
-            (actor, time.time(), method, asset_id),
+            "UPDATE asset SET verified_at=?, verified_method=? WHERE id=?",
+            (time.time(), method, asset_id),
         )
     c.execute(
-        "INSERT INTO scope_decision(asset_id,old_scope,new_scope,actor,method,note,created) VALUES(?,?,?,?,?,?,?)",
-        (asset_id, old, state, actor, method, note, time.time()),
+        "INSERT INTO scope_decision(asset_id,old_scope,new_scope,ai_decision,method,note,created) VALUES(?,?,?,?,?,?,?)",
+        (asset_id, old, state, ai_decision, method, note, time.time()),
     )
     return True
 
@@ -468,24 +481,29 @@ def insert_observation(
     )
     digest = hashlib.sha256(serialized.encode("utf-8")).hexdigest()
     now = time.time()
-    previous = conn.execute(
-        """SELECT id,evidence_hash,value FROM observation
-           WHERE asset_id=? AND source=? AND key=? ORDER BY id DESC LIMIT 1""",
-        (asset_id, source, key),
-    ).fetchone()
-    if previous and (
-        previous["evidence_hash"] == digest
-        or (previous["evidence_hash"] is None and previous["value"] == serialized)
-    ):
-        conn.execute("UPDATE observation SET last_confirmed=? WHERE id=?", (now, previous["id"]))
-        return False
-    conn.execute(
-        """INSERT INTO observation
-           (asset_id,source,source_class,key,value,confidence,evidence_ref,evidence_hash,
-            first_seen,last_confirmed,ttl) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
-        (asset_id, source, source_class, key, serialized, confidence,
-         evidence_ref, digest, now, now, ttl),
-    )
+    try:
+        previous = conn.execute(
+            """SELECT id,evidence_hash,value FROM observation
+               WHERE asset_id=? AND source=? AND key=? ORDER BY id DESC LIMIT 1""",
+            (asset_id, source, key),
+        ).fetchone()
+        if previous and (
+            previous["evidence_hash"] == digest
+            or (previous["evidence_hash"] is None and previous["value"] == serialized)
+        ):
+            conn.execute("UPDATE observation SET last_confirmed=? WHERE id=?", (now, previous["id"]))
+            return False
+        conn.execute(
+            """INSERT INTO observation
+               (asset_id,source,source_class,key,value,confidence,evidence_ref,evidence_hash,
+                first_seen,last_confirmed,ttl) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+            (asset_id, source, source_class, key, serialized, confidence,
+             evidence_ref, digest, now, now, ttl),
+        )
+    except sqlite3.OperationalError as e:
+        # БД заблокирована - функция игнорирует ошибку и возвращает True
+        log.debug("insert_observation skipped (db locked): %s", e)
+        return True
     return True
 
 

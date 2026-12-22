@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import logging
 import os
 import platform
 import shutil
@@ -31,6 +32,8 @@ from aegis.tentacles import (
     PortScanTentacle,
     TLSTentacle,
 )
+
+log = logging.getLogger("aegis.starter")
 
 PASSIVE_TENTACLES = (
     DNSTentacle,
@@ -102,14 +105,23 @@ def main(
     if not target_list:
         raise ValueError("At least one target is required")
 
-    # Configure logging for maximum debug output
-    if debug:
-        import logging
-        logging.basicConfig(level=logging.DEBUG, format="%(asctime)s %(levelname)s %(name)s %(message)s")
-        for mod in ["aegis", "aegis.engine", "aegis.tentacles"]:
-            logging.getLogger(mod).setLevel(logging.DEBUG)
+    # Always make the execution path observable; --debug enables per-module detail.
+    log_level = logging.DEBUG if debug else logging.INFO
+    logging.basicConfig(
+        level=log_level,
+        format="%(asctime)s.%(msecs)03d %(levelname)s %(name)s %(funcName)s:%(lineno)d %(message)s",
+        datefmt="%Y-%m-%d %H:%M:%S",
+        force=True,
+    )
+    logging.getLogger().setLevel(log_level)
+    log.info(
+        "starter_run_start targets=%d active=%s llm=%s organization=%s debug=%s",
+        len(target_list), active, not no_llm, organization, debug,
+    )
 
+    started = time.monotonic()
     db_path = _data_path()
+    log.debug("database_open path=%s", db_path)
     engine = AEGISEngine(db_path=db_path, org_name=organization)
     stats: dict[str, Any] = {
         "organization": organization,
@@ -120,6 +132,8 @@ def main(
     }
     try:
         for target in target_list:
+            target_started = time.monotonic()
+            log.info("target_start target=%s", target)
             asset_id = engine.get_or_create_asset_id(target)
             current = engine.db.execute(
                 "SELECT kind,scope FROM asset WHERE id=?", (asset_id,)
@@ -136,29 +150,43 @@ def main(
             engine.db.commit()
             target_stats = {"asset_id": asset_id, "scope": current["scope"], "passive": [], "active": []}
             for tentacle_cls in PASSIVE_TENTACLES:
+                source_started = time.monotonic()
+                log.debug("tentacle_start target=%s name=%s mode=passive", target, tentacle_cls.name)
                 ok = engine.run_step({"tentacle": tentacle_cls.name, "target": target})
+                elapsed = time.monotonic() - source_started
                 target_stats["passive"].append({"name": tentacle_cls.name, "ok": ok})
                 stats["passive_succeeded"] += int(ok)
+                log.info("tentacle_finished target=%s name=%s mode=passive ok=%s elapsed=%.3fs", target, tentacle_cls.name, ok, elapsed)
             if active:
                 for tentacle_cls in ACTIVE_TENTACLES:
+                    source_started = time.monotonic()
+                    log.debug("tentacle_start target=%s name=%s mode=active", target, tentacle_cls.name)
                     ok = engine.run_step({"tentacle": tentacle_cls.name, "target": target})
+                    elapsed = time.monotonic() - source_started
                     target_stats["active"].append({"name": tentacle_cls.name, "ok": ok})
+                    log.info("tentacle_finished target=%s name=%s mode=active ok=%s elapsed=%.3fs", target, tentacle_cls.name, ok, elapsed)
                     if ok:
                         stats["active_succeeded"] += 1
                     else:
                         stats["active_denied_or_failed"] += 1
             stats["targets"][target] = target_stats
+            log.info("target_finished target=%s scope=%s elapsed=%.3fs", target, current["scope"], time.monotonic() - target_started)
 
+        log.info("collection_finished passive_ok=%d active_ok=%d active_denied_or_failed=%d", stats["passive_succeeded"], stats["active_succeeded"], stats["active_denied_or_failed"])
         print(json.dumps(stats, ensure_ascii=False, indent=2))
         if not no_llm:
             from aegis.ai_analyst import ask
             print("\nAI Analyst:")
+            ai_started = time.monotonic()
+            log.info("ai_analysis_start org_id=%s", engine.org_id)
             analysis = ask(
                 engine.db, engine.org_id,
-                "Суммируй подтверждённые изменения и наблюдения. Каждое утверждение должно иметь ссылки на реальные ID.",
+                "Отдельно суммируй findings, observations и change events. Не называй одиночное observation изменением, если нет соответствующего change event. Пустое observed_value прямо называй пустым; evidence_sha256_metadata — только хеш доказательства, не значение наблюдения. Каждое утверждение должно иметь ссылки на реальные ID.",
             )
+            log.info("ai_analysis_finished elapsed=%.3fs model=%s citations=%d insufficient=%s error=%s", time.monotonic() - ai_started, analysis.get("model"), len(analysis.get("cites", [])), analysis.get("insufficient"), analysis.get("error"))
             print(analysis.get("answer", "Анализ не получен."))
             print("Citations:", json.dumps(analysis.get("cites", []), ensure_ascii=False))
+        log.info("starter_run_finished elapsed=%.3fs", time.monotonic() - started)
         return stats
     finally:
         engine.db.close()

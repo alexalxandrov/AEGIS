@@ -622,7 +622,7 @@ def run_org(
         if allow_active:
             try:
                 scope.require_active(
-                    conn, asset_id, actor="runner", action="domain_active_probes"
+                    conn, asset_id, ai_decision="neural_runner", action="domain_active_probes"
                 )
                 active_allowed = True
             except scope.ScopeDenied as exc:
@@ -678,7 +678,7 @@ def run_org(
                 scope.require_active(
                     conn,
                     int(ip_row["id"]),
-                    actor="runner",
+                    ai_decision="neural_runner",
                     action="network_scan",
                 )
             except scope.ScopeDenied as exc:

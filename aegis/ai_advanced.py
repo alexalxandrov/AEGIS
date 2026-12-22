@@ -4,6 +4,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import logging
 import sqlite3
 import time
 from collections import OrderedDict
@@ -61,6 +62,7 @@ class LRUCache:
 
 
 _cache = LRUCache(maxsize=config.CACHE_MAXSIZE, ttl=config.CACHE_TTL)
+log = logging.getLogger("aegis.ai_advanced")
 
 
 def _table_columns(c, table: str) -> set[str]:
@@ -387,6 +389,7 @@ def ask_with_tools(
         }
 
     context = extended_context(c, org_id)
+    log.debug("analysis_context org_id=%s facts=%d question_chars=%d", org_id, len(context), len(clean_question))
     if not context:
         return ai_analyst._empty_result(
             "Недостаточно данных: в этой организации пока нет фактов для анализа."
@@ -394,10 +397,12 @@ def ask_with_tools(
     if llm_fn is None:
         status = ai_analyst.ollama_status()
         if not status.get("available"):
+            log.warning("analysis_blocked reason=ollama_unavailable")
             return ai_analyst._empty_result(
                 "Локальная модель Ollama недоступна.", error=status.get("warning")
             )
         if not status.get("preferred_present"):
+            log.warning("analysis_blocked reason=model_missing model=%s", status.get("configured_model"))
             return ai_analyst._empty_result(
                 f"Настроенная модель {status.get('configured_model')} не установлена; "
                 "автоматическое переключение отключено.",
@@ -418,8 +423,11 @@ def ask_with_tools(
         "\nСПИСОК ФИКСИРОВАННЫХ ИНСТРУМЕНТОВ ТОЛЬКО ДЛЯ ЧТЕНИЯ (JSON):\n"
         + json.dumps(definitions, ensure_ascii=False, separators=(",", ":"))
     )
+    plan_prompt = ai_analyst._build_prompt(context, clean_question)
+    log.info("analysis_plan_start model=%s facts=%d prompt_chars=%d read_only_tools=%d", config.MODEL, len(context), len(plan_prompt), len(definitions))
+    started = time.monotonic()
     try:
-        plan = call_llm(plan_system, ai_analyst._build_prompt(context, clean_question))
+        plan = call_llm(plan_system, plan_prompt)
     except Exception as exc:
         return {
             "answer": f"Ошибка обращения к Ollama: {type(exc).__name__}",
@@ -430,17 +438,21 @@ def ask_with_tools(
         return _validated_answer(c, org_id, plan, clean_question)
 
     raw_calls = plan.get("tool_calls")
+    log.debug("analysis_plan_finished elapsed=%.3fs tool_calls=%d answer_chars=%d", time.monotonic() - started, len(raw_calls) if isinstance(raw_calls, list) else 0, len(str(plan.get("answer") or "")))
     if not isinstance(raw_calls, list) or not raw_calls:
         return _validated_answer(c, org_id, plan, clean_question)
 
     tool_results: list[Dict[str, Any]] = []
-    for call in raw_calls[:4]:
+    for call_index, call in enumerate(raw_calls[:4], start=1):
         name, arguments = _normalise_tool_call(call)
+        log.debug("analysis_tool_start index=%d name=%s argument_keys=%s", call_index, name or "invalid", sorted(arguments))
         if name is None or name not in names:
             tool_results.append({"error": "tool_not_allowed"})
             continue
         try:
-            tool_results.append(_execute_read_only_tool(c, org_id, name, arguments))
+            tool_result = _execute_read_only_tool(c, org_id, name, arguments)
+            tool_results.append(tool_result)
+            log.debug("analysis_tool_finished index=%d name=%s result_keys=%s", call_index, name, sorted(tool_result))
         except sqlite3.Error as exc:
             tool_results.append({"tool": name, "error": f"database_error:{type(exc).__name__}"})
     if len(raw_calls) > 4:
@@ -457,6 +469,8 @@ def ask_with_tools(
         "Ссылайся только на ID, присутствующие в evidence или результатах инструментов. "
         "Ответ JSON: {\"answer\": str, \"cites\": [str], \"insufficient\": bool}."
     )
+    log.info("analysis_final_start tool_results=%d context_chars=%d", len(tool_results), len(json.dumps(final_context, ensure_ascii=False, default=str)))
+    final_started = time.monotonic()
     try:
         final_raw = call_llm(
             final_system,
@@ -468,7 +482,9 @@ def ask_with_tools(
             "cites": [], "insufficient": True, "model": config.MODEL,
             "error": str(exc)[:200],
         }
-    return _validated_answer(c, org_id, final_raw, clean_question)
+    result = _validated_answer(c, org_id, final_raw, clean_question)
+    log.info("analysis_final_finished elapsed=%.3fs answer_chars=%d citations=%d insufficient=%s error=%s", time.monotonic() - final_started, len(result.get("answer", "")), len(result.get("cites", [])), result.get("insufficient"), result.get("error"))
+    return result
 
 
 def ask_with_cache(
