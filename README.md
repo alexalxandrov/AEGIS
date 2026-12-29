@@ -54,15 +54,15 @@ CLI и API используют единый durable pipeline `jobs → runner`:
 
 ## Единый AI-агент на Ollama
 
-`AI.py` и AI Analyst используют один runtime Ollama. При запуске агент ожидает доступности настроенной модели до 15 минут, прогревает её, затем выполняет циклы пассивного сбора и анализа. По умолчанию следующий цикл начинается через 15 минут.
+`AI.py` и AI Analyst используют один runtime Ollama. При запуске агент ожидает доступности настроенной модели до 15 минут и прогревает её. Пассивный сбор `AI.py` выполняется через durable SQLite scheduler (`scan_run/scan_task`), а не прямыми вызовами сборщиков из LLM. `--interval` задаёт период AI-анализа; `--cadence-tier` задаёт cadence только для новых доменных расписаний. Существующие расписания, включая отключённые, не перезаписываются. Текущий scheduler поддерживает только домены; IP/service/certificate cadence остаётся открытой задачей.
 
 ~~~bash
 python3 AI.py --help
 python3 AI.py --target example.org --once
-python3 AI.py --target example.org --interval 900
+python3 AI.py --target example.org --cadence-tier high --interval 900
 ~~~
 
-Цели должны быть явно переданы оператором либо заранее иметь `VERIFIED` scope в локальной базе. Для включения активных инструментов требуется `--allow-active`, а сама цель всё равно должна иметь `VERIFIED` scope. Без этого флага агент использует только пассивные сборщики и read-only инструменты AEGIS.
+Цели должны быть явно переданы оператором либо заранее иметь `VERIFIED` scope в локальной базе. Для доменной цели агент создаёт passive schedule, если его ещё нет; `--cadence-tier` влияет только на новые расписания. Ранее отключённые расписания не включаются автоматически. IP-цели пока не поддерживаются durable scheduler и выводятся как неподдерживаемые. Прямой passive tool из LLM отключён: сбор идёт через очередь. `--allow-active` добавляет отдельный активный инструмент, который всё равно требует `VERIFIED` scope и exclusions; он не меняет passive schedule.
 
 Параметры Ollama остаются в существующих переменных `OLLAMA_URL` и `AEGIS_MODEL`; файл конфигурации и адрес подключения не изменяются скриптом агента. При удалённом Ollama endpoint агент только подключается к нему и не запускает там процессы.
 All active HTTP metadata probes (including the legacy HTTP/TLS helpers) use HEAD-only requests. They do not read or persist page bodies, title text, favicon content, cookies or query strings; a 405 is recorded without GET fallback. Redirects are not followed automatically.
