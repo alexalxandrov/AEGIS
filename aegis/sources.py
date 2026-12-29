@@ -185,6 +185,20 @@ REGISTRY: List[Dict[str, Any]] = [
         "capabilities": ["same-origin-links", "bounded-html-evidence"],
         "meta": {"check": "operator-selected"},
     },
+    {
+        "name": "TCP service reachability", "category": "probe", "mode": "active",
+        "requires_key": 0, "url": "",
+        "license_note": "One TCP connect to an explicitly VERIFIED service asset whose parent IP is also VERIFIED; no application payload is sent",
+        "capabilities": ["exact-ip-port", "tcp-connect", "parent-scope-gate"],
+        "meta": {"collector": "service_tcp", "requires_verified_service_and_parent_ip": True},
+    },
+    {
+        "name": "Certificate expiry assessment", "category": "certificate-intelligence",
+        "mode": "local", "requires_key": 0, "url": "",
+        "license_note": "Local evaluation of stored TLS certificate not_after metadata; no target connection is made",
+        "capabilities": ["expiry-buckets", "expired", "expires-within-30-days"],
+        "meta": {"collector": "certificate_expiry", "network_per_asset": False},
+    },
 ]
 
 
