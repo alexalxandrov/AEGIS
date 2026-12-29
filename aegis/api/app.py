@@ -180,6 +180,11 @@ def create_app() -> FastAPI:
         connection.execute("SELECT 1")
         return {"ok": True, "version": "0.2.0"}
 
+    @app.get("/api/worker-health")
+    def worker_health(connection=Depends(get_db)):
+        """Read-only scheduler, in-process worker and durable scan-queue metrics."""
+        return jobs.get_worker_health(connection)
+
     @app.get("/api/system")
     def system(connection=Depends(get_db)):
         return {
