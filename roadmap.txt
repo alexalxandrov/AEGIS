@@ -230,10 +230,12 @@ Recovery update: PR #20 merged AI.py's passive domain monitoring into the durabl
 
 Recovery update: PR #21 merged passive IP monitoring. IP schedules now use PTR DNS and local snapshot/feed enrichment restricted to the scheduled IP. This does not close the combined scheduler work item: active IP, service and certificate cadence remain unimplemented.
 
-Recovery update: PR #25 added the durable opt-in notification outbox, Telegram/email/HTTPS-webhook transports, retries and scheduled deterministic digests. The notification checklist item is complete; product Phase 5 remains partial until active IP/service/certificate cadence, notification configuration UI and unattended validation are complete.
+Recovery update (PR #25 milestone): the durable opt-in notification outbox, Telegram/email/HTTPS-webhook transports, retries and scheduled deterministic digests were complete. Subsequent PRs added active IP and service/certificate cadence; product Phase 5 remains partial for notification UI/configuration and unattended validation.
 
 Recovery gap analysis completed: see `docs/GAP_ANALYSIS_2026-12-29.md`. The report documents current and missing behavior for graph/time-travel, risk, AI citations, scheduler retries/leases and remediation verification. Analysis completion does not imply implementation completion.
 
-Recovery update: PR #28 added active IP cadence. It requires VERIFIED scope, uses network_scan and is filtered to the scheduled IP asset IDs. Service and certificate cadence remain open.
+Recovery update (PR #28 milestone): active IP cadence required VERIFIED scope, used network_scan and was filtered to scheduled IP IDs. The subsequent service/certificate scheduler extension adds parent-scoped one-port TCP checks and passive certificate expiry/SSLBL schedules.
 
 Recovery update: service and certificate cadence now have explicit per-asset contracts. Service assets are discovered from verified-IP network-scan evidence, default to CANDIDATE, and can be actively checked only after both service and parent IP are VERIFIED. Certificate assets are derived from TLS evidence and monitored passively for expiry and SSLBL reputation. Phase 5 remains partial for UI/configuration and unattended validation.
+
+Recovery update: service/certificate cadence is implemented. Service assets are CANDIDATE children of a discovered IP and require separate VERIFIED approval plus a VERIFIED parent IP for exact-port TCP reachability checks. Certificate assets are derived from TLS evidence and use passive expiry/SSLBL checks. The recovery checklist is 22/22; product Phase 5 remains partial for UI/configuration and unattended validation.
