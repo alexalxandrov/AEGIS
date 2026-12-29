@@ -331,7 +331,7 @@ Known boundaries: PR #20 unified the AI.py passive domain cycle with the durable
 
 - Formal roadmap phases closed: **0/11**. Each phase has implemented components, but none has passed every phase-level acceptance criterion and its required operational validation.
 - Recovery checklist in GitHub Issue #5: **22/22** work items complete (100%); **8/8** recovery acceptance checks complete (100%). These are repair-plan figures, not product-completion percentages.
-- Phase 5 is partial: the merged scheduler supports passive and active domain/IP cadence; PR #25 added opt-in Telegram/email/HTTPS webhook delivery and scheduled deterministic digests. Service/certificate cadence, notification UI and week-long unattended validation remain open.
+- Phase 5 is partial: the scheduler supports passive and active domain/IP/service cadence plus passive certificate expiry/SSLBL checks; PR #25 added opt-in alerts and scheduled digests. Notification UI/configuration and week-long unattended validation remain open.
 - CI for merged PRs #6–#12 passed Python 3.11/3.12 tests, compileall and frontend build. Clean install, operator-host Ollama lifecycle and controlled real-network smoke checks remain unverified.
 
 See `roadmap.txt → Фиксация прогресса на 2026-12-29` for the per-phase breakdown.
@@ -377,7 +377,7 @@ This validates the reproducible fresh SQLite + local API startup path in CI. It 
 
 ## Architecture documentation reconciliation (2026-12-29)
 
-The concept, README and run guide distinguish the current implementation from historical architecture proposals: SQLite/local-first/no Docker; `VERIFIED` for active work; `OUT_OF_SCOPE` excluded from all collection; durable per-domain scheduling through `aegis.jobs`. PR #20/#21 routed AI.py passive domain/IP monitoring through the durable dispatcher; PR #25 added opt-in alert delivery and scheduled digests; PR #28 added VERIFIED-only active IP cadence with exact asset filtering; PR #38 extended that profile with passive IP enrichment sources. Service/certificate cadence remains open pending a canonical parent-asset contract.
+The concept, README and run guide distinguish the current implementation from historical architecture proposals: SQLite/local-first/no Docker; `VERIFIED` for active work; `OUT_OF_SCOPE` excluded from all collection; durable per-domain scheduling through `aegis.jobs`. PR #20/#21 routed AI.py passive domain/IP monitoring through the durable dispatcher; PR #25 added opt-in alert delivery and scheduled digests; PR #28 added VERIFIED-only active IP cadence with exact asset filtering; PR #38 extended that profile with passive IP enrichment sources. The service/certificate parent-asset contract is implemented in the current branch: services require VERIFIED child and parent IP; certificates are passive-only.
 
 ## Recovery checklist update (2026-12-29)
 
@@ -465,3 +465,11 @@ The service/certificate scheduler contract is now implemented in the current bra
 - Certificate schedules are passive only: local expiry-bucket evaluation plus SSLBL feed correlation, filtered to the selected certificate fingerprint.
 - Scope is rechecked at execution time; candidate services, missing parents, downgraded parents and OUT_OF_SCOPE assets cannot trigger active connections.
 - Product Phase 5 remains partial for notification UI/configuration and week-long unattended validation.
+
+## Service and certificate cadence implementation (2026-12-29)
+
+The current scheduler extension adds:
+- `service` assets discovered from network_scan results, defaulting to CANDIDATE and linked to the IP through `exposes_service`.
+- Active `service_tcp` checks only after both service and parent IP are VERIFIED; the runner validates the exact parent IP and port and sends no application payload.
+- `certificate_sha1` assets derived from stored TLS evidence, with passive-only `certificate_expiry` and `sslbl_cert` schedules.
+- Expiry observations are bucketed to avoid daily churn and create evidence-backed CERT_EXPIRING findings at threshold transitions.
