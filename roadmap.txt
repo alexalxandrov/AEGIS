@@ -123,7 +123,7 @@ Roadmap v3 разбивает прежние 11 крупных фаз на 18 н
 ### Этап 06 — Durable scheduler и worker reliability
 **Статус: PARTIAL; приоритет P0**
 
-Уже есть: SQLite task queue, атомарный claim, `scan_run/scan_task`, per-asset schedules, catch-up после рестарта, notification outbox с отдельными leases. В рабочей ветке `aegis/stage-06-scan-worker-leases` добавлены schema-v2 scan-task leases, fencing tokens, heartbeat, истечение/reclaim, bounded retry и recovery при старте.
+Уже есть: SQLite task queue, атомарный claim, `scan_run/scan_task`, per-asset schedules, catch-up после рестарта, notification outbox с отдельными leases. В рабочей ветке `aegis/stage-06-scan-worker-leases` добавлены schema-v2 scan-task leases, fencing tokens, heartbeat, истечение/reclaim, bounded retry, recovery при старте и read-only worker-health API с UI-панелью.
 
 Работы:
 - [x] Добавить scan-task `lease_until`, `heartbeat_at`, `attempts`, `max_attempts` и `run_after`.
@@ -132,7 +132,7 @@ Roadmap v3 разбивает прежние 11 крупных фаз на 18 н
 - [x] Гарантировать, что completed/cancelled tasks не выполняются повторно; завершение fenced по lease token.
 - [ ] Согласовать отмену run, worker shutdown и рестарт процесса в полном lifecycle приложения.
 - [x] Добавить regression tests: recovery после истёкшего lease/рестарта, heartbeat, duplicate workers, исчерпание retries, cancellation, batch recovery.
-- [ ] Отдельно мониторить здоровье scheduler/worker и возраст самой старой queued task.
+- [x] Отдельно мониторить здоровье scheduler/worker и возраст самой старой queued task через `GET /api/worker-health` и Monitoring UI.
 
 **Приёмка:** после искусственного worker crash задание восстанавливается в рамках retry policy; нет двойного исполнения; permanent failure не зацикливается; cancellation сохраняется. Notification outbox не считается заменой scan-task lease recovery.
 
