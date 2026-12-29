@@ -110,7 +110,7 @@ The recovery branch repairs the most dangerous regressions introduced in the Dec
 
 Implemented in the current recovery increment:
 - The primary `POST /api/ai/ask` route now uses `aegis.ai_advanced.ask_with_tools`.
-- The AI Analyst can request only fixed read-only database queries. The unified AI.py runtime exposes fixed inventory, findings, observations, changes, collectors and passive-collection tools; it does not expose arbitrary SQL, shell, Python execution or file writes. Tool arguments are validated and organisation-scoped.
+- The AI Analyst can request only fixed read-only database queries. The AI.py scheduler runtime exposes fixed inventory, findings, observations and changes tools; direct passive collection from the LLM is disabled so collection goes through durable jobs. An explicitly enabled active tool remains VERIFIED/exclusion-gated. No arbitrary SQL, shell, Python execution or file writes are exposed.
 - Citation IDs are validated against the SQLite records and organisation ownership before they are returned or saved. Supported identifiers include observations, findings, assets, changes, events, risk assessments and scan runs.
 - Collected evidence and tool results are serialized as data and marked untrusted in the prompt. Finding explanations reference the finding ID; raw finding text is not spliced into the operator question.
 - AI.py uses the same configured Ollama backend as the AI Analyst, waits up to 15 minutes for the configured model, warms it up and keeps it loaded while the agent runs. No silent model downgrade occurs.
@@ -324,7 +324,7 @@ PR #11 was merged as `92b99188c06028be379a166616325fb50509f005`.
 - Runner and diff are restricted to the selected domain asset; other inventory assets are not crawled by the scheduled job.
 - Python tests on Python 3.11 and 3.12, compileall and frontend build passed for the merged PR.
 
-Known boundaries: only domain assets are supported; the global `AI.py` cycle is not yet unified with the scheduler; alert delivery and scheduled digests are not implemented. The monitoring roadmap remains incomplete.
+Known boundaries: PR #20 unified the AI.py passive domain cycle with the durable scheduler and disabled direct passive LLM collection. The scheduler remains domain-only; IP/service/certificate cadence, alert delivery and scheduled digests are not implemented. The monitoring roadmap remains incomplete.
 
 
 ## Roadmap phase-count record (2026-12-29)
@@ -377,7 +377,7 @@ This validates the reproducible fresh SQLite + local API startup path in CI. It 
 
 ## Architecture documentation reconciliation (2026-12-29)
 
-The concept, README and run guide now distinguish the current implementation from historical architecture proposals: SQLite/local-first/no Docker; `VERIFIED` for active work; `OUT_OF_SCOPE` excluded from all collection; durable per-domain scheduling through `aegis.jobs`. The `AI.py --interval` compatibility loop remains a separate operator-driven cycle and is not yet integrated with persisted per-asset schedules. This documentation correction does not claim that scheduler unification or alert delivery is complete.
+The concept, README and run guide distinguish the current implementation from historical architecture proposals: SQLite/local-first/no Docker; `VERIFIED` for active work; `OUT_OF_SCOPE` excluded from all collection; durable per-domain scheduling through `aegis.jobs`. PR #20 subsequently routed AI.py passive domain monitoring through the durable dispatcher; non-domain cadence and alert delivery remain open.
 
 ## Recovery checklist update (2026-12-29)
 
@@ -385,3 +385,14 @@ The concept, README and run guide now distinguish the current implementation fro
 - PR #18: fresh SQLite install and loopback API health smoke test in CI without Docker; Python tests, compileall and frontend build passed.
 - PR #19: concept/README/RUN/implementation status reconciled with SQLite/local-first/no-Docker architecture and current scheduler boundaries.
 - Recovery issue #5 now records 18/22 work items complete (81.8%) and 8/8 repair acceptance criteria complete. The remaining four work items are separate follow-up scope decisions/implementations, not hidden product-phase completions.
+
+## AI scheduler integration (2026-12-29)
+
+PR #20 was merged as `b6a9f46aad7eddfd4ec06b24738468668602bfd0`.
+
+- AI.py now creates missing passive schedules for explicitly selected domain targets and uses the same SQLite durable dispatcher and scan queue as the API.
+- Existing operator schedules, including disabled schedules and their cadence, are preserved. OUT_OF_SCOPE assets are not scheduled.
+- Direct passive collection from the LLM is disabled in scheduler mode; the AI loop analyzes evidence while durable workers perform collection.
+- Asset-scoped DNS runs now limit PTR enrichment to selected IP assets and IPs linked to selected domains through `resolves_to`, with regression coverage.
+- The new tests, Python 3.11/3.12 suites, compileall and frontend production build passed in CI workflows #1180 and #341.
+- Remaining boundary: per-asset cadence is still domain-only. IP/service/certificate scheduling is not complete, so recovery Issue #5 remains at 18/22.
