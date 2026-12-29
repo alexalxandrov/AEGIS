@@ -324,14 +324,14 @@ PR #11 was merged as `92b99188c06028be379a166616325fb50509f005`.
 - Runner and diff are restricted to the selected domain asset; other inventory assets are not crawled by the scheduled job.
 - Python tests on Python 3.11 and 3.12, compileall and frontend build passed for the merged PR.
 
-Known boundaries: PR #20 unified the AI.py passive domain cycle with the durable scheduler and disabled direct passive LLM collection. PR #21 extended passive cadence to IP assets with asset-scoped PTR, local ASN/RIR/GeoIP and reputation-feed enrichment. Active IP, service and certificate cadence, alert delivery and scheduled digests are not implemented. The monitoring roadmap remains incomplete.
+Known boundaries: PR #20 unified the AI.py passive domain cycle with the durable scheduler and disabled direct passive LLM collection. PR #21 extended passive cadence to IP assets with asset-scoped PTR, local ASN/RIR/GeoIP and reputation-feed enrichment. Active IP, service and certificate cadence are not implemented. PR #25 added optional Telegram/email/HTTPS-webhook alerts and scheduled deterministic digests. The monitoring roadmap remains incomplete.
 
 
 ## Roadmap phase-count record (2026-12-29)
 
 - Formal roadmap phases closed: **0/11**. Each phase has implemented components, but none has passed every phase-level acceptance criterion and its required operational validation.
-- Recovery checklist in GitHub Issue #5: **18/22** work items complete (81.8%); **8/8** recovery acceptance checks complete (100%). These are repair-plan figures, not product-completion percentages.
-- Phase 5 is partial: the merged per-domain scheduler supports critical/high/standard intervals of 1h/6h/24h and passive-first asset-scoped jobs. Alerts, scheduled digest, non-domain cadence and a week-long unattended test remain open.
+- Recovery checklist in GitHub Issue #5: **19/22** work items complete (86.4%); **8/8** recovery acceptance checks complete (100%). These are repair-plan figures, not product-completion percentages.
+- Phase 5 is partial: the merged scheduler supports passive domain/IP cadence, and PR #25 added an opt-in notification outbox with Telegram/email/HTTPS webhook delivery and scheduled deterministic digests. Active IP, service/certificate cadence, UI and a week-long unattended test remain open.
 - CI for merged PRs #6–#12 passed Python 3.11/3.12 tests, compileall and frontend build. Clean install, operator-host Ollama lifecycle and controlled real-network smoke checks remain unverified.
 
 See `roadmap.txt → Фиксация прогресса на 2026-12-29` for the per-phase breakdown.
@@ -377,14 +377,14 @@ This validates the reproducible fresh SQLite + local API startup path in CI. It 
 
 ## Architecture documentation reconciliation (2026-12-29)
 
-The concept, README and run guide distinguish the current implementation from historical architecture proposals: SQLite/local-first/no Docker; `VERIFIED` for active work; `OUT_OF_SCOPE` excluded from all collection; durable per-domain scheduling through `aegis.jobs`. PR #20 subsequently routed AI.py passive domain monitoring through the durable dispatcher; non-domain cadence and alert delivery remain open.
+The concept, README and run guide distinguish the current implementation from historical architecture proposals: SQLite/local-first/no Docker; `VERIFIED` for active work; `OUT_OF_SCOPE` excluded from all collection; durable per-domain scheduling through `aegis.jobs`. PR #20/#21 routed AI.py passive domain/IP monitoring through the durable dispatcher; PR #25 added opt-in alert delivery and scheduled digests. Active IP/service/certificate cadence remains open.
 
 ## Recovery checklist update (2026-12-29)
 
 - PR #17: passive `OUT_OF_SCOPE` enforcement in generic Engine and unified Runner; regression tests and CI passed.
 - PR #18: fresh SQLite install and loopback API health smoke test in CI without Docker; Python tests, compileall and frontend build passed.
 - PR #19: concept/README/RUN/implementation status reconciled with SQLite/local-first/no-Docker architecture and current scheduler boundaries.
-- Recovery issue #5 now records 18/22 work items complete (81.8%) and 8/8 repair acceptance criteria complete. The remaining four work items are separate follow-up scope decisions/implementations, not hidden product-phase completions.
+- Recovery issue #5 now records 19/22 work items complete (86.4%) and 8/8 repair acceptance criteria complete. The remaining four work items are separate follow-up scope decisions/implementations, not hidden product-phase completions.
 
 ## AI scheduler integration (2026-12-29)
 
@@ -395,7 +395,7 @@ PR #20 was merged as `b6a9f46aad7eddfd4ec06b24738468668602bfd0`.
 - Direct passive collection from the LLM is disabled in scheduler mode; the AI loop analyzes evidence while durable workers perform collection.
 - Asset-scoped DNS runs now limit PTR enrichment to selected IP assets and IPs linked to selected domains through `resolves_to`, with regression coverage.
 - The new tests, Python 3.11/3.12 suites, compileall and frontend production build passed in CI workflows #1180 and #341.
-- PR #21 subsequently added passive IP cadence and exact inventory filtering for IP enrichment. Remaining boundary: active IP plus service/certificate cadence is still incomplete, so recovery Issue #5 remains at 18/22.
+- PR #21 subsequently added passive IP cadence and exact inventory filtering for IP enrichment. Remaining boundary: active IP plus service/certificate cadence is still incomplete, so recovery Issue #5 remains at 19/22.
 
 ## Passive IP monitoring (2026-12-29)
 
@@ -406,3 +406,15 @@ PR #21 was merged as `e8affc07f907fc2bb2d39e1930314df3039ee7d2`.
 - The runner filters each IP enrichment adapter by the exact asset IDs in a scheduled run. Unrelated inventory IPs are not queried or enriched by that run.
 - Active IP schedules remain disabled; service and certificate cadence are not yet implemented.
 - CI workflows #1189 (Python 3.11 + compileall + frontend build) and #350 (Python 3.12 tests) passed.
+
+## Notification delivery and scheduled digests (2026-12-29)
+
+PR #25 was merged as `4c7a868e8e8c7cdcbe1bd7be909b0fa5dc2bfc95`.
+
+- Added SQLite `notification_outbox` with idempotency keys, delivery leases, bounded retries/exponential backoff and terminal failure state.
+- Scan alerts are queued only for new evidence-backed findings and new assets; unchanged static findings do not produce repeat alerts.
+- Optional Telegram Bot API, HTTPS webhook and SMTP delivery are configured only through environment variables. Secrets are not stored in SQLite or Git.
+- Scheduled deterministic digests are opt-in through `AEGIS_DIGEST_INTERVAL_HOURS` and do not require Ollama.
+- API/AI scheduler loops dispatch the outbox; foreground CLI scans drain queued alerts after completion.
+- CI workflows #1208 (Python 3.11 tests, compileall, frontend build) and #369 (Python 3.12 tests) passed.
+- Delivery is at-least-once; a process crash after remote acceptance but before local acknowledgement can cause a duplicate.
