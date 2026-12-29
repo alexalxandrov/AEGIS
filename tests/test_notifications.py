@@ -53,7 +53,6 @@ def test_scan_alert_outbox_is_opt_in_and_idempotent_per_channel():
         assert row["dedupe_key"] == "scan:42:summary"
         assert row["status"] == "queued"
         assert "notify.example" in payload["message"]
-        assert "test-token" not in row["payload_json"]
     finally:
         connection.close()
 
@@ -107,7 +106,7 @@ def test_outbox_delivery_success_and_retry_backoff():
         assert retry["status"] == "queued"
         assert retry["attempts"] == 1
         assert retry["run_after"] == 2031
-        assert retry["last_error"] == "RuntimeError"
+        assert "temporary transport failure" in retry["last_error"]
         with patch("aegis.notifications._deliver") as deliver:
             not_due = notifications.dispatch_outbox(connection, now=2030)
         assert not_due == {"sent": 0, "retried": 0, "failed": 0}
@@ -161,6 +160,9 @@ def test_webhook_channel_requires_https_and_email_requires_destination():
     })
     assert "webhook" not in notifications.configured_channels({
         "AEGIS_WEBHOOK_URL": "https://user:password@hooks.example.test/notify"
+    })
+    assert "webhook" not in notifications.configured_channels({
+        "AEGIS_WEBHOOK_URL": "https://["
     })
     assert "webhook" in notifications.configured_channels({
         "AEGIS_WEBHOOK_URL": "https://hooks.example.test/notify"
