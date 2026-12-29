@@ -773,6 +773,95 @@ class ScanWorkerExecutionTests(unittest.TestCase):
                 jobs._threads.pop(910001, None)
                 jobs._cancel.pop(910001, None)
 
+    def test_shutdown_timeout_preserves_running_scan_lease_until_worker_finishes(self):
+        started = threading.Event()
+        release = threading.Event()
+
+        def blocked_runner(*_args, **_kwargs):
+            started.set()
+            release.wait(3.0)
+            return {"source_errors": [], "obs_new": 0, "assets_new": 0}
+
+        run_id = jobs.create_run(
+            self.connection, 1, mode="passive", source_names=["crt.sh"]
+        )
+        self.connection.close()
+        worker = None
+        try:
+            with ExitStack() as stack:
+                stack.enter_context(
+                    patch("aegis.jobs._conn", side_effect=lambda: db.connect(self.path))
+                )
+                stack.enter_context(
+                    patch("aegis.jobs.runner.run_org", side_effect=blocked_runner)
+                )
+                stack.enter_context(patch("aegis.jobs.diff.compute", return_value=[]))
+                stack.enter_context(patch("aegis.jobs.diff.save", return_value=[]))
+                with jobs._lock:
+                    jobs._workers_accepting = True
+
+                self.assertTrue(jobs.start_run_async(run_id))
+                self.assertTrue(started.wait(1.0))
+                with jobs._lock:
+                    worker = jobs._threads[run_id]
+
+                check = db.connect(self.path)
+                try:
+                    before = check.execute(
+                        "SELECT status,lease_until,lease_token FROM task WHERE run_id=? AND kind='scan'",
+                        (run_id,),
+                    ).fetchone()
+                    self.assertEqual(before["status"], "running")
+                    self.assertGreater(before["lease_until"], time.time())
+                    self.assertTrue(before["lease_token"])
+                finally:
+                    check.close()
+
+                jobs.stop_scheduler(timeout=0.1)
+
+                check = db.connect(self.path)
+                try:
+                    after = check.execute(
+                        "SELECT status,lease_until,lease_token FROM task WHERE run_id=? AND kind='scan'",
+                        (run_id,),
+                    ).fetchone()
+                    run = check.execute(
+                        "SELECT status FROM scan_run WHERE id=?", (run_id,)
+                    ).fetchone()
+                    self.assertEqual(after["status"], "running")
+                    self.assertEqual(after["lease_token"], before["lease_token"])
+                    self.assertGreater(after["lease_until"], time.time())
+                    self.assertEqual(run["status"], "running")
+                finally:
+                    check.close()
+                self.assertTrue(worker.is_alive())
+
+                release.set()
+                worker.join(2.0)
+                self.assertFalse(worker.is_alive())
+
+            check = db.connect(self.path)
+            try:
+                task_status = check.execute(
+                    "SELECT status FROM task WHERE run_id=? AND kind='scan'",
+                    (run_id,),
+                ).fetchone()["status"]
+                run_status = check.execute(
+                    "SELECT status FROM scan_run WHERE id=?", (run_id,)
+                ).fetchone()["status"]
+            finally:
+                check.close()
+            self.assertEqual(task_status, "done")
+            self.assertEqual(run_status, "done")
+        finally:
+            release.set()
+            if worker is not None:
+                worker.join(2.0)
+            with jobs._lock:
+                jobs._workers_accepting = True
+                jobs._threads.pop(run_id, None)
+                jobs._cancel.pop(run_id, None)
+
     def test_passive_worker_claims_its_own_task_and_completes(self):
         # An older unscoped task must not be stolen by this run's worker.
         global_task_id = db.enqueue(self.connection, "maintenance", {"keep": True})
