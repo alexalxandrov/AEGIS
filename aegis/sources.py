@@ -334,7 +334,7 @@ def check_source(
             return False, "cannot verify local collection state without a database connection"
         try:
             row = conn.execute(
-                """SELECT o.value,o.first_seen,o.last_confirmed,o.timestamp
+                """SELECT o.value,o.first_seen,o.last_confirmed
                    FROM observation o
                    JOIN asset a ON a.id=o.asset_id
                    WHERE a.kind='intel_feed'
@@ -346,7 +346,7 @@ def check_source(
             if row is None:
                 return False, "no saved government-advisory collection yet"
             collected_at = float(
-                row["last_confirmed"] or row["first_seen"] or row["timestamp"] or 0
+                row["last_confirmed"] or row["first_seen"] or 0
             )
             age = max(0.0, time.time() - collected_at)
             if age > 12 * 3600:
