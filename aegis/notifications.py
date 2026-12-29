@@ -6,6 +6,7 @@ No network delivery occurs unless a channel is explicitly configured.
 from __future__ import annotations
 
 import json
+import math
 import os
 import smtplib
 import ssl
@@ -42,8 +43,15 @@ def configured_channels(environ: dict[str, str] | None = None) -> list[str]:
     if env.get("AEGIS_TELEGRAM_BOT_TOKEN") and env.get("AEGIS_TELEGRAM_CHAT_ID"):
         channels.append("telegram")
     webhook = str(env.get("AEGIS_WEBHOOK_URL") or "").strip()
-    parsed = urllib.parse.urlparse(webhook)
-    if parsed.scheme == "https" and parsed.hostname and not parsed.username and not parsed.password:
+    try:
+        parsed = urllib.parse.urlparse(webhook)
+        webhook_valid = (
+            parsed.scheme == "https" and parsed.hostname
+            and not parsed.username and not parsed.password
+        )
+    except ValueError:
+        webhook_valid = False
+    if webhook_valid:
         channels.append("webhook")
     if (
         env.get("AEGIS_SMTP_HOST")
@@ -133,7 +141,7 @@ def enqueue_due_digests(connection=None, *, now: float | None = None) -> int:
             interval_hours = float(os.environ.get("AEGIS_DIGEST_INTERVAL_HOURS", "0"))
         except (TypeError, ValueError):
             return 0
-        if interval_hours <= 0 or not configured_channels():
+        if not math.isfinite(interval_hours) or interval_hours <= 0 or not configured_channels():
             return 0
         if not c.in_transaction:
             c.execute("BEGIN IMMEDIATE")
