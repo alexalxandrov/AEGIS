@@ -65,6 +65,8 @@ python3 AI.py --target example.org --interval 900
 Цели должны быть явно переданы оператором либо заранее иметь `VERIFIED` scope в локальной базе. Для включения активных инструментов требуется `--allow-active`, а сама цель всё равно должна иметь `VERIFIED` scope. Без этого флага агент использует только пассивные сборщики и read-only инструменты AEGIS.
 
 Параметры Ollama остаются в существующих переменных `OLLAMA_URL` и `AEGIS_MODEL`; файл конфигурации и адрес подключения не изменяются скриптом агента. При удалённом Ollama endpoint агент только подключается к нему и не запускает там процессы.
+All active HTTP metadata probes (including the legacy HTTP/TLS helpers) use HEAD-only requests. They do not read or persist page bodies, title text, favicon content, cookies or query strings; a 405 is recorded without GET fallback. Redirects are not followed automatically.
+
 ## Persistent per-domain monitoring
 
 The API can persist a monitoring schedule for one domain asset. Cadence tiers are `critical` (1 hour), `high` (6 hours) and `standard` (24 hours). Passive monitoring is the default and uses CT, DNS and email-policy metadata sources.

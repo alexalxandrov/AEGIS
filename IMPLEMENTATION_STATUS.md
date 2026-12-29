@@ -335,3 +335,8 @@ Known boundaries: only domain assets are supported; the global `AI.py` cycle is 
 - CI for merged PRs #6–#12 passed Python 3.11/3.12 tests, compileall and frontend build. Clean install, operator-host Ollama lifecycle and controlled real-network smoke checks remain unverified.
 
 See `roadmap.txt → Фиксация прогресса на 2026-12-29` for the per-phase breakdown.
+
+
+### Active entry-point and HTTP metadata audit (PR #14 in progress)
+
+The audit covered Engine-registered active tentacles, runner/API/CLI/orchestrator jobs, the unified Ollama agent, starter Certificate Intelligence and the legacy HTTP helpers. The standard wrappers require VERIFIED scope and exclusions. Additional hardening in PR #14 makes legacy `active=True` metadata trigger the engine gate, removes page-body reads from active HTTP helpers (HEAD-only, no redirect following, no GET fallback), and requires CNAME destinations to have independent VERIFIED scope before Subtakeover sends HTTP probes. Regression tests cover those boundaries. Mark this audit complete only after PR #14 CI is green and merged. Passive OUT_OF_SCOPE filtering remains a separate open issue.
