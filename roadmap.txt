@@ -27,7 +27,7 @@
 
 Устаревшие требования Docker/Postgres из исторической версии Phase 0 заменены на согласованную архитектуру SQLite/local-first/no Docker. Удалённые quota-bound сервисы (RDAP/RIPEstat/WHOIS/archive APIs и аналоги) не считаются обязательными пробелами реализации: актуальная стратегия использует проверяемые локальные snapshots и доступные открытые feeds.
 
-**Отдельный recovery-план в GitHub Issue #5:** 19/22 рабочих пунктов закрыты (86.4%); 8/8 критериев ремонтной серии выполнены (100%). Эти проценты относятся только к recovery-плану, а не к готовности всего продукта.
+**Отдельный recovery-план в GitHub Issue #5:** 21/22 рабочих пунктов закрыты (95.5%); 8/8 критериев базовой ремонтной серии выполнены (100%). Эти проценты относятся только к recovery-плану, а не к готовности всего продукта.
 
 Последние слитые repair PR #6–#12 прошли CI: Python 3.11/3.12, compileall и frontend build. Это не заменяет clean-install, Ollama и real-network smoke validation на операторской машине.
 
@@ -230,6 +230,6 @@ Recovery update: PR #20 merged AI.py's passive domain monitoring into the durabl
 
 Recovery update: PR #21 merged passive IP monitoring. IP schedules now use PTR DNS and local snapshot/feed enrichment restricted to the scheduled IP. This does not close the combined scheduler work item: active IP, service and certificate cadence remain unimplemented.
 
-Recovery update: PR #25 added the durable opt-in notification outbox, Telegram/email/HTTPS-webhook transports, retries and scheduled deterministic digests. The notification checklist item is complete; product Phase 5 remains partial until active IP/service/certificate cadence, notification configuration UI and unattended validation are complete.
+Recovery update: PR #25 added the durable opt-in notification outbox, Telegram/email/HTTPS-webhook transports, retries and scheduled deterministic digests. PR #28 added VERIFIED-only active IP cadence and exact asset filtering. Product Phase 5 remains partial until service/certificate cadence, notification configuration UI and unattended validation are complete.
 
 Recovery update (2026-12-29): PR #25 completed opt-in notification delivery and scheduled digests. PR #28 adds VERIFIED-only active IP schedules and closes an important scope fan-out issue by limiting network scans to exact selected IP IDs. Service and certificate cadence remain blocked on a missing canonical parent-asset execution contract; see docs/GAP_ANALYSIS_2026-12-29.md. The lightweight profile was conditional and was not confirmed as a product requirement. Recovery gap analysis is documented; roadmap remains 0/11 accepted phases.
