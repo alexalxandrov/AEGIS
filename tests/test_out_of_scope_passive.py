@@ -69,6 +69,78 @@ def test_runner_skips_out_of_scope_domain_before_any_passive_collector():
         conn.close()
 
 
+def test_candidate_and_third_party_domains_remain_passively_enrichable():
+    conn, org_id = _inventory()
+    try:
+        db.insert_asset(
+            conn, org_id, "domain", "candidate.example", scope=scope.CANDIDATE
+        )
+        db.insert_asset(
+            conn, org_id, "domain", "third-party.example", scope=scope.THIRD_PARTY
+        )
+        calls = []
+
+        def ct(_conn, asset):
+            calls.append(asset["value"])
+            return [{"key": "ct_names", "value": ["snapshot"]}]
+
+        result = runner.run_org(
+            conn,
+            "Out of scope tests",
+            ct_fn=ct,
+            real_sources=False,
+            enabled_sources={"crt.sh"},
+        )
+
+        assert set(calls) == {"candidate.example", "third-party.example"}
+        assert result["out_of_scope_skipped"] == 0
+        assert conn.execute(
+            "SELECT COUNT(*) FROM observation WHERE source='ct'"
+        ).fetchone()[0] == 2
+    finally:
+        conn.close()
+
+
+def test_sslbl_skips_out_of_scope_certificate_fingerprint(tmp_path):
+    path = tmp_path / "sslbl-out-of-scope.sqlite3"
+    conn, org_id = _inventory(path)
+    try:
+        certificate_id = "sha256:" + "a" * 64
+        fingerprint = "b" * 40
+        db.insert_asset(
+            conn, org_id, "certificate", certificate_id, scope=scope.CANDIDATE
+        )
+        db.insert_asset(
+            conn, org_id, "certificate_sha1", fingerprint, scope=scope.OUT_OF_SCOPE
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    conn = certificate_intel._connect(path)
+    try:
+        conn.execute(
+            """INSERT INTO certificate_ct_inventory(
+                   org_id,certificate_id,fingerprint_sha1,entry_sha256,entry_type,
+                   log_name,log_operator,leaf_index,names_json,first_seen,last_seen,evidence_ref
+               ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (
+                org_id, certificate_id, fingerprint, "entry-hash", 0,
+                "test-log", "test-operator", 1, "{}", 1.0, 1.0, "ct://test/1",
+            ),
+        )
+        conn.commit()
+        with patch(
+            "aegis.tentacles.sslbl.match_certificates",
+            side_effect=AssertionError("excluded fingerprint must not be queried"),
+        ) as match:
+            result = certificate_intel._match_sslbl(conn, org_id)
+        match.assert_not_called()
+        assert result["matches"] == []
+    finally:
+        conn.close()
+
+
 def test_runner_filters_out_of_scope_ips_from_local_intelligence_feeds_and_ptr():
     conn, org_id = _inventory()
     try:
