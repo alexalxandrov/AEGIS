@@ -602,12 +602,12 @@ def _targets_from_database(engine: Any) -> list[str]:
     return sorted(set(targets))
 
 
-def _ensure_domain_monitoring_schedules(
+def _ensure_monitoring_schedules(
     engine: Any,
     targets: list[str],
     cadence_tier: str = "standard",
 ) -> dict[str, list[Any]]:
-    """Ensure operator-selected domain targets have durable passive schedules.
+    """Ensure operator-selected domain and IP targets have durable passive schedules.
 
     Existing schedules (including disabled schedules) are never overwritten:
     their cadence and enabled state belong to the operator. Non-domain assets
@@ -622,7 +622,7 @@ def _ensure_domain_monitoring_schedules(
     }
     for target in sorted({validate_target(value) for value in targets}):
         kind = engine._kind(target)
-        if kind != "domain":
+        if kind not in {"domain", "ip"}:
             result["unsupported"].append({"target": target, "kind": kind})
             continue
         asset_id = engine.get_or_create_asset_id(target)
@@ -722,13 +722,13 @@ def main(argv: list[str] | None = None) -> int:
 
         for target in targets:
             engine.get_or_create_asset_id(target)
-        schedule_state = _ensure_domain_monitoring_schedules(
+        schedule_state = _ensure_monitoring_schedules(
             engine, targets, cadence_tier=args.cadence_tier,
         )
         if not schedule_state["created"] and not schedule_state["existing"]:
             print(
                 "Не найдено ни одного доменного актива, пригодного для durable monitoring. "
-                "Текущий scheduler поддерживает только domain; IP/service/certificate cadence ещё не реализован. "
+                "Текущий scheduler поддерживает domain и IP; service/certificate cadence ещё не реализован. "
                 f"Пропущено: {json.dumps(schedule_state['unsupported'], ensure_ascii=False)}",
                 file=sys.stderr,
             )
