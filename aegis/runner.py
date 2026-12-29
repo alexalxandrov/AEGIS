@@ -1545,9 +1545,16 @@ def run_org(
                         (expiry.astimezone(datetime.timezone.utc) - datetime.datetime.now(datetime.timezone.utc)).total_seconds()
                         / 86400.0
                     )
+                    expiry_bucket = (
+                        "expired" if days_remaining < 0
+                        else "0-7" if days_remaining <= 7
+                        else "8-30" if days_remaining <= 30
+                        else "31-90" if days_remaining <= 90
+                        else "90+"
+                    )
                     status = {
                         "not_after": expiry.astimezone(datetime.timezone.utc).isoformat(),
-                        "days_remaining": days_remaining,
+                        "expiry_bucket": expiry_bucket,
                         "expired": days_remaining < 0,
                         "expires_within_30_days": 0 <= days_remaining <= 30,
                     }
