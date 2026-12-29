@@ -332,7 +332,7 @@ AEGIS_SMTP_TO=ops@example.net
 AEGIS_SMTP_USER=...
 AEGIS_SMTP_PASSWORD=...
 
-# Периодический digest; 0/не задано — отключён
+# Периодический digest; 0/не задано — отключён; допустимый диапазон 1..8760 ч.
 AEGIS_DIGEST_INTERVAL_HOURS=24
 ~~~
 
