@@ -293,7 +293,7 @@ def _run_service_monitoring(conn, org_id: int, asset_ids: list[int] | None) -> d
     import json
     from .tentacles.tls import probe_service
 
-    stats = {"services_checked": 0, "certificates_checked": 0, "source_errors": []}
+    stats = {"services_checked": 0, "certificates_checked": 0, "obs_new": 0, "assets_new": 0, "source_errors": []}
     if not asset_ids:
         return stats
     selected = sorted({int(value) for value in asset_ids})
@@ -1641,7 +1641,10 @@ def run_org(
 
     if allow_active and _source_enabled(enabled_sources, "service_probe"):
         service_stats = _run_service_monitoring(conn, int(org_id), asset_ids)
-        total_stats.update(service_stats)
+        total_stats["obs_new"] += service_stats.get("obs_new", 0)
+        total_stats["assets_new"] += service_stats.get("assets_new", 0)
+        total_stats["services_checked"] = service_stats["services_checked"]
+        total_stats["certificates_checked"] = service_stats["certificates_checked"]
         total_stats["source_errors"].extend(service_stats.get("source_errors", []))
 
     return total_stats
