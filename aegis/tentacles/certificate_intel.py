@@ -434,6 +434,13 @@ def _record_certificate_graph(
     endpoint_ip: str | None = None,
     confidence: float = 0.98,
 ) -> int:
+    existing_certificate = conn.execute(
+        """SELECT id FROM asset WHERE org_id=? AND kind='certificate'
+           AND value=? AND upper(coalesce(scope,'CANDIDATE'))='OUT_OF_SCOPE' LIMIT 1""",
+        (org_id, certificate_id),
+    ).fetchone()
+    if existing_certificate:
+        return int(existing_certificate["id"])
     cert_asset_id = _asset(conn, org_id, "certificate", certificate_id)
     cert_changed = db.insert_observation(
         conn, cert_asset_id, source, "certificate_metadata",
@@ -1026,11 +1033,15 @@ def collect(
                     except ValueError:
                         pass
 
-        domains = sorted(set().union(*names_by_root.values()))
+        domains = sorted({
+            domain for domain in set().union(*names_by_root.values())
+            if not _existing_asset_is_out_of_scope(conn, org_id, "domain", domain)
+        })
         summary: dict[str, Any] = {
             "status": "updated",
             "organization": org_name,
             "roots": normalized_roots,
+            "skipped_out_of_scope_roots": sorted(skipped_out_of_scope_roots),
             "ct_certificates_ingested": ct_count,
             "ct_complete_by_root": ct_complete,
             "domains_in_scope": len(domains),
@@ -1054,6 +1065,9 @@ def collect(
             "sslbl_errors": [],
             "findings_added": 0,
         }
+        if skipped_out_of_scope_roots and not normalized_roots:
+            summary["status"] = "skipped"
+
         endpoint_ips: set[str] = set()
         if check_tls:
             for domain in domains:
