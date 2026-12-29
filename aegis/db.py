@@ -7,6 +7,7 @@ import logging
 import os
 import sqlite3
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -14,7 +15,7 @@ log = logging.getLogger("aegis.db")
 
 from . import config
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS organization (
@@ -55,7 +56,9 @@ CREATE TABLE IF NOT EXISTS finding (
 CREATE TABLE IF NOT EXISTS task (
     id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, payload TEXT,
     status TEXT NOT NULL DEFAULT 'queued', run_id INTEGER, run_after REAL NOT NULL DEFAULT 0,
-    attempts INTEGER NOT NULL DEFAULT 0, error TEXT, created REAL, finished REAL
+    attempts INTEGER NOT NULL DEFAULT 0, max_attempts INTEGER NOT NULL DEFAULT 3,
+    lease_until REAL, heartbeat_at REAL, lease_token TEXT,
+    error TEXT, created REAL, finished REAL
 );
 CREATE TABLE IF NOT EXISTS source_health (
     source TEXT PRIMARY KEY, ok INTEGER, checked REAL, note TEXT
@@ -79,7 +82,10 @@ CREATE TABLE IF NOT EXISTS scan_run (
 );
 CREATE TABLE IF NOT EXISTS scan_task (
     id INTEGER PRIMARY KEY AUTOINCREMENT, run_id INTEGER NOT NULL, source TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'queued', message TEXT, started REAL, finished REAL
+    status TEXT NOT NULL DEFAULT 'queued', message TEXT, started REAL, finished REAL,
+    attempts INTEGER NOT NULL DEFAULT 0, max_attempts INTEGER NOT NULL DEFAULT 3,
+    run_after REAL NOT NULL DEFAULT 0, lease_until REAL, heartbeat_at REAL,
+    lease_token TEXT
 );
 CREATE TABLE IF NOT EXISTS change_event (
     id INTEGER PRIMARY KEY AUTOINCREMENT, org_id INTEGER NOT NULL, asset_id INTEGER,
@@ -314,7 +320,17 @@ def migrate(conn: sqlite3.Connection) -> None:
         "evidence_ref": "TEXT", "evidence_hash": "TEXT", "first_seen": "REAL",
         "last_confirmed": "REAL", "ttl": "REAL",
     })
-    _add_columns(conn, "task", {"attempts": "INTEGER NOT NULL DEFAULT 0", "created": "REAL"})
+    _add_columns(conn, "task", {
+        "attempts": "INTEGER NOT NULL DEFAULT 0", "created": "REAL",
+        "max_attempts": "INTEGER NOT NULL DEFAULT 3", "lease_until": "REAL",
+        "heartbeat_at": "REAL", "lease_token": "TEXT",
+    })
+    _add_columns(conn, "scan_task", {
+        "attempts": "INTEGER NOT NULL DEFAULT 0",
+        "max_attempts": "INTEGER NOT NULL DEFAULT 3",
+        "run_after": "REAL NOT NULL DEFAULT 0",
+        "lease_until": "REAL", "heartbeat_at": "REAL", "lease_token": "TEXT",
+    })
     _add_columns(conn, "scan_run", {
         "started": "REAL", "message": "TEXT", "scan_type": "TEXT"
     })
@@ -356,7 +372,9 @@ def migrate(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS ix_finding_asset_state ON finding(asset_id,state)")
     conn.execute("CREATE INDEX IF NOT EXISTS ix_change_org_created ON change_event(org_id,created)")
     conn.execute("CREATE INDEX IF NOT EXISTS ix_task_claim ON task(status,run_after,id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS ix_task_lease ON task(status,lease_until,id)")
     conn.execute("CREATE INDEX IF NOT EXISTS ix_scan_task_run ON scan_task(run_id,id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS ix_scan_task_lease ON scan_task(status,lease_until,id)")
     
     # Migrate old verified_by to NULL (neural decisions don't store operator name)
     conn.execute("UPDATE asset SET verified_by=NULL WHERE verified_by IS NOT NULL")
@@ -546,13 +564,18 @@ def insert_observation(
 
 def enqueue(
     conn: sqlite3.Connection, kind: str, payload: Any = None,
-    run_after: float = 0, run_id: int | None = None, *, commit: bool = True,
+    run_after: float = 0, run_id: int | None = None, *,
+    max_attempts: int = 3, commit: bool = True,
 ) -> int:
+    attempts_limit = max(1, min(int(max_attempts), 10))
     cur = conn.execute(
-        """INSERT INTO task(kind,payload,status,run_id,run_after,attempts,created)
-           VALUES(?,?,'queued',?,?,0,?)""",
-        (kind, json.dumps(payload or {}, ensure_ascii=False, default=str),
-         run_id, run_after, time.time()),
+        """INSERT INTO task(
+               kind,payload,status,run_id,run_after,attempts,max_attempts,created
+           ) VALUES(?,?,'queued',?,?,0,?,?)""",
+        (
+            kind, json.dumps(payload or {}, ensure_ascii=False, default=str),
+            run_id, float(run_after), attempts_limit, time.time(),
+        ),
     )
     if commit:
         conn.commit()
@@ -565,19 +588,22 @@ def claim(
     kind: str | None = None,
     *,
     strict_run_id: bool = False,
+    lease_seconds: float = 120.0,
+    now: float | None = None,
 ) -> dict | None:
-    """Atomically lease one eligible task.
+    """Atomically claim one eligible task with a renewable, fenced lease.
 
-    The general queue preserves its legacy behavior: a run-specific claim first
-    prefers that run's task, then may fall back to an unassigned task. Scan
-    workers pass strict_run_id=True so they can never consume another queue.
+    A unique token prevents a stale worker from acknowledging work after its
+    lease has expired and another worker has reclaimed the task.
     """
     savepoint = "aegis_claim_task"
     conn.execute(f"SAVEPOINT {savepoint}")
     try:
-        now = time.time()
+        current = time.time() if now is None else float(now)
+        lease_until = current + max(30.0, min(float(lease_seconds), 3600.0))
+        token = uuid.uuid4().hex
         base = ["status='queued'", "run_after<=?"]
-        params: list[Any] = [now]
+        params: list[Any] = [current]
         if kind is not None:
             base.append("kind=?")
             params.append(kind)
@@ -611,13 +637,21 @@ def claim(
             conn.execute(f"RELEASE SAVEPOINT {savepoint}")
             return None
         changed = conn.execute(
-            "UPDATE task SET status='running',attempts=attempts+1 WHERE id=? AND status='queued'",
-            (row["id"],),
+            """UPDATE task SET status='running',attempts=attempts+1,
+               lease_until=?,heartbeat_at=?,lease_token=?,error=NULL,finished=NULL
+               WHERE id=? AND status='queued' AND run_after<=?""",
+            (lease_until, current, token, row["id"], current),
         ).rowcount
         if not changed:
             conn.execute(f"RELEASE SAVEPOINT {savepoint}")
             return None
         claimed = dict(row)
+        claimed.update({
+            "attempts": int(row["attempts"] or 0) + 1,
+            "lease_until": lease_until,
+            "heartbeat_at": current,
+            "lease_token": token,
+        })
         conn.execute(f"RELEASE SAVEPOINT {savepoint}")
         return claimed
     except Exception:
@@ -626,12 +660,53 @@ def claim(
         raise
 
 
-def finish(conn: sqlite3.Connection, task_id: int, error: str | None = None) -> None:
-    conn.execute(
-        "UPDATE task SET status=?,error=?,finished=? WHERE id=?",
-        ("failed" if error else "done", error, time.time(), task_id),
-    )
-    conn.commit()
+def heartbeat_task(
+    conn: sqlite3.Connection, task_id: int, lease_token: str, *,
+    lease_seconds: float = 120.0, now: float | None = None,
+) -> bool:
+    """Renew a task lease only while the caller still owns an unexpired lease."""
+    current = time.time() if now is None else float(now)
+    lease_until = current + max(30.0, min(float(lease_seconds), 3600.0))
+    changed = conn.execute(
+        """UPDATE task SET heartbeat_at=?,lease_until=?
+           WHERE id=? AND status='running' AND lease_token=?
+             AND lease_until>=?""",
+        (current, lease_until, int(task_id), str(lease_token), current),
+    ).rowcount
+    if changed:
+        conn.commit()
+    return changed == 1
+
+
+def lease_is_current(
+    conn: sqlite3.Connection, task_id: int, lease_token: str, *,
+    now: float | None = None,
+) -> bool:
+    current = time.time() if now is None else float(now)
+    row = conn.execute(
+        """SELECT 1 FROM task WHERE id=? AND status='running'
+           AND lease_token=? AND lease_until>=?""",
+        (int(task_id), str(lease_token), current),
+    ).fetchone()
+    return row is not None
+
+
+def finish(
+    conn: sqlite3.Connection, task_id: int, error: str | None = None, *,
+    lease_token: str | None = None,
+) -> bool:
+    """Finish a task; when supplied, the lease token fences stale workers."""
+    sql = """UPDATE task SET status=?,error=?,finished=?,
+             lease_until=NULL,heartbeat_at=NULL,lease_token=NULL
+             WHERE id=?"""
+    params: list[Any] = ["failed" if error else "done", error, time.time(), int(task_id)]
+    if lease_token is not None:
+        sql += " AND status='running' AND lease_token=?"
+        params.append(str(lease_token))
+    changed = conn.execute(sql, params).rowcount
+    if changed:
+        conn.commit()
+    return changed == 1
 
 
 def setting_set(conn: sqlite3.Connection, key: str, value: Any) -> None:
