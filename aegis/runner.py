@@ -390,50 +390,38 @@ def _run_source_checks(
         except Exception as e:
             source_failed("http_tls", e, f"Web probe failed for {value}")
     # -- Brute‑force DNS lookup ---------------------------------------------
-    # Crawler (active; operator-selected)
+    # Crawler (active; operator-selected, metadata-only HEAD requests)
     if allow_active and _source_enabled(enabled_sources, "crawler"):
         try:
             if crawler_fn is not None:
-                crawler_fn(conn, asset)
+                crawler_result = crawler_fn(conn, asset)
             else:
                 from .tentacles.crawler import CrawlerTentacle
-                pages = CrawlerTentacle(None).run(value)
-                page_count = int(pages.get("crawler_pages_count", 0))
-                for index in range(1, page_count + 1):
-                    page_url = str(pages.get(f"crawler_page_{index}_url", ""))
-                    page_html = str(pages.get(f"crawler_page_{index}_html", ""))
-                    page_status = int(pages.get(f"crawler_page_{index}_status", 0))
-                    if not page_url:
-                        continue
-                    payload = json.dumps({"url": page_url, "status": page_status}, ensure_ascii=False)
-                    if _observe(conn, asset_id, "crawler", "crawl_page", payload):
-                        stats["obs_new"] += 1
-                    obs = conn.execute(
-                        "SELECT id FROM observation WHERE asset_id=? AND source=? AND key=? ORDER BY id DESC LIMIT 1",
-                        (asset_id, "crawler", "crawl_page"),
-                    ).fetchone()
-                    obs_ids = json.dumps([obs["id"]] if obs else [])
-                    finding = conn.execute(
-                        "INSERT INTO finding(asset_id,kind,type,severity,state,text,description,obs_ids,created,confidence,evidence,rationale,recommendation) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                        (asset_id, "CRAWL_PAGE", "crawler", "info", "open", f"Collected page {page_url}",
-                         f"Crawler collected HTTP {page_status} page", obs_ids, time.time(), 0.9,
-                         "raw HTML evidence", "Observed directly by same-origin crawler", "Review collected page metadata"),
-                    )
-                    finding_id = int(finding.lastrowid)
-                    import hashlib
-                    digest = hashlib.sha256(page_html[:250_000].encode("utf-8", errors="replace")).hexdigest()
-                    conn.execute(
-                        "INSERT INTO evidence(finding_id,evidence_text,sha256,content_type,created) VALUES(?,?,?,?,?)",
-                        (finding_id, page_html[:250_000], digest, "text/html", time.time()),
-                    )
-                    conn.commit()
-                for key, page_data in pages.items():
-                    if key.startswith("crawler_page_"):
-                        continue
-                    if _observe(conn, asset_id, "crawler", key, page_data):
-                        stats["obs_new"] += 1
+                crawler_result = CrawlerTentacle(None).run(value)
+            if not isinstance(crawler_result, dict):
+                raise TypeError("Crawler must return a metadata dictionary")
+            if crawler_result.get("crawler_error"):
+                raise RuntimeError(str(crawler_result["crawler_error"]))
+            page_count = int(crawler_result.get("crawler_pages_count", 0) or 0)
+            for index in range(1, page_count + 1):
+                page_url = str(crawler_result.get(f"crawler_page_{index}_url", ""))
+                if not page_url:
+                    continue
+                page_payload = {
+                    "url": page_url,
+                    "method": "HEAD",
+                    "status": int(crawler_result.get(f"crawler_page_{index}_status", 0) or 0),
+                    "metadata": crawler_result.get(f"crawler_page_{index}_metadata") or {},
+                }
+                if _observe(conn, asset_id, "crawler", f"head:{page_url}", page_payload):
+                    stats["obs_new"] += 1
+            for key, value_data in crawler_result.items():
+                if key.startswith("crawler_page_"):
+                    continue
+                if _observe(conn, asset_id, "crawler", key, value_data):
+                    stats["obs_new"] += 1
         except Exception as e:
-            source_failed("crawler", e, f"Crawler failed for {value}")
+            source_failed("crawler", e, f"Metadata-only crawler failed for {value}")
     # DNS A lookup is passive inventory enrichment, not a port/service probe.
     # It runs for every domain seed even when no custom DNS callback is supplied.
     if _source_enabled(enabled_sources, "dns"):

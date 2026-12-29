@@ -229,6 +229,10 @@ asset observations, temporal graph и paginated certificate API:
 /api/orgs/{org_id}/certificates, /api/orgs/{org_id}/certificates/ct и
 /api/orgs/{org_id}/certificates/events.
 
+### Политика crawler
+
+Crawler запускается только при явном выборе источника и после проверки `VERIFIED` scope. Он работает в режиме `HEAD-only`: URL обнаруживаются через same-origin sitemap, затем фиксируются HTTP status и ограниченный набор заголовков. HTML/body ресурсов, cookies, формы, авторизационные данные и query-параметры не скачиваются и не сохраняются. Если HEAD не поддерживается (например, 405), это записывается как результат; fallback на GET не выполняется. Redirect за пределы исходного origin не следует.
+
 ## Сканирование
 
 `starter.py` и API используют один execution path: `jobs.create_run()` создаёт устойчивую запись сканирования, а `jobs.execute_run()` вызывает `runner.run_org()`, рассчитывает diff и сохраняет findings/change events. CLI исполняет job синхронно в foreground; API использует тот же job worker в фоне.
