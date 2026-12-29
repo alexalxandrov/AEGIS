@@ -491,7 +491,7 @@ Stage 06 implementation work is in review on a dedicated branch; this does **not
 
 ### Validation boundary and remaining work
 
-- GitHub Actions passed Python compilation/tests and the frontend build on commit `6481ed550bf9d910cbe7b1f8c24a8837c098c6ac`; later commits add more recovery/race regression tests and must pass CI at the final branch head before review.
+- GitHub Actions passed Python compilation, the full Python test suite and frontend production build on final code commit `aec03b778349214f45cccde0cd4131f848d775ed` (CI run [#52634124451](https://github.com/alexalxandrov/AEGIS/actions/runs/52634124451); separate tests run [#52634124454](https://github.com/alexalxandrov/AEGIS/actions/runs/52634124454)).
 - Source-level errors that `runner` catches and returns as `source_errors` still produce partial results; they are not automatically retried by this worker-level policy. Retrying individual adapters needs source-specific transient/permanent classification and idempotency review.
 - Full application shutdown coordination for in-flight scan threads, scheduler/worker health metrics and oldest-queued-task visibility remain open.
 - No operator-host, live-target or week-long unattended soak test is claimed. No public or third-party target was probed.
