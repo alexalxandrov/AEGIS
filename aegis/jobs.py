@@ -451,6 +451,24 @@ def execute_run(run_id: int):
         limit = int(payload.get("limit", 300))
         brute = bool(payload.get("brute", False) or "dns_brute" in srcs)
         hours = float(payload.get("hours", 48))
+        raw_asset_ids = payload.get("asset_ids")
+        asset_ids = None
+        if raw_asset_ids is not None:
+            if not isinstance(raw_asset_ids, list) or not raw_asset_ids:
+                raise ValueError("asset_ids must be a non-empty JSON array")
+            asset_ids = sorted({
+                int(value) for value in raw_asset_ids
+                if isinstance(value, int) and not isinstance(value, bool) and value > 0
+            })
+            if not asset_ids or len(asset_ids) != len(raw_asset_ids):
+                raise ValueError("asset_ids must contain unique positive integers")
+            placeholders = ",".join("?" for _ in asset_ids)
+            count = c.execute(
+                f"SELECT COUNT(*) FROM asset WHERE org_id=? AND id IN ({placeholders})",
+                [run["org_id"], *asset_ids],
+            ).fetchone()[0]
+            if int(count) != len(asset_ids):
+                raise ValueError("one or more scan target assets do not belong to the organization")
 
         org = c.execute("SELECT name FROM organization WHERE id=?", (run["org_id"],)).fetchone()
         if not org:
@@ -494,6 +512,7 @@ def execute_run(run_id: int):
                         wb=False,
                         real_sources=True,
                         enabled_sources=set(srcs),
+                        asset_ids=asset_ids,
                     )
                     stats["runner"] = st
                     source_errors = st.get("source_errors", [])
@@ -544,6 +563,7 @@ def execute_run(run_id: int):
                         real_sources=True,
                         limit=limit,
                         enabled_sources=set(active_sources),
+                        asset_ids=asset_ids,
                     )
                     stats["probe"] = st
                     active_errors = st.get("source_errors", [])
@@ -615,6 +635,12 @@ def execute_run(run_id: int):
 
             _set_stage(c, run_id, "diff_risk", message="computing changes & findings")
             events = diff.compute(c, run["org_id"], time.time() - hours * 3600)
+            if asset_ids is not None:
+                selected_asset_ids = set(asset_ids)
+                events = [
+                    event for event in events
+                    if int(event.get("asset_id") or 0) in selected_asset_ids
+                ]
             new = diff.save(c, events)
             stats["findings_new"] = len(new)
             for event in events:
