@@ -174,22 +174,13 @@ def cmd_check(a):
     from . import sources
     connection = db.connect()
     try:
-        sources.ensure_registry(connection)
-        for source in sources.REGISTRY:
-            name = str(source.get("name") or "unknown")
-            try:
-                ok, note = sources.check_source(source, timeout=config.HTTP_TIMEOUT)
-            except Exception as exc:
-                ok, note = False, f"{type(exc).__name__}: {str(exc)[:180]}"
-            checked = __import__("time").time()
-            connection.execute(
-                """INSERT INTO source_health(source,ok,checked,note) VALUES(?,?,?,?)
-                   ON CONFLICT(source) DO UPDATE SET ok=excluded.ok,
-                   checked=excluded.checked,note=excluded.note""",
-                (name, int(bool(ok)), checked, str(note)[:500]),
-            )
-            print(f"[{'ok' if ok else '--'}] {name}: {note}")
-        connection.commit()
+        rows = sources.refresh(
+            connection, network=True, timeout=config.HTTP_TIMEOUT
+        )
+        for row in rows:
+            ok = bool(row.get("health_ok"))
+            note = row.get("health_note") or row.get("last_error") or "no health result"
+            print(f"[{'ok' if ok else '--'}] {row['name']}: {note}")
     finally:
         connection.close()
 
