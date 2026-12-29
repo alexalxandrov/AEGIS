@@ -301,8 +301,10 @@ class UnifiedOllamaAgent:
         *,
         allow_active: bool = False,
         max_tool_calls: int = MAX_TOOL_CALLS,
+        allow_passive_collection: bool = True,
     ):
         self.engine = engine
+        self.allow_passive_collection = bool(allow_passive_collection)
         self.org_id = engine.org_id
         self.targets = {validate_target(target) for target in targets}
         self.allow_active = bool(allow_active)
@@ -316,7 +318,10 @@ class UnifiedOllamaAgent:
             name: cls for name, cls in engine.registered.items()
             if getattr(cls, "mode", "passive") == "active"
         }
-        self.tools = TOOL_SCHEMAS + ([ACTIVE_TOOL_SCHEMA] if self.allow_active else [])
+        self.tools = [
+            schema for schema in TOOL_SCHEMAS
+            if self.allow_passive_collection or schema["function"]["name"] != "collect_passive"
+        ] + ([ACTIVE_TOOL_SCHEMA] if self.allow_active else [])
 
     def _target_allowed(self, value: Any) -> str:
         target = validate_target(str(value or ""))
@@ -447,6 +452,8 @@ class UnifiedOllamaAgent:
                     "active_enabled": self.allow_active}
 
         if name == "collect_passive":
+            if not self.allow_passive_collection:
+                return {"ok": False, "error": "Пассивный сбор выполняется только durable scheduler; прямой запуск из LLM отключён."}
             if set(args) - {"target", "collectors"} or "target" not in args:
                 return {"ok": False, "error": "Нужны target и необязательный collectors."}
             try:
@@ -588,6 +595,70 @@ def _targets_from_database(engine: Any) -> list[str]:
     return sorted(set(targets))
 
 
+def _ensure_domain_monitoring_schedules(
+    engine: Any,
+    targets: list[str],
+    cadence_tier: str = "standard",
+) -> dict[str, list[Any]]:
+    """Ensure operator-selected domain targets have durable passive schedules.
+
+    Existing schedules (including disabled schedules) are never overwritten:
+    their cadence and enabled state belong to the operator. Non-domain assets
+    are reported as unsupported until the runner can enforce asset-scoped
+    collection for those asset kinds.
+    """
+    from . import jobs, scope
+
+    result: dict[str, list[Any]] = {
+        "created": [], "existing": [], "disabled": [],
+        "out_of_scope": [], "unsupported": [],
+    }
+    for target in sorted({validate_target(value) for value in targets}):
+        kind = engine._kind(target)
+        if kind != "domain":
+            result["unsupported"].append({"target": target, "kind": kind})
+            continue
+        asset_id = engine.get_or_create_asset_id(target)
+        asset = engine.db.execute(
+            "SELECT id,scope FROM asset WHERE id=? AND org_id=?",
+            (asset_id, engine.org_id),
+        ).fetchone()
+        if asset is None:
+            raise AgentError(f"Актив {target} не найден после регистрации.")
+        if str(asset["scope"] or scope.CANDIDATE).upper() == scope.OUT_OF_SCOPE:
+            result["out_of_scope"].append(target)
+            continue
+        existing = engine.db.execute(
+            "SELECT id,enabled,cadence_tier,mode FROM monitoring_schedule WHERE asset_id=?",
+            (asset_id,),
+        ).fetchone()
+        if existing is not None:
+            entry = {
+                "asset_id": asset_id,
+                "schedule_id": int(existing["id"]),
+                "enabled": bool(existing["enabled"]),
+                "cadence_tier": existing["cadence_tier"],
+                "mode": existing["mode"],
+            }
+            result["existing"].append(entry)
+            if not existing["enabled"]:
+                result["disabled"].append(target)
+            continue
+        created = jobs.create_monitoring_schedule(
+            engine.db,
+            engine.org_id,
+            asset_id,
+            cadence_tier=cadence_tier,
+            mode="passive",
+        )
+        result["created"].append({
+            "asset_id": asset_id,
+            "schedule_id": int(created["id"]),
+            "cadence_tier": created["cadence_tier"],
+            "mode": created["mode"],
+        })
+    return result
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="AI.py",
@@ -598,7 +669,10 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--organization", default="Local",
                         help="Имя организации AEGIS (по умолчанию Local).")
     parser.add_argument("--interval", type=int, default=MONITOR_INTERVAL_DEFAULT,
-                        help="Интервал повторного сбора и анализа в секундах (по умолчанию 900).")
+                        help="Интервал повторного AI-анализа в секундах; сбор выполняет durable scheduler.")
+    parser.add_argument("--cadence-tier", choices=("critical", "high", "standard"),
+                        default="standard",
+                        help="Cadence для новых доменных расписаний; существующие настройки не меняются.")
     parser.add_argument("--startup-timeout", type=int, default=STARTUP_TIMEOUT_DEFAULT,
                         help="Максимальное ожидание готовности Ollama: до 900 секунд.")
     parser.add_argument("--once", action="store_true",
@@ -623,8 +697,10 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     print(f"[ГОТОВО] Модель {status['model']} загружена и отвечает.", flush=True)
 
+    from . import jobs
     from .engine import AEGISEngine
     engine = AEGISEngine(org_name=args.organization)
+    scheduler_started = False
     try:
         targets = [validate_target(value) for value in args.target]
         if not targets:
@@ -639,25 +715,46 @@ def main(argv: list[str] | None = None) -> int:
 
         for target in targets:
             engine.get_or_create_asset_id(target)
+        schedule_state = _ensure_domain_monitoring_schedules(
+            engine, targets, cadence_tier=args.cadence_tier,
+        )
+        if not schedule_state["created"] and not schedule_state["existing"]:
+            print(
+                "Не найдено ни одного доменного актива, пригодного для durable monitoring. "
+                "Текущий scheduler поддерживает только domain; IP/service/certificate cadence ещё не реализован. "
+                f"Пропущено: {json.dumps(schedule_state['unsupported'], ensure_ascii=False)}",
+                file=sys.stderr,
+            )
+            return 2
+
         agent = UnifiedOllamaAgent(
             engine, targets, allow_active=args.allow_active,
             max_tool_calls=args.max_tool_calls,
+            allow_passive_collection=False,
         )
         print("Цели:", ", ".join(sorted(agent.targets)), flush=True)
-        print("Пассивные сборщики:", ", ".join(sorted(agent.passive_collectors)) or "нет", flush=True)
-        print("Активные сборщики:", "разрешены оператором" if args.allow_active else "запрещены", flush=True)
+        print("Durable schedules:", json.dumps(schedule_state, ensure_ascii=False), flush=True)
+        print("Пассивный сбор: только через SQLite scan_run/scan_task; прямой вызов из LLM отключён.", flush=True)
+        print("Активные сборщики LLM:", "разрешены оператором" if args.allow_active else "запрещены", flush=True)
+
+        jobs.kick_queued(engine.db)
+        scheduler_started = jobs.start_scheduler()
+        if not scheduler_started:
+            print("[ПЛАНИРОВЩИК] уже запущен в этом процессе.", flush=True)
 
         cycle = 0
         while True:
             cycle += 1
-            print(f"\n========== ЦИКЛ {cycle}: сбор и мониторинг ==========", flush=True)
-            for target in sorted(agent.targets):
-                result = agent.collect_passive(target)
-                print("[ПАССИВНЫЙ СБОР]", json.dumps(result, ensure_ascii=False), flush=True)
+            print(f"\n========== ЦИКЛ {cycle}: анализ и мониторинг ==========", flush=True)
             try:
+                due_runs = jobs.dispatch_due_schedules()
+                if due_runs:
+                    print("[ПЛАНИРОВЩИК] поставлены durable scan_run:", due_runs, flush=True)
                 report = agent.think_and_act(
-                    "Проведи полный цикл анализа текущего состояния, найди изменения и пробелы в данных. "
-                    "При необходимости используй доступные инструменты сбора. Подготовь отчёт на русском языке."
+                    "Проанализируй текущее состояние AEGIS, findings, observations и изменения. "
+                    "Сбор выполняется отдельным durable scheduler через SQLite scan_run/scan_task; "
+                    "не пытайся запускать сборщики напрямую. Укажи queued/running scans как незавершённые, "
+                    "не приписывай им результаты. Подготовь отчёт на русском языке."
                 )
                 print("\n[ОТЧЁТ МОДЕЛИ]\n" + report, flush=True)
             except AgentError as exc:
@@ -667,15 +764,16 @@ def main(argv: list[str] | None = None) -> int:
             if args.once:
                 break
             wait_seconds = max(60, min(args.interval, 86400))
-            print(f"\nСледующий цикл через {wait_seconds} секунд. Для остановки нажми Ctrl+C.", flush=True)
+            print(f"\nСледующий цикл AI-анализа через {wait_seconds} секунд. Durable scheduler продолжает работать независимо.", flush=True)
             time.sleep(wait_seconds)
         return 0
     except KeyboardInterrupt:
         print("\nОстановка по запросу оператора.", flush=True)
         return 130
     finally:
+        if scheduler_started:
+            jobs.stop_scheduler()
         engine.db.close()
-
 
 if __name__ == "__main__":
     raise SystemExit(main())
