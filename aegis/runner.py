@@ -225,8 +225,11 @@ def _expand_ip_intelligence_graph(
             return
         if not 1 <= asn_number <= 4294967295:
             return
+        asn_value = f"AS{asn_number}"
+        if _asset_is_out_of_scope(conn, org_id, "asn", asn_value):
+            return
         asn_id, created = _insert_asset(
-            conn, org_id, "asn", f"AS{asn_number}", scope="THIRD_PARTY"
+            conn, org_id, "asn", asn_value, scope="THIRD_PARTY"
         )
         if created:
             stats["assets_new"] += 1
@@ -1491,6 +1494,10 @@ def run_org(
                 for evidence in latest_by_asset.values():
                     match = match_by_fingerprint.get(evidence["fingerprint"])
                     if not match:
+                        continue
+                    if _asset_is_out_of_scope(
+                        conn, org_id, "certificate_sha1", evidence["fingerprint"]
+                    ):
                         continue
                     certificate_id, created = _insert_asset(
                         conn, org_id, "certificate_sha1", evidence["fingerprint"],
