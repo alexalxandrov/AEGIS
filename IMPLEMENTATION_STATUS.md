@@ -95,9 +95,9 @@ The recovery branch repairs the most dangerous regressions introduced in the Dec
 - Verified scope enforcement bypass paths in `aegis/scope.py` and `aegis/exclusions.py`: `set_scope()` exclusion check now applies to all states (not just VERIFIED); `is_excluded()` now correctly handles CIDR patterns via a dedicated branch; both bypass paths fixed. All 235 regression tests pass.
 
 ### P1 — source and job orchestration
-- Complete live health checks, centralized public-feed refresh policy, retry/backoff and durable failure isolation. API-key and per-object quota-bound providers are removed rather than wrapped.
-- Add retry/backoff and lease-expiry recovery for queued tasks; current workers perform atomic run-specific claims and persist cancellation/progress, but do not yet implement a full retry scheduler or expired-lease reclamation.
-- Continue integrating supported passive sources (CT, DNS, SPF/DKIM/DMARC and selected public TI file feeds) with durable provenance and health history. RDAP, RIPEstat/BGP, WHOIS and archive APIs are intentionally not part of the replacement design.
+- The shared source refresh path is implemented for CLI/API: it persists both `source_registry` state and `source_health`, isolates an unexpected per-provider adapter exception, checks fixed public fixtures or local snapshot state, and reuses publisher TTL/backoff policy for cached feeds. The persisted health tables currently hold the latest state, not an append-only health timeline. Current real-world availability still requires an operator-side check.
+- Add a durable retry scheduler and lease-expiry recovery for queued tasks; current workers perform atomic run-specific claims and persist cancellation/progress, but do not yet implement a complete persisted retry policy or expired-lease reclamation.
+- Core passive source integrations exist: selected CT log mirror, multi-resolver DNS and append-only DNS history, SPF/DKIM/DMARC, RIPE RIS MRT archive, local IPtoASN/NRO/RIR/GeoIP snapshots, local NVD/EPSS/OSV, SSLBL and selected public IP/CIDR feeds. RDAP, WHOIS, RIPEstat and Team Cymru per-object lookup APIs are retired; BGP is provided through public RIPE RIS bulk archives rather than per-IP APIs. Shodan InternetDB, Wayback and Common Crawl adapters are also excluded from the current source design.
 - Expand active collector integration coverage, source-specific timeouts/rate limits and bounded target expansion. API active/full modes and the worker path are enabled; DNS brute is explicitly propagated, but real lab validation and all per-source failure cases remain outstanding.
 
 ### P2 — graph, findings and risk
@@ -140,7 +140,7 @@ Remaining AI work:
 
 ## Known limitations in the current recovery branch
 
-- Source registry refresh defaults to metadata-only; optional live health probes remain available. Public feed publisher terms/refresh intervals still apply; centralized retry/backoff and durable health history remain incomplete.
+- Source registry initialization is metadata-only; `aegis check` and `POST /api/sources/refresh?network=true` perform explicit fixed-fixture/local-state checks through the shared refresh path. `source_registry` and `source_health` persist the latest status, not an append-only health timeline. Public-feed TTL/Retry-After/backoff and per-source exception isolation exist; a durable scheduled retry queue for failed providers remains incomplete.
 - The API supports passive, active and full scan modes. Active/full execution is explicit operator selection and additionally gated by VERIFIED scope; tests mock network activity.
 - Worker execution is atomic per run and persists source progress and cancellation, but retries, lease expiry and a full scheduler remain incomplete.
 - Monitoring is backed by stored change events/diff logic; full continuous monitoring/scheduler semantics still need validation.
@@ -385,3 +385,8 @@ Added `tests/test_clean_install_smoke.py`. In a fresh temporary `AEGIS_DATA` dir
 ### Government advisory health semantics (PR #16; CI green, merge pending)
 
 The registry no longer reports Government advisories healthy merely because public feed URLs are configured. `check_source()` now requires a saved `public_advisories` observation, checks its `last_confirmed`/`first_seen` age against the collector's 12-hour cache window, parses the stored report and reports partial provider failures as degraded. The registry refresh passes its SQLite connection into the health adapter. Tests cover missing, fresh, stale and partially failed collection states. A first test run caught a query against a nonexistent `observation.timestamp` column; the query was corrected to the actual `first_seen` and `last_confirmed` schema fields. CI passed on head `ea288149e6a94159975393e43ba65f60be8ec1a9`: Python 3.11 and 3.12 full suites, compileall and frontend production build.
+
+
+### Temporal graph removal idempotency (PR #16; CI green, merge pending)
+
+`Graph.remove_edge()` previously looked for any historical `active=1` event, so repeated removals could append duplicate inactive events after the relationship was already absent. It now checks only the latest event state (ordered by `observed_at,id`) and emits a tombstone only when the latest temporal state is active or the current edge row still exists. `tests/test_graph_temporal.py` verifies reconstruction before/after add, remove and re-add, evidence IDs/confidence, and that a repeated removal does not create a third event. CI passed on head `ecc0bdb248d7864a0a30ba973850d5f56d996fa9`: Python 3.11 and 3.12 full suites, compileall and frontend build.
