@@ -338,7 +338,7 @@ def _scheduler_loop(poll_seconds: float) -> None:
             kick_queued()
             from . import notifications
             notifications.enqueue_due_digests()
-            notifications.dispatch_outbox()
+            notifications.dispatch_outbox(limit=2)
         except Exception:
             log.exception("monitoring_scheduler_tick_failed")
 
