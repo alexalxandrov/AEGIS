@@ -41,7 +41,7 @@
 - [ ] БД: `Organization`, `Seed`, `Asset`, `Observation`, `Edge`, `Finding`, `Task`, `SourceHealth`
 - [x] Durable SQLite task queue + per-domain schedule dispatcher; retry/backoff and lease recovery remain open
 - [ ] **Scope-ядро:** статусы `VERIFIED/CANDIDATE/THIRD_PARTY/OUT_OF_SCOPE`, отказ запуска active-щупальца вне `VERIFIED`, журнал действий
-- [x] `OUT_OF_SCOPE` hard filter для passive и active target-level collection: Engine, Runner, DNS history, Certificate Intelligence и CLI DNS; `CANDIDATE`/`THIRD_PARTY` остаются passive-enrichable
+- [x] `OUT_OF_SCOPE` hard filter для passive и active target-level collection: Engine, Runner, DNS history, Certificate Intelligence, BGP RIS и CLI DNS; `CANDIDATE`/`THIRD_PARTY` остаются passive-enrichable
 - [ ] Реестр источников: лимиты, ToS/лицензия, health-check; **проверка, какие бесплатные источники реально работают сейчас**
 - [ ] Контракт `Tentacle` + пустой пример
 
