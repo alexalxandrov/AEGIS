@@ -465,3 +465,21 @@ Recovery counters must not be conflated with roadmap completion. Formal product 
 - Certificate checks compare the observed SHA-256 fingerprint with the selected certificate asset. SNI is taken only from exactly one VERIFIED domain linked to the parent IP; otherwise no hostname is inferred.
 - The Monitoring page now exposes schedule creation/list/removal. UDP service scheduling is not enabled.
 - CI runs real loopback TCP and TLS integration tests, Python compilation/tests and frontend production build. No public or third-party targets were probed. Operator-host/live-target validation and the week-long unattended soak remain unclaimed.
+
+## Unified agent claim-level citation guard (2026-12-29; branch `aegis/ai-claim-evidence-validation`)
+
+A focused P1 change is implemented on a separate branch; it remains in review and does not close Roadmap stage 10.
+
+- `UnifiedOllamaAgent.think_and_act()` now asks for strict structured JSON with separate `claims[]`, each carrying `text`, `kind=fact|hypothesis` and its own `cites[]`.
+- The final report passes through `ai_analyst._validate_cites()` for each claim. Only well-formed claims with at least one valid, current-organisation citation are retained; invalid/unsupported claims are omitted. Free-form or malformed final output fails closed.
+- The accepted report is saved through the existing `ai_analysis` store with the validated citation IDs. Configured Ollama URL/model, tool catalog, active-scope controls and network execution paths were not changed.
+- Regression tests cover cross-organisation IDs, no-citation claims, invalid claim kinds, fail-closed free-form output and the `think_and_act()` finalization path.
+- GitHub Actions passed compilation, the full Python suite and frontend build on code/test commit `4de0cc8bfe42bb1104dbbbd04bf92387ca5acf39`: CI [#52636252562](https://github.com/alexalxandrov/AEGIS/actions/runs/52636252562), tests [#52636252565](https://github.com/alexalxandrov/AEGIS/actions/runs/52636252565).
+
+### Remaining limitations
+
+- This validates citation ID syntax/existence and organization ownership; it does **not** prove semantic entailment, asset association or evidence-type sufficiency for a particular claim.
+- AI Analyst and AI Advanced still return answer-level citation lists; their whole responses are not yet transformed into claim-to-evidence structures.
+- The full adversarial dataset and operator-host live Ollama smoke/latency/resource measurements remain open.
+
+Roadmap stage 10 remains `PARTIAL`; this change is a narrow control for the Unified Ollama Agent, not project-wide AI acceptance.
