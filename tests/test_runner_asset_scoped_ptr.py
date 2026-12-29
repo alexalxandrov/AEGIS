@@ -1,0 +1,45 @@
+from __future__ import annotations
+
+import ipaddress
+from unittest.mock import patch
+
+from aegis import db, runner, scope, store
+
+
+def test_asset_scoped_dns_scan_only_performs_ptr_for_linked_or_selected_ips():
+    connection = db.connect(":memory:")
+    try:
+        connection.execute(
+            "INSERT INTO organization(id,name,created) VALUES(1,'PTR scope test',1)"
+        )
+        domain_id, _ = db.insert_asset(
+            connection, 1, "domain", "selected.example", scope.CANDIDATE
+        )
+        linked_ip_id, _ = db.insert_asset(
+            connection, 1, "ip", "8.8.8.8", scope.THIRD_PARTY
+        )
+        db.insert_asset(
+            connection, 1, "ip", "1.1.1.1", scope.THIRD_PARTY
+        )
+        store.edge(connection, domain_id, linked_ip_id, "resolves_to")
+        connection.commit()
+
+        ptr_queries = []
+
+        def fake_dns(name, record_type, resolvers):
+            if record_type == "PTR":
+                ptr_queries.append(name)
+            return {"values": [], "errors": {}}
+
+        with patch("aegis.runner.cached_dns", side_effect=fake_dns):
+            runner.run_org(
+                connection,
+                "PTR scope test",
+                real_sources=True,
+                enabled_sources={"dns"},
+                asset_ids=[domain_id],
+            )
+
+        assert ptr_queries == [ipaddress.ip_address("8.8.8.8").reverse_pointer]
+    finally:
+        connection.close()
