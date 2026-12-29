@@ -158,6 +158,62 @@ class ScopeIndependentRiskTests(unittest.TestCase):
             "verified.example", "candidate.example", "vendor.example", "excluded.example"
         })
 
+    def test_org_risk_aggregates_the_same_live_per_finding_scores(self):
+        shared_asset, first_finding, _ = self._finding(
+            "shared.example", scope.CANDIDATE
+        )
+        second_finding = self.connection.execute(
+            """INSERT INTO finding(asset_id,kind,severity,state,text,obs_ids,created)
+               SELECT asset_id,'SECOND_FINDING','high','open','second finding',obs_ids,2
+               FROM finding WHERE id=?""",
+            (first_finding,),
+        ).lastrowid
+        _, other_finding, _ = self._finding("other.example", scope.THIRD_PARTY)
+
+        first = risk_engine.evaluate_finding(self.connection, first_finding)
+        second = risk_engine.evaluate_finding(self.connection, second_finding)
+        other = risk_engine.evaluate_finding(self.connection, other_finding)
+        overview = risk_engine.org_overview(self.connection, 1)
+
+        by_asset = {name: score for name, score in overview["top_assets"]}
+        self.assertEqual(by_asset["shared.example"], min(100, first["score"] + second["score"]))
+        self.assertEqual(by_asset["other.example"], other["score"])
+        self.assertEqual(overview["score"], min(
+            100, by_asset["shared.example"] + by_asset["other.example"]
+        ))
+        self.assertEqual(overview["open_findings"], 3)
+        self.assertEqual(overview["scoring_model"], "canonical_per_finding_sum_capped_per_asset_top_5")
+        self.assertEqual(
+            self.connection.execute("SELECT COUNT(*) FROM risk_assessment").fetchone()[0],
+            0,
+        )
+
+    def test_risk_evaluation_is_read_only_and_persisted_assessment_uses_same_score(self):
+        _, finding_id, _ = self._finding("pure.example", scope.VERIFIED)
+        evaluated = risk_engine.evaluate_finding(self.connection, finding_id)
+        self.assertIsNotNone(evaluated)
+        self.assertEqual(
+            self.connection.execute("SELECT COUNT(*) FROM risk_assessment").fetchone()[0],
+            0,
+        )
+
+        overview = risk_engine.org_overview(self.connection, 1)
+        self.assertEqual(overview["top_assets"][0][1], evaluated["score"])
+        self.assertEqual(
+            self.connection.execute("SELECT COUNT(*) FROM risk_assessment").fetchone()[0],
+            0,
+        )
+
+        persisted = risk_engine.assess_finding(self.connection, finding_id)
+        self.assertEqual(persisted["score"], evaluated["score"])
+        self.assertEqual(
+            self.connection.execute(
+                "SELECT score FROM risk_assessment WHERE finding_id=?",
+                (finding_id,),
+            ).fetchone()["score"],
+            evaluated["score"],
+        )
+
     def test_boolean_observation_reference_is_not_evidence(self):
         _, finding_id, _ = self._finding("boolean.example", scope.CANDIDATE)
         self.connection.execute(
