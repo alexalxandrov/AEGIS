@@ -13,7 +13,7 @@
 
 | Фаза | Статус | Что уже есть | Что мешает закрыть |
 |---|---|---|---|
-| 0 — фундамент | Частично | SQLite, схема/миграции, CLI/API, scope, source registry, task queue | Clean install, проверка Ollama на операторском хосте, реальная проверка источников и полного active gate |
+| 0 — фундамент | Частично | SQLite, схема/миграции, CLI/API, scope, source registry, task queue, passive/active hard exclusion для `OUT_OF_SCOPE` | Clean install, проверка Ollama на операторском хосте, реальная проверка источников и полного active gate |
 | 1 — пассивная разведка | Частично | CT, DNS, email policy, локальные IP/ASN/GeoIP и vuln snapshots, graph observations | Полное покрытие источников, атрибуция/уверенности и end-to-end проверка графа на разрешённых целях |
 | 2 — активная разведка | Частично | TLS/HTTP, bounded network scan, DNS brute opt-in, metadata-only HEAD crawler | Controlled-lab validation и оставшиеся активные адаптеры |
 | 3 — граф и история | Частично | Observation history, edges, change events, diff | Полноценные temporal graph queries, as-of snapshots и diff произвольных дат |
@@ -41,6 +41,7 @@
 - [ ] БД: `Organization`, `Seed`, `Asset`, `Observation`, `Edge`, `Finding`, `Task`, `SourceHealth`
 - [x] Durable SQLite task queue + per-domain schedule dispatcher; retry/backoff and lease recovery remain open
 - [ ] **Scope-ядро:** статусы `VERIFIED/CANDIDATE/THIRD_PARTY/OUT_OF_SCOPE`, отказ запуска active-щупальца вне `VERIFIED`, журнал действий
+- [x] `OUT_OF_SCOPE` hard filter для passive и active target-level collection: Engine, Runner, DNS history, Certificate Intelligence и CLI DNS; `CANDIDATE`/`THIRD_PARTY` остаются passive-enrichable
 - [ ] Реестр источников: лимиты, ToS/лицензия, health-check; **проверка, какие бесплатные источники реально работают сейчас**
 - [ ] Контракт `Tentacle` + пустой пример
 

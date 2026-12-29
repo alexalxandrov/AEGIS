@@ -332,7 +332,7 @@ Known boundaries: only domain assets are supported; the global `AI.py` cycle is 
 - Formal roadmap phases closed: **0/11**. Each phase has implemented components, but none has passed every phase-level acceptance criterion and its required operational validation.
 - Recovery checklist in GitHub Issue #5: **17/22** work items complete (77.3%); **7/8** recovery acceptance checks complete (87.5%). These are repair-plan figures, not product-completion percentages.
 - Phase 5 is partial: the merged per-domain scheduler supports critical/high/standard intervals of 1h/6h/24h and passive-first asset-scoped jobs. Alerts, scheduled digest, non-domain cadence and a week-long unattended test remain open.
-- CI for merged PRs #6–#12 passed Python 3.11/3.12 tests, compileall and frontend build. Clean install, operator-host Ollama lifecycle and controlled real-network smoke checks remain unverified.
+- CI for merged PRs #6–#15 passed Python 3.11/3.12 tests, compileall and frontend build. Clean install, operator-host Ollama lifecycle and controlled real-network smoke checks remain unverified.
 
 See `roadmap.txt → Фиксация прогресса на 2026-12-29` for the per-phase breakdown.
 
@@ -350,4 +350,9 @@ The audit covered Engine-registered active tentacles, runner/API/CLI/orchestrato
 - Legacy HTTP/TLS helpers and webscan now use HEAD only, do not read resource bodies, do not follow redirects automatically, do not fall back to GET, and exclude cookies/query values from stored metadata.
 - Regression tests cover the legacy active flag, body non-access, cookie/query filtering and independently verified CNAME targets. Python 3.11/3.12, compileall and frontend build passed.
 
-Passive enrichment filtering for OUT_OF_SCOPE assets remains a separate open issue; completing this active-probe audit does not close that item.
+The separate passive `OUT_OF_SCOPE` hard-filter is implemented in PR #16 (pending CI/merge): Engine denies direct passive tentacles for excluded assets; Runner filters excluded domains, IPs, CPE/CVE/package assets and graph targets; DNS history and Certificate Intelligence skip excluded roots/inventory names/endpoints; the direct CLI DNS diagnostic fails closed for names marked OUT_OF_SCOPE. Candidate and third-party assets remain passively enrichable. Regression tests verify that collectors are not called for excluded targets.
+
+
+### Passive OUT_OF_SCOPE hard filter (PR #16 in progress)
+
+This follow-up turns the scope contract's `OUT_OF_SCOPE = nothing` into a target-level invariant across passive collection. Engine checks direct passive tentacle calls; Runner filters domain, IP, CPE, CVE and package inventories before local/public-feed enrichment and prevents graph links to excluded destinations; DNS history and Certificate Intelligence filter roots, inventory names, endpoints and graph nodes; the standalone CLI DNS command blocks explicitly excluded names. `CANDIDATE` and `THIRD_PARTY` remain eligible for passive enrichment. Regression tests cover both blocked targets and preserved candidate/third-party behavior. Mark complete only after PR #16 passes Python 3.11/3.12, compileall and frontend CI.

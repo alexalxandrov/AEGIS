@@ -284,9 +284,13 @@ active network probes; это не ограничивает локальные s
 Активные проверки доступны только для активов со статусом `VERIFIED`. Проверка
 выполняется в engine и runner непосредственно перед активным действием.
 `CANDIDATE`, `THIRD_PARTY`, `OUT_OF_SCOPE` и assets, совпавшие с exclusions,
-блокируются. Перевод в `VERIFIED` — явная операторская аттестация через API/UI;
-само добавление seed или обнаружение актива не даёт такого разрешения.
-Пассивное обогащение может продолжаться для кандидатных и сторонних активов.
+блокируются для active. Для passive сохраняется enrichment `CANDIDATE`/`THIRD_PARTY`,
+но `OUT_OF_SCOPE` — hard stop: Engine блокирует прямой passive tentacle, Runner
+исключает домены/IP/CPE/CVE/package из source loops, а DNS history и Certificate
+Intelligence фильтруют roots, inventory names, endpoints и graph targets. CLI
+`aegis dns` также отказывает для домена, помеченного `OUT_OF_SCOPE` в inventory.
+Перевод в `VERIFIED` — явная операторская аттестация через API/UI; само добавление
+seed или обнаружение актива не даёт такого разрешения.
 
 Для package vulnerability matching добавляйте package assets с PURL:
 
