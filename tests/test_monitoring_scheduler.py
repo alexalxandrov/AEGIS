@@ -1,0 +1,188 @@
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+from fastapi.testclient import TestClient
+
+from aegis import config, db, jobs, runner, scope
+from aegis.api.app import create_app
+
+
+def _memory_inventory():
+    conn = db.connect(":memory:")
+    conn.execute(
+        "INSERT INTO organization(id,name,created) VALUES(1,'Monitoring test',1)"
+    )
+    first, _ = db.insert_asset(conn, 1, "domain", "one.example", scope.CANDIDATE)
+    second, _ = db.insert_asset(conn, 1, "domain", "two.example", scope.CANDIDATE)
+    conn.commit()
+    return conn, first, second
+
+
+def test_monitoring_schedule_uses_criticality_tier_cadence_and_explicit_active_scope():
+    conn, asset_id, _ = _memory_inventory()
+    try:
+        created = jobs.create_monitoring_schedule(
+            conn, 1, asset_id, cadence_tier="critical", mode="passive", now=1000
+        )
+        assert created["interval_seconds"] == 3600
+        assert created["next_run_at"] == 1000
+        assert created["mode"] == "passive"
+        assert json.loads(created["sources_json"]) == [
+            "crt.sh", "dns", "email_policy"
+        ]
+
+        with pytest.raises(ValueError, match="VERIFIED"):
+            jobs.create_monitoring_schedule(
+                conn, 1, asset_id, cadence_tier="high", mode="active", now=1001
+            )
+
+        scope.set_scope(
+            conn, asset_id, scope.VERIFIED,
+            ai_decision="monitoring_schedule_test", method="test",
+        )
+        conn.commit()
+        active = jobs.create_monitoring_schedule(
+            conn, 1, asset_id, cadence_tier="high", mode="active", now=1002
+        )
+        assert active["interval_seconds"] == 21600
+        assert active["mode"] == "active"
+        assert json.loads(active["sources_json"]) == [
+            "crt.sh", "dns", "email_policy", "http_tls", "crawler"
+        ]
+    finally:
+        conn.close()
+
+
+def test_due_schedule_atomically_creates_one_asset_scoped_durable_scan():
+    conn, asset_id, _ = _memory_inventory()
+    try:
+        schedule = jobs.create_monitoring_schedule(
+            conn, 1, asset_id, cadence_tier="standard", mode="passive", now=2000
+        )
+        with patch("aegis.jobs.start_run_async") as start:
+            first = jobs.dispatch_due_schedules(conn, now=2001)
+            second = jobs.dispatch_due_schedules(conn, now=2002)
+
+        assert len(first) == 1
+        assert second == []
+        start.assert_called_once_with(first[0])
+
+        run = jobs.get_run(conn, first[0])
+        assert run["status"] == "queued"
+        assert run["mode"] == "passive"
+        assert run["sources"] == ["crt.sh", "dns", "email_policy"]
+        payload = json.loads(
+            conn.execute(
+                "SELECT payload FROM task WHERE run_id=? AND kind='scan'",
+                (first[0],),
+            ).fetchone()["payload"]
+        )
+        assert payload["asset_ids"] == [asset_id]
+        assert payload["monitoring_schedule_id"] == schedule["id"]
+
+        refreshed = conn.execute(
+            "SELECT next_run_at,last_run_id,last_scheduled_at FROM monitoring_schedule WHERE id=?",
+            (schedule["id"],),
+        ).fetchone()
+        assert refreshed["last_run_id"] == first[0]
+        assert refreshed["last_scheduled_at"] == 2001
+        assert refreshed["next_run_at"] == 2001 + 86400
+    finally:
+        conn.close()
+
+
+def test_runner_asset_filter_does_not_collect_other_inventory_targets():
+    conn, first_id, second_id = _memory_inventory()
+    calls = []
+
+    def fake_ct(_connection, asset):
+        calls.append(asset["value"])
+        return []
+
+    try:
+        runner.run_org(
+            conn,
+            "Monitoring test",
+            ct_fn=fake_ct,
+            enabled_sources={"crt.sh"},
+            asset_ids=[first_id],
+        )
+        assert calls == ["one.example"]
+        assert conn.execute(
+            "SELECT COUNT(*) FROM observation WHERE source='ct'"
+        ).fetchone()[0] == 0
+        second = conn.execute(
+            "SELECT value FROM asset WHERE id=?", (second_id,)
+        ).fetchone()
+        assert second["value"] == "two.example"
+    finally:
+        conn.close()
+
+
+def test_monitoring_schedule_api_enforces_scope_and_supports_crud():
+    old_db_path, old_data_dir = config.DB_PATH, config.DATA_DIR
+    try:
+        with tempfile.TemporaryDirectory(prefix="aegis-monitoring-api-") as tmp, patch.dict(
+            os.environ, {"AEGIS_DATA": tmp}
+        ):
+            config.DATA_DIR = Path(tmp)
+            config.DB_PATH = Path(tmp) / "aegis.db"
+            with TestClient(create_app()) as client:
+                org = client.post("/api/orgs", json={"name": "Monitoring API"})
+                assert org.status_code == 201
+                org_id = org.json()["id"]
+                seed = client.post(
+                    f"/api/orgs/{org_id}/seeds",
+                    json={"kind": "domain", "value": "monitor.example"},
+                )
+                assert seed.status_code == 201
+                asset_id = seed.json()["asset_id"]
+
+                invalid_active = client.post(
+                    f"/api/assets/{asset_id}/monitoring-schedule",
+                    json={"cadence_tier": "critical", "mode": "active"},
+                )
+                assert invalid_active.status_code == 422
+
+                passive = client.post(
+                    f"/api/assets/{asset_id}/monitoring-schedule",
+                    json={"cadence_tier": "high", "mode": "passive"},
+                )
+                assert passive.status_code == 201
+                assert passive.json()["interval_seconds"] == 21600
+                assert passive.json()["sources"] == ["crt.sh", "dns", "email_policy"]
+
+                listed = client.get(
+                    f"/api/orgs/{org_id}/monitoring-schedules"
+                )
+                assert listed.status_code == 200
+                assert len(listed.json()) == 1
+
+                verified = client.post(
+                    f"/api/assets/{asset_id}/scope",
+                    json={"scope": "VERIFIED", "method": "operator"},
+                )
+                assert verified.status_code == 200
+                active = client.post(
+                    f"/api/assets/{asset_id}/monitoring-schedule",
+                    json={"cadence_tier": "critical", "mode": "active"},
+                )
+                assert active.status_code == 201
+                assert active.json()["mode"] == "active"
+
+                deleted = client.delete(
+                    f"/api/assets/{asset_id}/monitoring-schedule"
+                )
+                assert deleted.status_code == 200
+                assert client.get(
+                    f"/api/orgs/{org_id}/monitoring-schedules"
+                ).json() == []
+    finally:
+        config.DB_PATH = old_db_path
+        config.DATA_DIR = old_data_dir
