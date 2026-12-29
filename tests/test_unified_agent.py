@@ -42,6 +42,12 @@ class FakeEngine:
                answer TEXT, cites_json TEXT, model TEXT, created REAL
             )"""
         )
+        self.db.execute(
+            """CREATE TABLE finding(
+               id INTEGER PRIMARY KEY, asset_id INTEGER, kind TEXT, severity TEXT,
+               state TEXT, text TEXT
+            )"""
+        )
         self.calls = []
 
     @staticmethod
