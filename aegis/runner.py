@@ -29,6 +29,7 @@ from typing import Callable, Dict, List, Tuple
 import json
 import time
 import datetime
+import math
 from urllib.parse import urlsplit
 
 
@@ -1514,6 +1515,57 @@ def run_org(
                     "asset": str(address),
                 })
                 logger.exception("Reverse DNS failed for %s", address)
+
+    # Certificate expiry is evaluated locally from the latest stored TLS
+    # metadata; this source never contacts the parent domain or certificate host.
+    if real_sources and _source_enabled(enabled_sources, "certificate_expiry"):
+        certificate_rows = _inventory_asset_rows(
+            conn, org_id, "certificate_sha1", asset_ids
+        )
+        if not certificate_rows:
+            total_stats.setdefault("source_skipped", []).append("certificate_expiry")
+        else:
+            checked = 0
+            for certificate_row in certificate_rows:
+                metadata_row = conn.execute(
+                    """SELECT value FROM observation
+                       WHERE asset_id=? AND source='certificate' AND key='metadata'
+                       ORDER BY id DESC LIMIT 1""",
+                    (int(certificate_row["id"]),),
+                ).fetchone()
+                if metadata_row is None:
+                    continue
+                try:
+                    metadata = json.loads(metadata_row["value"] or "{}")
+                    raw_expiry = str(metadata.get("not_after") or "").strip()
+                    expiry = datetime.datetime.fromisoformat(raw_expiry.replace("Z", "+00:00"))
+                    if expiry.tzinfo is None:
+                        expiry = expiry.replace(tzinfo=datetime.timezone.utc)
+                    days_remaining = math.floor(
+                        (expiry.astimezone(datetime.timezone.utc) - datetime.datetime.now(datetime.timezone.utc)).total_seconds()
+                        / 86400.0
+                    )
+                    status = {
+                        "not_after": expiry.astimezone(datetime.timezone.utc).isoformat(),
+                        "days_remaining": days_remaining,
+                        "expired": days_remaining < 0,
+                        "expires_within_30_days": 0 <= days_remaining <= 30,
+                    }
+                    if _observe(
+                        conn, int(certificate_row["id"]), "certificate",
+                        "expiry_status", status, allow_empty=True,
+                    ):
+                        total_stats["obs_new"] += 1
+                    checked += 1
+                except (TypeError, ValueError, json.JSONDecodeError) as exc:
+                    total_stats["source_errors"].append({
+                        "source": "certificate_expiry",
+                        "error": type(exc).__name__,
+                        "asset": str(certificate_row["value"]),
+                    })
+            total_stats["certificate_expiry_checked"] = checked
+            if checked == 0:
+                total_stats.setdefault("source_skipped", []).append("certificate_expiry")
 
     # SSLBL is a passive correlation step over TLS certificate evidence
     # collected by an earlier/current operator-selected http_tls probe. It
