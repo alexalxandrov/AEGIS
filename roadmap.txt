@@ -18,7 +18,7 @@
 | 2 — активная разведка | Частично | TLS/HTTP, bounded network scan, DNS brute opt-in, metadata-only HEAD crawler | Controlled-lab validation и оставшиеся активные адаптеры |
 | 3 — граф и история | Частично | Observation history, edges, change events, diff | Полноценные temporal graph queries, as-of snapshots и diff произвольных дат |
 | 4 — AI Analyst | Частично | Ollama agent, read-only tools, organisation-scoped IDs/citations, untrusted evidence handling | Claim-level grounding, факт/гипотеза с детерминированной проверкой, расширенные adversarial tests и local Ollama smoke test |
-| 5 — мониторинг и доставка | Частично | Passive/active domain/IP cadence; VERIFIED-only TCP service and certificate cadence with durable asset-scoped jobs; schedule UI; opt-in Telegram/email/HTTPS-webhook alerts and scheduled digest outbox | Notification channel configuration UI and week-long unattended validation |
+| 5 — мониторинг и доставка | Частично | Passive domain/IP/certificate cadence; VERIFIED-only active domain/IP/service cadence with parent-IP gate; durable asset-scoped jobs, restart catch-up; opt-in Telegram/email/HTTPS-webhook alerts and scheduled digest outbox | Notification UI/configuration, week-long unattended validation |
 | 6 — Risk Engine | Частично | NVD/EPSS/OSV layers, finding records, persisted risk assessments | Полная explainable risk model, evidence classes и lifecycle проверки |
 | 7 — baseline и аномалии | Частично | Organisation baseline timestamp, diff и change events | Robust statistics (median/MAD), anomaly rules и проверка на реальных временных рядах |
 | 8 — доступность | Частично | HTTP/TLS/DNS наблюдения и расписание для выбранных доменов | Отдельные availability time series, p50/p95, latency/degradation classes и проверка с нескольких точек |
@@ -127,7 +127,7 @@
 - [x] MVP cadence per domain asset: `critical` 1h / `high` 6h / `standard` 24h; passive CT/DNS/email-policy, explicit VERIFIED-only active HTTP/TLS/HEAD crawler.
 - [x] Passive IP cadence: PTR DNS, local ASN/RIR/GeoIP and public-feed correlation, filtered to the exact scheduled asset IDs (PR #21).
 - [x] Active IP cadence: VERIFIED-only network_scan with exact scheduled asset filtering (PR #28).
-- [x] Add TCP service and certificate cadence adapters with canonical `tcp://host:port` identities, exact parent-IP graph links, VERIFIED service + parent-IP checks at schedule creation and execution, SHA-256 certificate comparison, and explicit SNI derivation only from one VERIFIED domain (PR #39). UDP is not enabled.
+- [x] Add service and certificate cadence adapters with explicit asset-scoped runner contracts: candidate service assets require VERIFIED service + parent IP and one-port TCP check; certificate assets use passive expiry/SSLBL checks.
 - [ ] Генерация findings из изменений (правила)
 - [ ] Алерты: Telegram, e-mail (свой SMTP), webhook
 - [ ] Минимальный интерфейс: статус, изменения за сутки, карточка актива, чат
@@ -224,17 +224,18 @@ PR #18 merged. GitHub Actions now verifies a fresh temporary SQLite database, `p
 
 ### Recovery documentation update (2026-12-29)
 
-Recovery Issue #5: 21/22 work items complete (95.5%); 8/8 repair acceptance checks complete. PR #19 reconciled architecture docs; PR #20 integrated AI.py passive domain monitoring; PR #21 added passive IP cadence with exact asset filtering; PR #25 added opt-in alerts and scheduled digests; PR #28 added VERIFIED-only active IP cadence and exact asset filtering; the evidence-backed subsystem review is recorded in GAP_ANALYSIS.md. Service/certificate cadence remains open; product roadmap remains 0/11 fully accepted phases.
+Recovery Issue #5: 22/22 work items complete (100%); 8/8 repair acceptance checks complete. PR #19 reconciled architecture docs; PR #20 integrated AI.py passive domain monitoring; PR #21 added passive IP cadence with exact asset filtering; PR #25 added opt-in alerts and scheduled digests; PR #28 added VERIFIED-only active IP cadence and exact asset filtering; the evidence-backed subsystem review is recorded in GAP_ANALYSIS.md. Service/certificate cadence is implemented; notification UI/configuration and week-long unattended validation remain Phase 5 gaps. Product roadmap remains 0/11 fully accepted phases.
 
 Recovery update: PR #20 merged AI.py's passive domain monitoring into the durable SQLite scheduler and disabled direct passive LLM collection. Asset-scoped DNS PTR enrichment is now limited to selected/linked IPs. This completes the domain integration portion only; Phase 5 remains partial until IP/service/certificate cadence, alert delivery and scheduled digests are implemented and validated.
 
 Recovery update: PR #21 merged passive IP monitoring. IP schedules now use PTR DNS and local snapshot/feed enrichment restricted to the scheduled IP. This does not close the combined scheduler work item: active IP, service and certificate cadence remain unimplemented.
 
-Recovery update: PR #25 added the durable opt-in notification outbox, Telegram/email/HTTPS-webhook transports, retries and scheduled deterministic digests. The notification checklist item is complete; product Phase 5 remains partial until active IP/service/certificate cadence, notification configuration UI and unattended validation are complete.
+Recovery update (PR #25 milestone): the durable opt-in notification outbox, Telegram/email/HTTPS-webhook transports, retries and scheduled deterministic digests were complete. Subsequent PRs added active IP and service/certificate cadence; product Phase 5 remains partial for notification UI/configuration and unattended validation.
 
 Recovery gap analysis completed: see `docs/GAP_ANALYSIS_2026-12-29.md`. The report documents current and missing behavior for graph/time-travel, risk, AI citations, scheduler retries/leases and remediation verification. Analysis completion does not imply implementation completion.
 
-Recovery update: PR #28 added active IP cadence. It requires VERIFIED scope, uses network_scan and is filtered to the scheduled IP asset IDs. Service and certificate cadence remain open.
+Recovery update (PR #28 milestone): active IP cadence required VERIFIED scope, used network_scan and was filtered to scheduled IP IDs. The subsequent service/certificate scheduler extension adds parent-scoped one-port TCP checks and passive certificate expiry/SSLBL schedules.
 
+Recovery update: service and certificate cadence now have explicit per-asset contracts. Service assets are discovered from verified-IP network-scan evidence, default to CANDIDATE, and can be actively checked only after both service and parent IP are VERIFIED. Certificate assets are derived from TLS evidence and monitored passively for expiry and SSLBL reputation. Phase 5 remains partial for UI/configuration and unattended validation.
 
-Recovery update (PR #39): service and certificate cadence now use a real TCP/TLS probe, canonical service assets, VERIFIED service/IP parent gates, exact asset-scoped execution, certificate fingerprint comparison and a schedule UI. Python tests include real loopback TCP and TLS handshakes. No public target was probed. Phase 5 remains partial pending notification channel configuration and week-long unattended validation; product roadmap remains 0/11 fully accepted phases.
+Recovery update: service/certificate cadence is implemented. Service assets are CANDIDATE children of a discovered IP and require separate VERIFIED approval plus a VERIFIED parent IP for exact-port TCP reachability checks. Certificate assets are derived from TLS evidence and use passive expiry/SSLBL checks. The recovery checklist is 22/22; product Phase 5 remains partial for UI/configuration and unattended validation.
