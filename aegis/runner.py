@@ -599,7 +599,7 @@ def run_org(
     # The legacy limit parameter is reserved for operator-selected active work.
     if asset_ids is None:
         assets = cur.execute(
-            "SELECT id, kind, value, scope FROM asset WHERE org_id=? ORDER BY id",
+            "SELECT id, kind, value, scope FROM asset WHERE org_id=? AND UPPER(COALESCE(scope,'CANDIDATE')) <> 'OUT_OF_SCOPE' ORDER BY id",
             (org_id,),
         ).fetchall()
     else:
@@ -612,12 +612,15 @@ def run_org(
         else:
             placeholders = ",".join("?" for _ in selected_asset_ids)
             assets = cur.execute(
-                f"SELECT id,kind,value,scope FROM asset WHERE org_id=? AND id IN ({placeholders}) ORDER BY id",
+                f"SELECT id,kind,value,scope FROM asset WHERE org_id=? AND UPPER(COALESCE(scope,'CANDIDATE')) <> 'OUT_OF_SCOPE' AND id IN ({placeholders}) ORDER BY id",
                 [org_id, *selected_asset_ids],
             ).fetchall()
     total_stats: Dict[str, Any] = {"obs_new": 0, "assets_new": 0, "source_errors": []}
     for asset_row in assets:
         asset_id, kind, value, asset_scope = asset_row["id"], asset_row["kind"], asset_row["value"], asset_row["scope"]
+        if str(asset_scope or "CANDIDATE").upper() == scope.OUT_OF_SCOPE:
+            total_stats["out_of_scope_skipped"] = total_stats.get("out_of_scope_skipped", 0) + 1
+            continue
         if kind == "ip":
             continue
         if kind != "domain":
@@ -671,7 +674,7 @@ def run_org(
     # local IP/ASN/RIR enrichment below always consumes the full IP inventory.
     if allow_active and _source_enabled(enabled_sources, "network_scan"):
         ip_rows = cur.execute(
-            "SELECT id,value FROM asset WHERE org_id=? AND kind='ip' ORDER BY id",
+            "SELECT id,value FROM asset WHERE org_id=? AND kind='ip' AND UPPER(COALESCE(scope,'CANDIDATE')) <> 'OUT_OF_SCOPE' ORDER BY id",
             (org_id,),
         ).fetchall()
         active_ip_rows = (
@@ -840,7 +843,8 @@ def run_org(
     if real_sources and _source_enabled(enabled_sources, "nvd"):
         cpe_rows = conn.execute(
             """SELECT id,value FROM asset
-               WHERE org_id=? AND kind='cpe_hint' ORDER BY id""",
+               WHERE org_id=? AND kind='cpe_hint'
+                 AND UPPER(COALESCE(scope,'CANDIDATE')) <> 'OUT_OF_SCOPE' ORDER BY id""",
             (org_id,),
         ).fetchall()
         if not cpe_rows:
@@ -929,7 +933,8 @@ def run_org(
     if real_sources and _source_enabled(enabled_sources, "vuln_intel"):
         cve_rows = conn.execute(
             """SELECT id,value FROM asset
-               WHERE org_id=? AND kind IN ('cve_hint','cve') ORDER BY id""",
+               WHERE org_id=? AND kind IN ('cve_hint','cve')
+                 AND UPPER(COALESCE(scope,'CANDIDATE')) <> 'OUT_OF_SCOPE' ORDER BY id""",
             (org_id,),
         ).fetchall()
         due_rows = []
