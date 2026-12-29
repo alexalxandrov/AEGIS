@@ -331,7 +331,7 @@ Telegram-бот, e-mail через свой SMTP/почтовый аккаунт
 ## 13. Стек и структура
 
 ```
-Runtime:     Python 3.12+, один процесс
+Runtime:     Python 3.10+, локальный API/worker/scheduler runtime
 API/UI:      FastAPI (+ HTMX или статический SPA)
 БД:          SQLite — активы, рёбра, наблюдения, findings, очередь и расписания
 Очередь:     durable SQLite task/scan queue с атомарными claim/dispatch операциями
