@@ -65,6 +65,32 @@ def static_checks(c, org_id):
         if d is not None and d < 30:
             out.append({"asset_id": r["id"], "kind": "DOMAIN_EXPIRING", "severity": "high" if d >= 0 else "critical",
                         "text": f"{r['value']}: домен истекает через {d} дн.", "obs": [r["observation_id"]]})
+    for r in c.execute(
+        """SELECT a.id,a.value,o.id observation_id,o.value v
+           FROM asset a JOIN observation o ON o.asset_id=a.id
+           WHERE a.org_id=? AND a.kind='certificate_sha1'
+             AND o.source='certificate' AND o.key='expiry_status'
+             AND o.id=(SELECT MAX(id) FROM observation
+                       WHERE asset_id=a.id AND source='certificate' AND key='expiry_status')""",
+        (org_id,),
+    ):
+        status = _j(r["v"])
+        if not isinstance(status, dict):
+            continue
+        bucket = str(status.get("expiry_bucket") or "")
+        if status.get("expired"):
+            out.append({
+                "asset_id": r["id"], "kind": "CERT_EXPIRING", "severity": "critical",
+                "text": f"certificate {r['value']}: сертификат уже истёк",
+                "obs": [r["observation_id"]],
+            })
+        elif bucket in {"0-7", "8-30"}:
+            out.append({
+                "asset_id": r["id"], "kind": "CERT_EXPIRING",
+                "severity": "high" if bucket == "0-7" else "medium",
+                "text": f"certificate {r['value']}: срок действия истекает в течение {bucket} дней",
+                "obs": [r["observation_id"]],
+            })
     for r in c.execute("SELECT a.id,a.value,o.id observation_id,o.key,o.value v FROM asset a JOIN observation o ON o.asset_id=a.id AND o.source='web' "
                        "WHERE a.org_id=? AND o.id=(SELECT MAX(id) FROM observation WHERE asset_id=a.id AND source='web' AND key=o.key)", (org_id,)):
         v = _j(r["v"]); n = r["value"]
