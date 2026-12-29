@@ -618,7 +618,7 @@ def execute_run(run_id: int):
 
             # Active probes run only when explicitly selected by the operator.
             # runner.probe_org re-checks VERIFIED scope for every target.
-            active_sources = [name for name in ("http_tls", "network_scan", "dns_brute", "crawler", "service_tcp", "certificate_expiry", "service_tcp") if name in srcs]
+            active_sources = [name for name in ("http_tls", "network_scan", "dns_brute", "crawler", "service_tcp") if name in srcs]
             if mode in ("active", "full") and active_sources:
                 for source_name in active_sources:
                     _task_status(c, run_id, source_name, "running")
@@ -696,7 +696,7 @@ def execute_run(run_id: int):
             integrated = {
                 "crt.sh", "dns", "email_policy", "local_ip2asn", "local_rir_stats", "local_geoip", "sslbl_cert",
                 "nvd", "gov_advisories", "vuln_intel", "osv_packages", "public_feeds",
-                "http_tls", "network_scan", "dns_brute", "crawler",
+                "http_tls", "network_scan", "dns_brute", "crawler", "service_tcp", "certificate_expiry",
             }
             for source_name in srcs:
                 if source_name not in integrated:
