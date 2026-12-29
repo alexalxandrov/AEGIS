@@ -40,9 +40,9 @@ PR #16 реализует единое исключение `OUT_OF_SCOPE` в pa
 
 - [x] Репозиторий, `python -m aegis init` + конфиг, логирование
 - [ ] **Проверка LLM на вашем железе:** какая модель запускается, скорость, качество на тестовом finding
-- [ ] БД: `Organization`, `Seed`, `Asset`, `Observation`, `Edge`, `Finding`, `Task`, `SourceHealth`
+- [x] БД: `Organization`, `Seed`, `Asset`, `Observation`, `Edge`, `Finding`, `Task`, `SourceHealth`; базовая схема и миграции реализованы, есть тесты сохранения legacy-данных
 - [x] Durable SQLite task queue + per-domain schedule dispatcher; retry/backoff and lease recovery remain open
-- [ ] **Scope-ядро:** статусы `VERIFIED/CANDIDATE/THIRD_PARTY/OUT_OF_SCOPE`, отказ запуска active-щупальца вне `VERIFIED`, журнал действий
+- [ ] **Scope-ядро:** статусы `VERIFIED/CANDIDATE/THIRD_PARTY/OUT_OF_SCOPE` и VERIFIED-gate реализованы; аудит успешных переходов добавлен в PR #16, CI green, ожидает merge в `main`
 - [ ] `OUT_OF_SCOPE` hard filter для passive и active target-level collection: Engine, Runner, DNS history, Certificate Intelligence, BGP RIS и CLI DNS; `CANDIDATE`/`THIRD_PARTY` остаются passive-enrichable (реализовано в PR #16, CI green; ожидает merge в `main`)
 - [ ] Реестр источников: лимиты, ToS/лицензия, health-check; **проверка, какие бесплатные источники реально работают сейчас**
 - [ ] Контракт `Tentacle` + пустой пример (реализовано в PR #16: единый `BaseTentacle`, no-op example, тесты; CI green; ожидает merge в `main`)
