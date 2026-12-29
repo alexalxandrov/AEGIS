@@ -234,9 +234,9 @@ class ScopeIndependentRiskTests(unittest.TestCase):
 
         self.assertEqual(len(created), 1)
         finding_id = created[0]["finding_id"]
-        self.assertEqual(created[0]["risk_score"], created[0]["risk_level"] is not None and risk_engine.evaluate_finding(
-            self.connection, finding_id
-        )["score"])
+        evaluated = risk_engine.evaluate_finding(self.connection, finding_id)
+        self.assertEqual(created[0]["risk_score"], evaluated["score"])
+        self.assertEqual(created[0]["risk_level"], evaluated["level"])
         row = self.connection.execute(
             "SELECT finding_id,score,level FROM risk_assessment"
         ).fetchone()
