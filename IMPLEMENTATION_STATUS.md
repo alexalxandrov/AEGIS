@@ -351,3 +351,15 @@ The audit covered Engine-registered active tentacles, runner/API/CLI/orchestrato
 - Regression tests cover the legacy active flag, body non-access, cookie/query filtering and independently verified CNAME targets. Python 3.11/3.12, compileall and frontend build passed.
 
 Passive enrichment filtering for OUT_OF_SCOPE assets remains a separate open issue; completing this active-probe audit does not close that item.
+
+## OUT_OF_SCOPE passive collection enforcement (2026-12-29)
+
+PR #17 was merged as `e2e0fa25fe576eec6a2214a22c4ab5cd9eb99473`.
+
+- The generic Engine now rejects passive tentacle execution for assets explicitly marked `OUT_OF_SCOPE` and records the denial in the action log.
+- The unified runner skips `OUT_OF_SCOPE` domain assets and excludes `OUT_OF_SCOPE` IP/CPE/CVE/package assets from inventory-wide passive enrichment, including local IP-to-ASN, RIR, GeoIP, public-feed, DNS PTR and TLS-correlation paths.
+- `CANDIDATE` and `THIRD_PARTY` remain eligible for passive enrichment; active probes remain separately gated by `VERIFIED` and exclusions.
+- Regression tests cover the generic Engine denial, domain runner filtering and local IP intelligence filtering.
+- GitHub Actions passed Python tests, Python compileall and frontend production build.
+
+This closes the previously documented passive `OUT_OF_SCOPE` filtering gap in the audited Engine/Runner paths. It does not close any roadmap phase: clean install, operator-host Ollama smoke tests, controlled-lab validation and other phase-level acceptance criteria remain outstanding.
