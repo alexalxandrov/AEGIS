@@ -1,8 +1,8 @@
 """Local FastAPI backend for the AEGIS operator service.
 
-Routes operate on the local SQLite store. Active collection is selected
-explicitly by the caller's scan mode; ownership, permission and scope
-enforcement are intentionally deferred and scope labels are metadata only.
+Routes operate on the local SQLite store. Passive collection excludes assets
+marked OUT_OF_SCOPE. Active collection is explicitly selected and requires
+VERIFIED scope plus exclusion checks at execution time in the Engine/Runner.
 """
 from __future__ import annotations
 
