@@ -318,9 +318,13 @@ def test_service_and_certificate_schedules_enforce_parent_scope_and_mode():
         service_verified, _ = db.insert_asset(
             conn, 1, "service", "tcp://198.51.100.40:443", scope.VERIFIED
         )
+        service_mismatch, _ = db.insert_asset(
+            conn, 1, "service", "tcp://203.0.113.40:443", scope.VERIFIED
+        )
         store.edge(conn, parent_candidate, service_candidate, "exposes_service", confidence=0.9)
         store.edge(conn, parent_candidate, service_parent_unverified, "exposes_service", confidence=0.9)
         store.edge(conn, parent_verified, service_verified, "exposes_service", confidence=0.9)
+        store.edge(conn, parent_verified, service_mismatch, "exposes_service", confidence=0.9)
         fingerprint = "a" * 40
         certificate_id, _ = db.insert_asset(
             conn, 1, "certificate_sha1", fingerprint, scope.THIRD_PARTY
@@ -339,6 +343,10 @@ def test_service_and_certificate_schedules_enforce_parent_scope_and_mode():
         with pytest.raises(ValueError, match="active monitoring is not authorized"):
             jobs.create_monitoring_schedule(
                 conn, 1, service_parent_unverified, cadence_tier="standard", mode="active", now=6000
+            )
+        with pytest.raises(ValueError, match="service asset must"):
+            jobs.create_monitoring_schedule(
+                conn, 1, service_mismatch, cadence_tier="standard", mode="active", now=6000
             )
         service_schedule = jobs.create_monitoring_schedule(
             conn, 1, service_verified, cadence_tier="standard", mode="active", now=6001
