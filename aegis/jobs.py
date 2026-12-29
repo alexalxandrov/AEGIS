@@ -1,6 +1,7 @@
 """Фоновые сканы: статусы, стадии, отмена, устойчивость к перезапуску."""
 from __future__ import annotations
-import json, logging, os, threading, time, traceback
+import ipaddress, json, logging, os, re, threading, time, traceback
+from urllib.parse import urlsplit
 from . import db, runner, diff, sources, scope
 
 _lock = threading.Lock()
@@ -191,7 +192,7 @@ def create_monitoring_schedule(
             )
             if asset_kind == "service":
                 parent = c.execute(
-                    """SELECT p.id FROM edge e
+                    """SELECT p.id,p.value FROM edge e
                        JOIN asset p ON p.id=e.src
                        WHERE e.dst=? AND e.rel='exposes_service'
                          AND p.org_id=? AND p.kind='ip'
@@ -206,11 +207,23 @@ def create_monitoring_schedule(
                     ai_decision="monitoring_schedule",
                     action="schedule_service_parent",
                 )
+                parsed = urlsplit(str(asset["value"]))
+                service_host = ipaddress.ip_address(parsed.hostname or "")
+                parent_ip = ipaddress.ip_address(str(parent["value"]))
+                if (
+                    parsed.scheme != "tcp" or parsed.username is not None
+                    or parsed.password is not None or parsed.path not in ("", "/")
+                    or parsed.query or parsed.fragment or service_host != parent_ip
+                    or parsed.port is None or not 1 <= parsed.port <= 65535
+                ):
+                    raise ValueError("service asset must be tcp://parent-ip:port")
         except scope.ScopeDenied as exc:
             # Persist the denied scheduling attempt in the caller's audit log.
             c.commit()
             raise ValueError(f"active monitoring is not authorized: {exc}") from exc
     elif asset_kind == "certificate_sha1":
+        if not re.fullmatch(r"[a-f0-9]{40}", str(asset["value"] or "").strip().lower()):
+            raise ValueError("certificate_sha1 asset value must be a 40-character SHA-1 fingerprint")
         try:
             scope.require_not_out_of_scope(
                 c, int(asset_id), ai_decision="monitoring_schedule",
