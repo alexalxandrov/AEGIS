@@ -381,7 +381,8 @@ def test_cli_dns_blocks_target_marked_out_of_scope_before_resolver_call(tmp_path
     finally:
         conn.close()
 
-    with patch("aegis.cli.db.connect", side_effect=lambda: db.connect(path)), patch(
+    original_connect = db.connect
+    with patch("aegis.cli.db.connect", side_effect=lambda *args, **kwargs: original_connect(path)), patch(
         "aegis.tentacles.dns.resolve",
         side_effect=AssertionError("OUT_OF_SCOPE must block direct CLI DNS"),
     ) as resolver:
@@ -405,7 +406,8 @@ def test_cli_dns_keeps_explicit_diagnostic_for_non_excluded_targets(tmp_path):
     finally:
         conn.close()
 
-    with patch("aegis.cli.db.connect", side_effect=lambda: db.connect(path)), patch(
+    original_connect = db.connect
+    with patch("aegis.cli.db.connect", side_effect=lambda *args, **kwargs: original_connect(path)), patch(
         "aegis.tentacles.dns.resolve",
         return_value={
             "values": ["192.0.2.1"],
