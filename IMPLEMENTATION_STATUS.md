@@ -473,13 +473,14 @@ A focused P1 refactor gives the public organization risk endpoint the same scori
 - `risk_engine.evaluate_finding()` is a read-only scorer. `assess_finding()` persists its result as a historical `risk_assessment` snapshot and updates finding rationale/recommendation.
 - `risk_engine.org_overview()` evaluates all open findings with that same scorer; each asset score is the sum of its open finding scores capped at 100; organization score is the sum of the five highest asset scores capped at 100.
 - `GET /api/orgs/{org_id}/risk` now uses the canonical Risk Engine aggregate instead of the separate severity-only `diff.risk` score. The endpoint also reports the scoring model identifier.
+- `diff.save()` persists an initial `risk_assessment` snapshot immediately after inserting a new evidence-backed finding, within the caller's same SQLite transaction. The returned new-finding item includes its finding ID and initial risk score/level; duplicate event suppression prevents a second snapshot for the same finding identity.
 - Organization risk reads are non-mutating: they do not append historical assessment rows. Explicit reassessment continues to append snapshots using the same evaluator.
 - Regression tests cover per-finding/organization score consistency, multiple findings on one asset, aggregate caps and read-only history behavior.
 - The legacy `diff.risk` helper remains in the code for now; it is no longer used by the organization risk API and needs separate cleanup/review before the duplicate path is considered fully removed.
 
 ### Remaining work
 
-- Automatic persistence/reassessment when findings are created or materially changed is not yet wired into the scan completion lifecycle.
+- Initial assessment is now persisted at new finding creation. Reassessment when an existing finding's severity, evidence or rule version changes is not yet wired; current finding deduplication/lifecycle semantics need to be defined first.
 - CVSS/EPSS/KEV, exploitability and asset criticality factors remain limited to trustworthy source-backed observations; missing values stay null.
 - Calibration dataset and broader monotonicity/boundary testing remain open.
 
