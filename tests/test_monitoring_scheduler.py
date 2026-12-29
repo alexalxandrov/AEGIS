@@ -261,3 +261,32 @@ def test_ip_monitoring_schedule_uses_passive_ip_sources_and_dispatches_one_asset
         assert payload["asset_ids"] == [ip_id]
     finally:
         conn.close()
+
+
+def test_active_ip_schedule_requires_verified_scope_and_dispatches_exact_ip():
+    conn, _, _ = _memory_inventory()
+    try:
+        ip_id, _ = db.insert_asset(
+            conn, 1, "ip", "192.0.2.10", scope.VERIFIED
+        )
+        conn.commit()
+        schedule = jobs.create_monitoring_schedule(
+            conn, 1, ip_id, cadence_tier="critical", mode="active", now=5000
+        )
+        assert schedule["mode"] == "active"
+        assert json.loads(schedule["sources_json"]) == ["network_scan"]
+        with patch("aegis.jobs.start_run_async"):
+            run_ids = jobs.dispatch_due_schedules(conn, now=5001)
+        assert len(run_ids) == 1
+        run = jobs.get_run(conn, run_ids[0])
+        assert run["mode"] == "active"
+        assert run["sources"] == ["network_scan"]
+        payload = json.loads(
+            conn.execute(
+                "SELECT payload FROM task WHERE run_id=? AND kind='scan'",
+                (run_ids[0],),
+            ).fetchone()["payload"]
+        )
+        assert payload["asset_ids"] == [ip_id]
+    finally:
+        conn.close()
