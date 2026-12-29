@@ -52,10 +52,10 @@ No runtime behavior or stored data is changed by this document.
 
 ### Gaps
 
-1. Organization-level `score` and `top_assets` still come from `diff.risk`, which is a separate severity-weighted aggregation over the top assets. Per-finding `risk_engine` assessments are not the canonical source for that aggregate.
-2. Reassessment is an explicit API operation; the scan completion path does not automatically reassess new/changed findings.
+1. The public organization risk endpoint now uses the canonical `risk_engine.evaluate_finding()` scorer and aggregates per-asset capped sums, then the top five assets. The older `diff.risk` helper still exists but is no longer the API score path.
+2. Reassessment remains an explicit API operation; the scan completion path does not automatically persist new/changed finding assessments.
 3. Risk factors are incomplete: InternetDB vulnerability names are treated as hints, but CVSS/EPSS/KEV and exploitability/asset criticality are not incorporated unless a trustworthy observation exists. The code correctly returns null for absent metrics.
-4. There is no documented calibration dataset or regression suite showing that score changes are monotonic and stable as evidence/confidence changes.
+4. There is no documented calibration dataset or broad regression suite showing that score changes are monotonic and stable as evidence/confidence changes.
 
 ### Acceptance criteria
 
@@ -200,3 +200,13 @@ Remaining operational gaps:
 - No external or third-party target was probed during implementation.
 - UDP service monitoring, operator-host live validation and a week-long unattended soak remain outside this implementation. Scan worker lease/heartbeat/retry recovery remains a separate open gap.
 
+## 12. Canonical Risk Engine aggregation update (2026-12-29)
+
+Branch `aegis/unified-risk-scoring` refactors the finding score into a read-only evaluator reused by both historical assessments and organization aggregation.
+
+- Per-finding scoring remains explainable and source-backed; an explicit assessment call persists a snapshot, while a normal organization risk read does not write history.
+- Asset score = capped sum of open per-finding scores (maximum 100). Organization score = capped sum of the five highest asset scores (maximum 100).
+- `GET /api/orgs/{org_id}/risk` now reports this canonical aggregate and a scoring-model identifier rather than using the separate legacy severity-only `diff.risk` path.
+- Tests cover consistency, per-asset aggregation, caps and read-only behavior.
+
+Remaining: legacy helper cleanup; automatic reassessment on finding changes; complete source-backed factor integration and calibration.
