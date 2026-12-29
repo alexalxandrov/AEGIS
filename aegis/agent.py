@@ -526,7 +526,7 @@ class UnifiedOllamaAgent:
         system_prompt = SYSTEM_PROMPT
         if not self.allow_passive_collection:
             system_prompt += (
-                "\\n\\nРЕЖИМ DURABLE SCHEDULER: прямой пассивный сбор запрещён. "
+                "\n\nРЕЖИМ DURABLE SCHEDULER: прямой пассивный сбор запрещён. "
                 "Не запрашивай collect_passive и не имитируй его вызов. "
                 "Пассивные задания создаются и выполняются только очередью AEGIS."
             )
