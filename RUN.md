@@ -256,7 +256,7 @@ Content-Type: application/json
 
 Просмотреть расписания организации: `GET /api/orgs/{org_id}/monitoring-schedules`. Удалить: `DELETE /api/assets/{asset_id}/monitoring-schedule`.
 
-Passive profile выполняет CT, DNS и email-policy сбор по выбранному домену, а не по всему inventory организации. Scheduler создаёт durable `scan_run`/queue job и сохраняет `next_run_at` в SQLite. API process dispatches due schedules; после перезапуска просроченные расписания подхватываются снова.
+Passive profile выполняет CT, DNS и email-policy сбор по выбранному домену, а не по всему inventory организации. Scheduler создаёт durable `scan_run`/queue job и сохраняет `next_run_at` в SQLite. API process dispatches due schedules; после перезапуска просроченные расписания подхватываются снова. Это канонический durable путь для расписаний отдельных активов. Совместимая команда `AI.py --interval` пока сохраняет отдельный операторский цикл по явно переданным/подтверждённым целям; она ещё не является адаптером к per-asset scheduler.
 
 Active profile включается только явно через `{"cadence_tier":"critical","mode":"active"}` и доступен при текущем `VERIFIED` scope. Он добавляет HTTP/TLS metadata и metadata-only HEAD crawler. Scope и exclusions повторно проверяются непосредственно перед активными запросами; если scope позже изменён, active часть будет заблокирована. Этот MVP расписания пока ограничен доменными активами. Уведомления Telegram/e-mail/webhook и scheduled digest ещё не реализованы.
 
