@@ -61,7 +61,7 @@ PR #16 реализует единое исключение `OUT_OF_SCOPE` в pa
 - [ ] GitHub mention search не реализован; перед добавлением нужен отдельный дизайн источника, redaction секретов, лимитов и лицензий.
 - [x] Репутационные источники: SSLBL certificate feed и выбранные public IP/CIDR feeds с cache TTL, publisher pacing и backoff. DNSBL как отдельный источник в текущий registry не входит.
 - [x] Нормализация и dedup: повтор одинакового observation обновляет `last_confirmed`, изменение записывает новую evidence-строку; есть повторный-run regression test.
-- [ ] Атрибуция: поля `existence_conf` и `attribution_conf` есть в схеме, но runner не назначает им единый evidence-backed score; CDN/cloud stop-list и формальный pivot-depth policy требуют отдельной реализации.
+- [ ] Атрибуция и уверенность: добавлены отдельные evidence-class и confidence-поля, консервативный пересчёт existence/attribution и regression tests в PR #16. Это пока инфраструктура, не полное покрытие: существующие адаптеры ещё не размечены проверенными независимыми классами; attribution не повышается без прямого свидетельства. CDN/cloud stop-list и формальный pivot-depth policy остаются открытыми.
 - [x] Базовые связи графа: `Domain → Subdomain → IP → ASN` и Certificate relations записываются; temporal edge history/time travel и idempotent removal покрыты regression-тестом. Полная traversal/relationship-confidence валидация остаётся в Phase 2.
 
 **Готово, когда:** по seed-домену получаем граф с объяснимыми confidence scores; повторный прогон не плодит дубликаты наблюдений; видно, какие источники дали каждое ребро и observation. Confidence scoring и GitHub mentions пока не закрыты.
@@ -214,3 +214,22 @@ PR #16 реализует единое исключение `OUT_OF_SCOPE` в pa
 ## Что в roadmap сознательно нет
 
 DDoS-«защита» и классификация атак, клиентские сенсоры, интеграции с WAF/CDN для воздействия, ротация прокси, утечки учётных данных/даркнет, собственный Internet-wide сканер, платные подписки как зависимость.
+
+
+### Confidence scoring foundation (PR #16; implementation partial)
+
+The observation schema now separates collector execution mode from
+`evidence_class`. Tentacles may declare an evidence-independence group,
+existence confidence and direct attribution confidence. Asset indices are
+recomputed from fresh observations: repeated evidence within one class takes
+the maximum rather than stacking, while distinct reviewed classes combine
+deterministically. TTL-expired evidence is excluded. These are operational
+indices, not calibrated probabilities.
+
+The current collector set has not yet been comprehensively classified. The
+default evidence class is unset, so unreviewed adapters do not increase scores.
+Attribution remains zero unless an adapter explicitly supplies direct
+organisation-attribution evidence; DNS resolution, ASN data, CDN association
+and VERIFIED scope are not silently treated as ownership proof. Phase 1 remains
+partial until adapters, graph-edge confidence, CDN/cloud exclusions, pivot
+policy and end-to-end confidence explanations are validated.
