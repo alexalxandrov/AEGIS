@@ -10,7 +10,6 @@ import os
 import smtplib
 import ssl
 import time
-import urllib.error
 import urllib.parse
 import urllib.request
 from email.message import EmailMessage
@@ -126,6 +125,8 @@ def enqueue_due_digests(connection=None, *, now: float | None = None) -> int:
             return 0
         if interval_hours <= 0 or not configured_channels():
             return 0
+        if not c.in_transaction:
+            c.execute("BEGIN IMMEDIATE")
         interval = max(3600.0, min(interval_hours * 3600.0, 365 * 86400.0))
         queued = 0
         organizations = c.execute("SELECT id,name FROM organization ORDER BY id").fetchall()
@@ -145,7 +146,6 @@ def enqueue_due_digests(connection=None, *, now: float | None = None) -> int:
                 next_due = current + interval
             if current < next_due:
                 continue
-            period_start = max(0.0, next_due - interval)
             hours = max(1, min(8760, int(interval / 3600.0)))
             report = digest.make(c, org_id, hours=hours, use_llm=False)
             queued += enqueue_message(
@@ -235,7 +235,9 @@ def _deliver(channel: str, payload: dict[str, Any], timeout: float = 10.0) -> No
                 password = os.environ.get("AEGIS_SMTP_PASSWORD")
                 if user:
                     smtp.login(user, password or "")
-                smtp.send_message(email)
+                refused = smtp.send_message(email)
+                if refused:
+                    raise RuntimeError(f"SMTP refused recipients: {len(refused)}")
         else:
             with smtplib.SMTP(host, port, timeout=timeout) as smtp:
                 smtp.ehlo()
