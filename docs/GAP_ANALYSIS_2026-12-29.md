@@ -219,7 +219,6 @@ The earlier section 4 describes the pre-implementation state. A dedicated implem
 ### Still open
 
 - The recovery policy retries transient exceptions that escape the worker. Source adapters whose errors are caught and returned in `source_errors` continue to yield a partial run; source-level retry is deferred until each adapter has a reliable transient/permanent error contract and idempotency review.
-- Source adapters whose failures are caught and returned as `source_errors` still yield partial runs; adapter-level automatic retry remains deferred until source-specific transient/permanent classification and idempotency are defined.
 - Controlled tests cover bounded worker shutdown and lease preservation, but CI is not an unattended soak test. Operator-host validation and a week-long run remain unverified.
 
 The branch must pass CI at its final head, receive review and merge before any Roadmap checkbox or stage status is treated as accepted.
