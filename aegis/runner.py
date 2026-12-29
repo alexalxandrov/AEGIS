@@ -250,6 +250,20 @@ def cached_email(email: str) -> List[dict]:
     return result
 
 
+def _asset_is_out_of_scope(
+    conn: sqlite3.Connection, org_id: int, kind: str, value: str
+) -> bool:
+    """Return True only when an existing inventory asset is explicitly excluded."""
+    row = conn.execute(
+        """SELECT 1 FROM asset
+           WHERE org_id=? AND kind=? AND lower(value)=lower(?)
+             AND upper(coalesce(scope,'CANDIDATE'))='OUT_OF_SCOPE'
+           LIMIT 1""",
+        (org_id, kind, str(value).strip()),
+    ).fetchone()
+    return row is not None
+
+
 def _source_enabled(enabled_sources: set[str] | None, name: str) -> bool:
     """None keeps legacy all-source behavior; a set is an exact selection."""
     return enabled_sources is None or name in enabled_sources
@@ -305,6 +319,10 @@ def _run_source_checks(
     org_row = cursor.fetchone()
     org_id = org_row["org_id"] if org_row else None
     asset = conn.execute("SELECT * FROM asset WHERE id=?", (asset_id,)).fetchone()
+    if asset is None or str(asset["scope"] or "").upper() == "OUT_OF_SCOPE":
+        stats["source_skipped"] = ["out_of_scope"]
+        stats["out_of_scope_skipped"] = 1 if asset is not None else 0
+        return stats
     # -- Certificate Transparency (passive) ---------------------------------
     if ct_fn and _source_enabled(enabled_sources, "crt.sh"):
         try:
@@ -316,6 +334,8 @@ def _run_source_checks(
                 key = str(item.get("key") or "ct")
                 discovered = item.get("asset_value")
                 if discovered:
+                    if _asset_is_out_of_scope(conn, org_id, "domain", discovered):
+                        continue
                     host_payload = ct_payloads.setdefault(key, {})
                     host_payload[str(discovered).lower().rstrip(".")] = item.get("value")
                     discovered_id, is_new = _insert_asset(
@@ -430,6 +450,8 @@ def _run_source_checks(
                 value, "A", tuple(getattr(config, "DNS_RESOLVERS", ()))
             )
             for ip in dns_result.get("values", []):
+                if _asset_is_out_of_scope(conn, org_id, "ip", ip):
+                    continue
                 ip_asset_id, is_new = _insert_asset(
                     conn, org_id, "ip", ip, scope="THIRD_PARTY"
                 )
@@ -465,6 +487,8 @@ def _run_source_checks(
                         if (record_key == "dns_AAAA") != (parsed_ip.version == 6):
                             continue
                         normalized_ip = str(parsed_ip)
+                        if _asset_is_out_of_scope(conn, org_id, "ip", normalized_ip):
+                            continue
                         ip_asset_id, is_new = _insert_asset(
                             conn, org_id, "ip", normalized_ip, scope="THIRD_PARTY"
                         )
@@ -486,6 +510,8 @@ def _run_source_checks(
                 try:
                     result = dns.resolve(sub, "A")
                     if result.get("values"):
+                        if _asset_is_out_of_scope(conn, org_id, "domain", sub):
+                            continue
                         discovered_id, is_new = _insert_asset(
                             conn, org_id, "domain", sub, scope="CANDIDATE"
                         )
@@ -526,6 +552,8 @@ def _run_source_checks(
         ips = passive_dns.lookup(value) if real_sources and _source_enabled(enabled_sources, "passive_dns") else []
         if ips:
             for ip in ips:
+                if _asset_is_out_of_scope(conn, org_id, "ip", ip):
+                    continue
                 if _observe(conn, asset_id, "dns_passive", "ip", ip):
                     stats["obs_new"] += 1
     except Exception:
@@ -615,12 +643,48 @@ def run_org(
                 f"SELECT id,kind,value,scope FROM asset WHERE org_id=? AND id IN ({placeholders}) ORDER BY id",
                 [org_id, *selected_asset_ids],
             ).fetchall()
-    total_stats: Dict[str, Any] = {"obs_new": 0, "assets_new": 0, "source_errors": []}
+    out_of_scope_ids = {
+        int(row["id"])
+        for row in cur.execute(
+            """SELECT id FROM asset WHERE org_id=?
+               AND upper(coalesce(scope,'CANDIDATE'))='OUT_OF_SCOPE'""",
+            (org_id,),
+        ).fetchall()
+    }
+    total_stats: Dict[str, Any] = {
+        "obs_new": 0, "assets_new": 0, "source_errors": [],
+        "out_of_scope_skipped": len(out_of_scope_ids),
+    }
     for asset_row in assets:
         asset_id, kind, value, asset_scope = asset_row["id"], asset_row["kind"], asset_row["value"], asset_row["scope"]
         if kind == "ip":
             continue
         if kind != "domain":
+            continue
+        if int(asset_id) in out_of_scope_ids:
+            if allow_active:
+                try:
+                    scope.require_active(
+                        conn, asset_id, ai_decision="neural_runner",
+                        action="domain_active_probes",
+                    )
+                except scope.ScopeDenied as exc:
+                    selected_active = (
+                        set(enabled_sources) if enabled_sources is not None
+                        else {"network_scan", "http_tls", "crawler", "dns_brute"}
+                    )
+                    for source_name in sorted(
+                        selected_active & {"network_scan", "http_tls", "crawler", "dns_brute"}
+                    ):
+                        total_stats["source_errors"].append({
+                            "source": source_name,
+                            "error": "ScopeDenied",
+                            "message": str(exc)[:240],
+                            "asset": value,
+                        })
+                    total_stats["active_scope_denied"] = (
+                        total_stats.get("active_scope_denied", 0) + 1
+                    )
             continue
         active_allowed = False
         if allow_active:
@@ -712,7 +776,9 @@ def run_org(
     # transmitted to a public service and no per-scan provider quota applies.
     if real_sources and _source_enabled(enabled_sources, "local_ip2asn"):
         local_ip_rows = conn.execute(
-            "SELECT id,value FROM asset WHERE org_id=? AND kind='ip' ORDER BY id",
+            """SELECT id,value FROM asset WHERE org_id=? AND kind='ip'
+               AND upper(coalesce(scope,'CANDIDATE'))<>'OUT_OF_SCOPE'
+               ORDER BY id""",
             (org_id,),
         ).fetchall()
         if not local_ip_rows:
@@ -756,7 +822,9 @@ def run_org(
     # for every public inventory IP without per-address network requests.
     if real_sources and _source_enabled(enabled_sources, "local_rir_stats"):
         rir_ip_rows = conn.execute(
-            "SELECT id,value FROM asset WHERE org_id=? AND kind='ip' ORDER BY id",
+            """SELECT id,value FROM asset WHERE org_id=? AND kind='ip'
+               AND upper(coalesce(scope,'CANDIDATE'))<>'OUT_OF_SCOPE'
+               ORDER BY id""",
             (org_id,),
         ).fetchall()
         if not rir_ip_rows:
@@ -797,7 +865,9 @@ def run_org(
     # and coordinates without sending inventory IPs to a geolocation API.
     if real_sources and _source_enabled(enabled_sources, "local_geoip"):
         geo_ip_rows = conn.execute(
-            "SELECT id,value FROM asset WHERE org_id=? AND kind='ip' ORDER BY id",
+            """SELECT id,value FROM asset WHERE org_id=? AND kind='ip'
+               AND upper(coalesce(scope,'CANDIDATE'))<>'OUT_OF_SCOPE'
+               ORDER BY id""",
             (org_id,),
         ).fetchall()
         if not geo_ip_rows:
@@ -840,7 +910,9 @@ def run_org(
     if real_sources and _source_enabled(enabled_sources, "nvd"):
         cpe_rows = conn.execute(
             """SELECT id,value FROM asset
-               WHERE org_id=? AND kind='cpe_hint' ORDER BY id""",
+               WHERE org_id=? AND kind='cpe_hint'
+                 AND upper(coalesce(scope,'CANDIDATE'))<>'OUT_OF_SCOPE'
+               ORDER BY id""",
             (org_id,),
         ).fetchall()
         if not cpe_rows:
@@ -929,7 +1001,9 @@ def run_org(
     if real_sources and _source_enabled(enabled_sources, "vuln_intel"):
         cve_rows = conn.execute(
             """SELECT id,value FROM asset
-               WHERE org_id=? AND kind IN ('cve_hint','cve') ORDER BY id""",
+               WHERE org_id=? AND kind IN ('cve_hint','cve')
+                 AND upper(coalesce(scope,'CANDIDATE'))<>'OUT_OF_SCOPE'
+               ORDER BY id""",
             (org_id,),
         ).fetchall()
         due_rows = []
@@ -978,6 +1052,7 @@ def run_org(
     if real_sources and _source_enabled(enabled_sources, "osv_packages"):
         package_rows = conn.execute(
             """SELECT id,value FROM asset WHERE org_id=? AND kind='package'
+                 AND upper(coalesce(scope,'CANDIDATE'))<>'OUT_OF_SCOPE'
                ORDER BY id""",
             (org_id,),
         ).fetchall()
@@ -1061,7 +1136,9 @@ def run_org(
     # Listed addresses are never contacted and matches remain intelligence hints.
     if real_sources and _source_enabled(enabled_sources, "public_feeds"):
         ip_rows = conn.execute(
-            "SELECT id,value FROM asset WHERE org_id=? AND kind='ip' ORDER BY id",
+            """SELECT id,value FROM asset WHERE org_id=? AND kind='ip'
+               AND upper(coalesce(scope,'CANDIDATE'))<>'OUT_OF_SCOPE'
+               ORDER BY id""",
             (org_id,),
         ).fetchall()
         if not ip_rows:
@@ -1233,7 +1310,9 @@ def run_org(
     if real_sources and _source_enabled(enabled_sources, "dns"):
         ptr_rows = conn.execute(
             """SELECT id,value FROM asset
-               WHERE org_id=? AND kind='ip' ORDER BY id""",
+               WHERE org_id=? AND kind='ip'
+                 AND upper(coalesce(scope,'CANDIDATE'))<>'OUT_OF_SCOPE'
+               ORDER BY id""",
             (org_id,),
         ).fetchall()
         for ip_row in ptr_rows:
@@ -1306,6 +1385,7 @@ def run_org(
                FROM observation o
                JOIN asset a ON a.id=o.asset_id
                WHERE a.org_id=? AND a.kind='domain'
+                 AND upper(coalesce(a.scope,'CANDIDATE'))<>'OUT_OF_SCOPE'
                  AND o.source='web' AND o.key='tls'
                ORDER BY o.id DESC""",
             (org_id,),
