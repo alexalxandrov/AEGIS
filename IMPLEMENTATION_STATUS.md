@@ -325,3 +325,13 @@ PR #11 was merged as `92b99188c06028be379a166616325fb50509f005`.
 - Python tests on Python 3.11 and 3.12, compileall and frontend build passed for the merged PR.
 
 Known boundaries: only domain assets are supported; the global `AI.py` cycle is not yet unified with the scheduler; alert delivery and scheduled digests are not implemented. The monitoring roadmap remains incomplete.
+
+
+## Roadmap phase-count record (2026-12-29)
+
+- Formal roadmap phases closed: **0/11**. Each phase has implemented components, but none has passed every phase-level acceptance criterion and its required operational validation.
+- Recovery checklist in GitHub Issue #5: **17/22** work items complete (77.3%); **7/8** recovery acceptance checks complete (87.5%). These are repair-plan figures, not product-completion percentages.
+- Phase 5 is partial: the merged per-domain scheduler supports critical/high/standard intervals of 1h/6h/24h and passive-first asset-scoped jobs. Alerts, scheduled digest, non-domain cadence and a week-long unattended test remain open.
+- CI for merged PRs #6–#12 passed Python 3.11/3.12 tests, compileall and frontend build. Clean install, operator-host Ollama lifecycle and controlled real-network smoke checks remain unverified.
+
+See `roadmap.txt → Фиксация прогресса на 2026-12-29` for the per-phase breakdown.
