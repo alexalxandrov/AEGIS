@@ -9,6 +9,10 @@ _cancel: dict[int, bool] = {}
 _scheduler_lock = threading.Lock()
 _scheduler_stop = threading.Event()
 _scheduler_thread: threading.Thread | None = None
+_scheduler_poll_seconds = 15.0
+_scheduler_last_success_at: float | None = None
+_scheduler_last_error: str | None = None
+_scheduler_last_error_at: float | None = None
 _worker_context = threading.local()
 TASK_LEASE_SECONDS = 120.0
 TASK_HEARTBEAT_SECONDS = 30.0
@@ -625,6 +629,7 @@ def dispatch_due_schedules(
 
 
 def _scheduler_loop(poll_seconds: float) -> None:
+    global _scheduler_last_success_at, _scheduler_last_error, _scheduler_last_error_at
     while not _scheduler_stop.wait(poll_seconds):
         try:
             recover_expired_tasks()
@@ -633,18 +638,103 @@ def _scheduler_loop(poll_seconds: float) -> None:
             from . import notifications
             notifications.enqueue_due_digests()
             notifications.dispatch_outbox(limit=2)
-        except Exception:
+            _scheduler_last_success_at = time.time()
+            _scheduler_last_error = None
+            _scheduler_last_error_at = None
+        except Exception as exc:
+            _scheduler_last_error = type(exc).__name__
+            _scheduler_last_error_at = time.time()
             log.exception("monitoring_scheduler_tick_failed")
+
+
+def get_worker_health(c=None, *, now: float | None = None) -> dict:
+    """Return read-only scheduler, worker and durable scan-queue health metrics."""
+    own = c is None
+    if own:
+        c = _conn()
+    current = time.time() if now is None else float(now)
+    try:
+        row = c.execute(
+            """SELECT
+                 SUM(CASE WHEN status='queued' THEN 1 ELSE 0 END) AS queued,
+                 SUM(CASE WHEN status='queued' AND run_after<=? THEN 1 ELSE 0 END) AS due,
+                 SUM(CASE WHEN status='running' THEN 1 ELSE 0 END) AS running,
+                 SUM(CASE WHEN status='running'
+                           AND (lease_until IS NULL OR lease_until<=?) THEN 1 ELSE 0 END) AS expired_leases,
+                 MIN(CASE WHEN status='queued'
+                          THEN COALESCE(NULLIF(created,0),NULLIF(run_after,0),?) END) AS oldest_queued_at,
+                 MIN(CASE WHEN status='running'
+                          THEN COALESCE(NULLIF(heartbeat_at,0),NULLIF(created,0),?) END) AS oldest_running_heartbeat_at
+               FROM task WHERE kind='scan'""",
+            (current, current, current, current),
+        ).fetchone()
+    finally:
+        if own:
+            c.close()
+
+    with _lock:
+        active_run_ids = sorted(
+            int(run_id) for run_id, thread in _threads.items() if thread.is_alive()
+        )
+    with _scheduler_lock:
+        scheduler_thread = _scheduler_thread
+        scheduler_running = bool(
+            scheduler_thread is not None
+            and scheduler_thread.is_alive()
+            and not _scheduler_stop.is_set()
+        )
+        scheduler_stopping = bool(_scheduler_stop.is_set())
+        poll_seconds = float(_scheduler_poll_seconds)
+    oldest_queued_at = row["oldest_queued_at"]
+    oldest_running_heartbeat_at = row["oldest_running_heartbeat_at"]
+    return {
+        "observed_at": current,
+        "scheduler": {
+            "running": scheduler_running,
+            "stopping": scheduler_stopping,
+            "poll_seconds": poll_seconds,
+            "last_success_at": _scheduler_last_success_at,
+            "last_success_age_seconds": (
+                max(0.0, current - _scheduler_last_success_at)
+                if _scheduler_last_success_at is not None else None
+            ),
+            "last_error": _scheduler_last_error,
+            "last_error_at": _scheduler_last_error_at,
+        },
+        "workers": {
+            "active_count": len(active_run_ids),
+            "active_run_ids": active_run_ids,
+        },
+        "queue": {
+            "queued": int(row["queued"] or 0),
+            "due": int(row["due"] or 0),
+            "running": int(row["running"] or 0),
+            "expired_leases": int(row["expired_leases"] or 0),
+            "oldest_queued_at": oldest_queued_at,
+            "oldest_queued_age_seconds": (
+                max(0.0, current - float(oldest_queued_at))
+                if oldest_queued_at is not None else None
+            ),
+            "oldest_running_heartbeat_at": oldest_running_heartbeat_at,
+            "oldest_running_heartbeat_age_seconds": (
+                max(0.0, current - float(oldest_running_heartbeat_at))
+                if oldest_running_heartbeat_at is not None else None
+            ),
+        },
+    }
 
 
 def start_scheduler(poll_seconds: float = 15.0) -> bool:
     """Start the in-process durable schedule dispatcher once per process."""
-    global _scheduler_thread
+    global _scheduler_thread, _scheduler_poll_seconds, _scheduler_last_error, _scheduler_last_error_at
     interval = max(1.0, min(float(poll_seconds), 300.0))
     with _scheduler_lock:
         if _scheduler_thread is not None and _scheduler_thread.is_alive():
             return False
         _scheduler_stop.clear()
+        _scheduler_poll_seconds = interval
+        _scheduler_last_error = None
+        _scheduler_last_error_at = None
         _scheduler_thread = threading.Thread(
             target=_scheduler_loop,
             args=(interval,),
