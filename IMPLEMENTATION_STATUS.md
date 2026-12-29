@@ -13,7 +13,7 @@ PR #6 was merged as `1509b0452fdb88ef675aab126d28c085613db71e`.
 - Legacy TLS fingerprint uses SHA-256 of the complete DER certificate.
 - GitHub Actions Python tests (Python 3.11 and 3.12) and frontend build passed for the merged repair PR.
 
-The suspicious SQLite files named like `<sqlite3.Connection object at ...>` remain tracked in the repository root pending data inspection. The non-empty files have the same Git blob hash; they have not been deleted because they may contain evidence worth recovering. Inspect/backup them before removal.
+The suspicious SQLite files named like `<sqlite3.Connection object at ...>` were inspected and removed in PR #9. Five identical non-empty files contained a valid SQLite schema with 23 tables and zero rows; the other two files were zero-byte placeholders. No observations or other user records were lost.
 
 ### Merged into main — starter/runner parity
 
@@ -310,4 +310,9 @@ The seven root-level files named like `<sqlite3.Connection object at ...>` were 
 
 ### Crawler policy gap (next repair block)
 
-The concept's strict no-resource-content rule takes precedence over an older contradictory crawler paragraph that proposed storing raw HTML. PR #10 implements a same-origin sitemap/robots URL inventory and HEAD-only page checks. Runner persists structured status/header observations and no per-page HTML findings or evidence. Regression tests cover body non-access, cookie exclusion, external redirects and VERIFIED scope. This item remains pending until PR #10 passes CI and is merged.
+The concept's strict no-resource-content rule takes precedence over the older contradictory paragraph that proposed storing raw HTML. PR #10 is merged: crawler uses same-origin sitemap/robots URL inventory and HEAD-only page checks; runner persists structured status/header observations with no page-body findings or raw HTML evidence. Regression tests cover body non-access, cookie exclusion, same-origin/scheme redirect rules and VERIFIED scope. CI passed on Python 3.11/3.12 and frontend build.
+
+
+### Monitoring scheduler MVP (PR #11 in progress)
+
+A durable per-domain schedule is being added to SQLite with `critical/high/standard` cadence tiers (1h/6h/24h). Due schedules create asset-scoped durable scan jobs; the API process dispatches them and catches up after restart. Passive is default (CT/DNS/email-policy); active is explicit opt-in and requires VERIFIED. This MVP is domain-only and does not include alert delivery or scheduled digests until PR #11 passes CI and is merged.

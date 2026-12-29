@@ -65,6 +65,21 @@ python3 AI.py --target example.org --interval 900
 Цели должны быть явно переданы оператором либо заранее иметь `VERIFIED` scope в локальной базе. Для включения активных инструментов требуется `--allow-active`, а сама цель всё равно должна иметь `VERIFIED` scope. Без этого флага агент использует только пассивные сборщики и read-only инструменты AEGIS.
 
 Параметры Ollama остаются в существующих переменных `OLLAMA_URL` и `AEGIS_MODEL`; файл конфигурации и адрес подключения не изменяются скриптом агента. При удалённом Ollama endpoint агент только подключается к нему и не запускает там процессы.
+## Persistent per-domain monitoring
+
+The API can persist a monitoring schedule for one domain asset. Cadence tiers are `critical` (1 hour), `high` (6 hours) and `standard` (24 hours). Passive monitoring is the default and uses CT, DNS and email-policy metadata sources.
+
+~~~http
+POST /api/assets/{asset_id}/monitoring-schedule
+Content-Type: application/json
+
+{"cadence_tier":"high","mode":"passive"}
+~~~
+
+List schedules with `GET /api/orgs/{org_id}/monitoring-schedules`; remove one with `DELETE /api/assets/{asset_id}/monitoring-schedule`. Each due schedule creates a durable, asset-scoped `scan_run` and queue task in SQLite. The API process dispatches due jobs; overdue schedules are picked up after API restart.
+
+Active monitoring is explicit opt-in (`mode: "active"`) and can only be scheduled for an asset already marked `VERIFIED`. It adds HTTP/TLS metadata checks and the metadata-only HEAD crawler. The runner checks scope again at execution time; a later scope downgrade or exclusion blocks active probes. The current schedule MVP supports domain assets only. It does not yet send Telegram/e-mail/webhook alerts or scheduled digests.
+
 ## Certificate intelligence
 
 AEGIS enriches selected CT logs with X.509 metadata and correlates SAN domains
