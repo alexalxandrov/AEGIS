@@ -191,7 +191,7 @@ def main(
         from aegis import notifications
         notifications.dispatch_outbox(limit=10)
     except Exception:
-        logger.exception("Could not dispatch CLI scan notifications")
+        log.exception("Could not dispatch CLI scan notifications")
 
     report_conn = db.connect(db_path)
     try:
