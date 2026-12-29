@@ -430,11 +430,15 @@ def check_source(source: Dict[str, Any], timeout: float = 8.0) -> tuple[bool, st
             return (True, f"{len(tools)} local OSS tools available") if tools else (False, "no optional reconnaissance binaries installed locally")
         except Exception as exc:
             return False, f"{type(exc).__name__}: {str(exc)[:160]}"
+    if name == "Certificate expiry assessment":
+        return True, "stored certificate metadata evaluator available; no target connection sent"
     if str(source.get("mode") or "passive") == "active":
         # Active source health is strictly local capability detection. Never
         # connect to an operator target or send a probe from this code path.
         if name == "HTTP/TLS probes":
             return True, "Python HTTP/TLS probe modules available; no target request sent"
+        if name == "TCP service reachability":
+            return True, "Python socket TCP-connect capability available; no target connection sent"
         if name == "Network scan":
             available = [tool for tool in ("naabu", "nmap") if shutil.which(tool)]
             return (
