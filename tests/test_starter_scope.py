@@ -13,25 +13,6 @@ from aegis.tentacles.base import BaseTentacle
 import starter
 
 
-class FakePassive(BaseTentacle):
-    name = "starter_test_passive"
-    mode = "passive"
-
-    def run(self, target):
-        return {"self_test": target}
-
-
-class FakeActive(BaseTentacle):
-    name = "starter_test_active"
-    mode = "active"
-    requires_scope = True
-    called_targets: list[str] = []
-
-    def run(self, target):
-        type(self).called_targets.append(target)
-        return {"active_self_test": target}
-
-
 class StarterDoctorTests(unittest.TestCase):
     def test_doctor_runs_without_importing_or_calling_ai(self):
         with tempfile.TemporaryDirectory(prefix="aegis-doctor-test-") as tmp, \
@@ -56,85 +37,66 @@ class StarterDoctorTests(unittest.TestCase):
 
 
 class StarterScopeTests(unittest.TestCase):
-    def test_multiple_targets_require_verified_scope_for_active_probes(self):
+    def test_starter_uses_shared_durable_profile_and_scope_mode(self):
         old_data_dir, old_db_path = starter.config.DATA_DIR, starter.config.DB_PATH
-        FakeActive.called_targets.clear()
         try:
             with tempfile.TemporaryDirectory(prefix="aegis-starter-test-") as tmp:
-                with patch.dict(os.environ, {"AEGIS_DATA": tmp}), \
-                     patch.object(starter, "PASSIVE_TENTACLES", (FakePassive,)), \
-                     patch.object(starter, "ACTIVE_TENTACLES", (FakeActive,)), \
-                     patch.object(
-                         starter, "AEGISEngine",
-                         type(
-                             "TestEngine",
-                             (AEGISEngine,),
-                             {
-                                 "__init__": lambda self, *args, **kwargs: (
-                                     AEGISEngine.__init__(self, *args, **kwargs),
-                                     self.register_tentacle(FakePassive.name, FakePassive),
-                                     self.register_tentacle(FakeActive.name, FakeActive),
-                                 )[-1]
-                             },
-                         ),
-                     ):
-                    targets = ["127.0.0.1", "1.1.1.1", "8.8.8.8"]
-                    with contextlib.redirect_stdout(io.StringIO()):
-                        passive = starter.main(targets, active=False, no_llm=True)
-                    self.assertEqual(FakeActive.called_targets, [])
-                    self.assertEqual(passive["active_succeeded"], 0)
+                with patch.dict(os.environ, {"AEGIS_DATA": tmp}):
+                    with patch("starter.jobs.execute_run") as execute_run:
+                        with contextlib.redirect_stdout(io.StringIO()):
+                            targets = ["127.0.0.1", "1.1.1.1", "8.8.8.8"]
+                            passive = starter.main(targets, active=False, no_llm=True)
 
-                    with contextlib.redirect_stdout(io.StringIO()):
-                        candidate_run = starter.main(targets, active=True, no_llm=True)
-                    self.assertEqual(FakeActive.called_targets, [])
-                    self.assertEqual(candidate_run["active_succeeded"], 0)
-                    self.assertEqual(candidate_run["active_denied_or_failed"], 3)
+                        self.assertEqual(passive["mode"], "passive")
+                        self.assertEqual(passive["sources"], starter.jobs.default_sources("passive"))
+                        self.assertNotIn("http_tls", passive["sources"])
+                        self.assertNotIn("network_scan", passive["sources"])
+                        self.assertEqual(execute_run.call_args.args, (passive["scan_run_id"],))
 
-                    connection = db.connect(os.path.join(tmp, "aegis.db"))
-                    try:
-                        candidate_rows = {
-                            row["value"]: row["scope"]
-                            for row in connection.execute("SELECT value,scope FROM asset")
-                        }
-                        self.assertEqual(candidate_rows["127.0.0.1"], scope.CANDIDATE)
-                        self.assertEqual(candidate_rows["1.1.1.1"], scope.CANDIDATE)
-                        self.assertEqual(candidate_rows["8.8.8.8"], scope.CANDIDATE)
-                        self.assertEqual(
-                            connection.execute("SELECT COUNT(*) FROM action_log WHERE allowed=0").fetchone()[0],
-                            3,
-                        )
-                        for target in targets:
-                            asset = connection.execute(
-                                "SELECT id FROM asset WHERE value=?", (target,)
-                            ).fetchone()
-                            scope.set_scope(connection, asset["id"], scope.VERIFIED)
-                        connection.commit()
-                    finally:
-                        connection.close()
+                        connection = db.connect(os.path.join(tmp, "aegis.db"))
+                        try:
+                            candidate_rows = {
+                                row["value"]: row["scope"]
+                                for row in connection.execute("SELECT value,scope FROM asset")
+                            }
+                            self.assertEqual(candidate_rows, {target: scope.CANDIDATE for target in targets})
+                            passive_record = starter.jobs.get_run(connection, passive["scan_run_id"])
+                            self.assertEqual(passive_record["mode"], "passive")
+                            self.assertEqual(passive_record["sources"], starter.jobs.default_sources("passive"))
+                            for target in targets:
+                                asset = connection.execute(
+                                    "SELECT id FROM asset WHERE value=?", (target,)
+                                ).fetchone()
+                                scope.set_scope(
+                                    connection, asset["id"], scope.VERIFIED,
+                                    ai_decision="starter_scope_test", method="test",
+                                )
+                            connection.commit()
+                        finally:
+                            connection.close()
 
-                    with contextlib.redirect_stdout(io.StringIO()):
-                        verified_run = starter.main(targets, active=True, no_llm=True)
-                    self.assertEqual(FakeActive.called_targets, targets)
-                    self.assertEqual(verified_run["active_succeeded"], 3)
-                    self.assertEqual(verified_run["active_denied_or_failed"], 0)
+                        execute_run.reset_mock()
+                        with contextlib.redirect_stdout(io.StringIO()):
+                            active = starter.main(targets, active=True, no_llm=True)
+                        self.assertEqual(active["mode"], "active")
+                        self.assertEqual(active["sources"], starter.jobs.default_sources("active"))
+                        self.assertIn("http_tls", active["sources"])
+                        self.assertIn("network_scan", active["sources"])
+                        self.assertEqual(execute_run.call_args.args, (active["scan_run_id"],))
 
-                    connection = db.connect(os.path.join(tmp, "aegis.db"))
-                    try:
-                        verified_rows = {
-                            row["value"]: row["scope"]
-                            for row in connection.execute("SELECT value,scope FROM asset")
-                        }
-                        self.assertTrue(all(verified_rows[target] == scope.VERIFIED for target in targets))
-                        self.assertEqual(
-                            connection.execute("SELECT COUNT(*) FROM action_log WHERE allowed=0").fetchone()[0],
-                            3,
-                        )
-                        self.assertEqual(
-                            connection.execute("SELECT COUNT(*) FROM action_log WHERE allowed=1").fetchone()[0],
-                            3,
-                        )
-                    finally:
-                        connection.close()
+                        connection = db.connect(os.path.join(tmp, "aegis.db"))
+                        try:
+                            active_record = starter.jobs.get_run(connection, active["scan_run_id"])
+                            self.assertEqual(active_record["mode"], "active")
+                            self.assertEqual(active_record["sources"], starter.jobs.default_sources("active"))
+                            verified_rows = {
+                                row["value"]: row["scope"]
+                                for row in connection.execute("SELECT value,scope FROM asset")
+                            }
+                            self.assertTrue(all(verified_rows[target] == scope.VERIFIED for target in targets))
+                        finally:
+                            connection.close()
+                        self.assertEqual(execute_run.call_count, 1)
         finally:
             starter.config.DATA_DIR = old_data_dir
             starter.config.DB_PATH = old_db_path

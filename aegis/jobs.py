@@ -76,7 +76,7 @@ def create_run(c, org_id, mode="passive", source_names=None, limit=300, brute=Fa
         raise ValueError("mode must be passive|active|full")
     if brute and mode not in ("active", "full"):
         raise ValueError("brute force requires active or full mode")
-    srcs = list(_default_sources(mode) if source_names is None else dict.fromkeys(str(name).strip().lower() for name in source_names if str(name).strip()))
+    srcs = list(default_sources(mode) if source_names is None else dict.fromkeys(str(name).strip().lower() for name in source_names if str(name).strip()))
     if brute and "dns_brute" not in srcs:
         srcs.append("dns_brute")
     if not srcs:
@@ -104,9 +104,10 @@ def create_run(c, org_id, mode="passive", source_names=None, limit=300, brute=Fa
     return run_id
 
 
-def _default_sources(mode):
-    # Local-first, credential-free intelligence sources. Archive APIs and
-    # per-object provider lookups are deliberately not part of the default run.
+def default_sources(mode):
+    """Return the canonical local-first source profile for CLI and API scans."""
+    if mode not in ("passive", "active", "full"):
+        raise ValueError("mode must be passive|active|full")
     base = [
         "crt.sh", "dns", "email_policy", "local_ip2asn", "local_rir_stats", "local_geoip", "sslbl_cert",
         "nvd", "gov_advisories", "vuln_intel", "osv_packages", "public_feeds",
@@ -114,6 +115,11 @@ def _default_sources(mode):
     if mode in ("active", "full"):
         base += ["http_tls", "network_scan"]
     return base
+
+
+def _default_sources(mode):
+    """Backward-compatible alias for the canonical scan source profile."""
+    return default_sources(mode)
 
 
 def request_cancel(c, run_id):
