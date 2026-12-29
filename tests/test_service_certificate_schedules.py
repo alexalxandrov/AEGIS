@@ -139,7 +139,7 @@ def test_tls_probe_creates_passively_schedulable_certificate_asset():
             "valid": True,
         }
         with (
-            patch("aegis.runner.web_tentacle.probe_https", return_value={"http": {"status": 200}, "tls": tls}),
+            patch("aegis.runner.web_tentacle.probe_https", return_value=tls),
             patch("aegis.runner.web_tentacle.probe_http", return_value={"status": 301, "location": "https://cert.example"}),
         ):
             stats = runner.run_org(
