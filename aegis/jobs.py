@@ -678,12 +678,11 @@ def get_worker_health(c=None, *, now: float | None = None) -> dict:
         )
     with _scheduler_lock:
         scheduler_thread = _scheduler_thread
-        scheduler_running = bool(
-            scheduler_thread is not None
-            and scheduler_thread.is_alive()
-            and not _scheduler_stop.is_set()
+        scheduler_thread_alive = bool(
+            scheduler_thread is not None and scheduler_thread.is_alive()
         )
-        scheduler_stopping = bool(_scheduler_stop.is_set())
+        scheduler_running = scheduler_thread_alive and not _scheduler_stop.is_set()
+        scheduler_stopping = scheduler_thread_alive and _scheduler_stop.is_set()
         poll_seconds = float(_scheduler_poll_seconds)
     oldest_queued_at = row["oldest_queued_at"]
     oldest_running_heartbeat_at = row["oldest_running_heartbeat_at"]
