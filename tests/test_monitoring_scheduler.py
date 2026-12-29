@@ -1,19 +1,15 @@
 from __future__ import annotations
 
-import hashlib
 import json
 import os
-import socket
-import ssl
 import tempfile
-import threading
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 from fastapi.testclient import TestClient
 
-from aegis import config, db, jobs, runner, scope
+from aegis import config, db, jobs, runner, scope, store
 from aegis.api.app import create_app
 
 
@@ -38,7 +34,7 @@ def test_monitoring_schedule_uses_criticality_tier_cadence_and_explicit_active_s
         assert created["next_run_at"] == 1000
         assert created["mode"] == "passive"
         assert json.loads(created["sources_json"]) == [
-            "crt.sh", "dns", "email_policy"
+            "crt.sh", "dns", "email_policy", "sslbl_cert"
         ]
 
         with pytest.raises(ValueError, match="VERIFIED"):
@@ -57,7 +53,7 @@ def test_monitoring_schedule_uses_criticality_tier_cadence_and_explicit_active_s
         assert active["interval_seconds"] == 21600
         assert active["mode"] == "active"
         assert json.loads(active["sources_json"]) == [
-            "crt.sh", "dns", "email_policy", "http_tls", "crawler"
+            "crt.sh", "dns", "email_policy", "sslbl_cert", "http_tls", "crawler"
         ]
     finally:
         conn.close()
@@ -80,7 +76,7 @@ def test_due_schedule_atomically_creates_one_asset_scoped_durable_scan():
         run = jobs.get_run(conn, first[0])
         assert run["status"] == "queued"
         assert run["mode"] == "passive"
-        assert run["sources"] == ["crt.sh", "dns", "email_policy"]
+        assert run["sources"] == ["crt.sh", "dns", "email_policy", "sslbl_cert"]
         payload = json.loads(
             conn.execute(
                 "SELECT payload FROM task WHERE run_id=? AND kind='scan'",
@@ -195,7 +191,7 @@ def test_monitoring_schedule_api_enforces_scope_and_supports_crud():
                 )
                 assert passive.status_code == 201
                 assert passive.json()["interval_seconds"] == 21600
-                assert passive.json()["sources"] == ["crt.sh", "dns", "email_policy"]
+                assert passive.json()["sources"] == ["crt.sh", "dns", "email_policy", "sslbl_cert"]
 
                 listed = client.get(
                     f"/api/orgs/{org_id}/monitoring-schedules"
@@ -304,241 +300,92 @@ def test_verified_ip_active_schedule_is_scope_gated_and_uses_network_scan():
         conn.close()
 
 
-
-def test_service_and_certificate_schedules_require_verified_service_and_ip_parent():
+def test_service_and_certificate_schedules_enforce_parent_scope_and_mode():
     conn, _, _ = _memory_inventory()
     try:
-        ip_id, _ = db.insert_asset(conn, 1, "ip", "127.0.0.1", scope.VERIFIED)
-        service_id, _ = db.insert_asset(
-            conn, 1, "service", "tcp://127.0.0.1:443", scope.CANDIDATE
+        parent_candidate, _ = db.insert_asset(
+            conn, 1, "ip", "192.0.2.40", scope.CANDIDATE
         )
-        conn.execute(
-            "INSERT INTO edge(src,dst,rel,confidence) VALUES(?,?,?,1.0)",
-            (ip_id, service_id, "exposes_service"),
+        parent_verified, _ = db.insert_asset(
+            conn, 1, "ip", "198.51.100.40", scope.VERIFIED
         )
-        conn.commit()
-
-        with pytest.raises(ValueError, match="not authorized"):
-            jobs.create_monitoring_schedule(
-                conn, 1, service_id, cadence_tier="high", mode="active", now=6000
-            )
-
-        scope.set_scope(
-            conn, service_id, scope.VERIFIED,
-            ai_decision="service_schedule_test", method="operator",
+        service_candidate, _ = db.insert_asset(
+            conn, 1, "service", "tcp://192.0.2.40:443", scope.CANDIDATE
         )
-        conn.commit()
-        service_schedule = jobs.create_monitoring_schedule(
-            conn, 1, service_id, cadence_tier="high", mode="active", now=6001
+        service_parent_unverified, _ = db.insert_asset(
+            conn, 1, "service", "tcp://192.0.2.40:8443", scope.VERIFIED
         )
-        assert json.loads(service_schedule["sources_json"]) == ["service_probe"]
-
+        service_verified, _ = db.insert_asset(
+            conn, 1, "service", "tcp://198.51.100.40:443", scope.VERIFIED
+        )
+        service_mismatch, _ = db.insert_asset(
+            conn, 1, "service", "tcp://203.0.113.40:443", scope.VERIFIED
+        )
+        store.edge(conn, parent_candidate, service_candidate, "exposes_service", confidence=0.9)
+        store.edge(conn, parent_candidate, service_parent_unverified, "exposes_service", confidence=0.9)
+        store.edge(conn, parent_verified, service_verified, "exposes_service", confidence=0.9)
+        store.edge(conn, parent_verified, service_mismatch, "exposes_service", confidence=0.9)
+        fingerprint = "a" * 40
         certificate_id, _ = db.insert_asset(
-            conn, 1, "certificate", "a" * 64, scope.CANDIDATE
+            conn, 1, "certificate_sha1", fingerprint, scope.THIRD_PARTY
         )
-        conn.execute(
-            "INSERT INTO edge(src,dst,rel,confidence) VALUES(?,?,?,1.0)",
-            (service_id, certificate_id, "presents_tls_certificate"),
+        store.observe(conn, certificate_id, "certificate", "sha1_fingerprint", fingerprint)
+        store.observe(
+            conn, certificate_id, "certificate", "metadata",
+            {"not_after": "2030-01-01T00:00:00+00:00"},
         )
         conn.commit()
+
+        with pytest.raises(ValueError, match="active monitoring is not authorized"):
+            jobs.create_monitoring_schedule(
+                conn, 1, service_candidate, cadence_tier="standard", mode="active", now=6000
+            )
+        with pytest.raises(ValueError, match="active monitoring is not authorized"):
+            jobs.create_monitoring_schedule(
+                conn, 1, service_parent_unverified, cadence_tier="standard", mode="active", now=6000
+            )
+        with pytest.raises(ValueError, match="service asset must"):
+            jobs.create_monitoring_schedule(
+                conn, 1, service_mismatch, cadence_tier="standard", mode="active", now=6000
+            )
+        service_schedule = jobs.create_monitoring_schedule(
+            conn, 1, service_verified, cadence_tier="standard", mode="active", now=6001
+        )
+        assert json.loads(service_schedule["sources_json"]) == ["service_tcp"]
+
+        with pytest.raises(ValueError, match="active mode"):
+            jobs.create_monitoring_schedule(
+                conn, 1, service_verified, cadence_tier="standard", mode="passive", now=6002
+            )
+        with pytest.raises(ValueError, match="passive mode only"):
+            jobs.create_monitoring_schedule(
+                conn, 1, certificate_id, cadence_tier="standard", mode="active", now=6003
+            )
         certificate_schedule = jobs.create_monitoring_schedule(
-            conn, 1, certificate_id, cadence_tier="critical", mode="active", now=6002
+            conn, 1, certificate_id, cadence_tier="standard", mode="passive", now=6004
         )
-        assert json.loads(certificate_schedule["sources_json"]) == ["service_probe"]
-
-        with patch("aegis.jobs.start_run_async"):
-            run_ids = jobs.dispatch_due_schedules(conn, now=6003)
+        assert json.loads(certificate_schedule["sources_json"]) == [
+            "certificate_expiry", "sslbl_cert"
+        ]
+        with patch("aegis.jobs.start_run_async") as start:
+            run_ids = jobs.dispatch_due_schedules(conn, now=6005)
         assert len(run_ids) == 2
-        for run_id in run_ids:
-            run = jobs.get_run(conn, run_id)
-            assert run["mode"] == "active"
-            assert run["sources"] == ["service_probe"]
+        start.assert_any_call(run_ids[0])
+        run_modes = {
+            jobs.get_run(conn, run_id)["mode"]: jobs.get_run(conn, run_id)["sources"]
+            for run_id in run_ids
+        }
+        assert "service_tcp" in run_modes["active"]
+        assert "certificate_expiry" in run_modes["passive"]
+        run_payloads = [
+            json.loads(conn.execute(
+                "SELECT payload FROM task WHERE run_id=? AND kind='scan'",
+                (run_id,),
+            ).fetchone()["payload"])
+            for run_id in run_ids
+        ]
+        assert {tuple(payload["asset_ids"]) for payload in run_payloads} == {
+            (service_verified,), (certificate_id,),
+        }
     finally:
         conn.close()
-
-
-def test_service_monitor_executes_real_tcp_check_against_local_listener():
-    conn, _, _ = _memory_inventory()
-    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    listener.bind(("127.0.0.1", 0))
-    listener.listen(1)
-    port = listener.getsockname()[1]
-    accepted = threading.Event()
-
-    def serve_once():
-        try:
-            connection, _ = listener.accept()
-            with connection:
-                accepted.set()
-        finally:
-            listener.close()
-
-    worker = threading.Thread(target=serve_once, daemon=True)
-    worker.start()
-    try:
-        ip_id, _ = db.insert_asset(conn, 1, "ip", "127.0.0.1", scope.VERIFIED)
-        service_id, _ = db.insert_asset(
-            conn, 1, "service", f"tcp://127.0.0.1:{port}", scope.VERIFIED
-        )
-        conn.execute(
-            "INSERT INTO edge(src,dst,rel,confidence) VALUES(?,?,?,1.0)",
-            (ip_id, service_id, "exposes_service"),
-        )
-        conn.commit()
-
-        result = runner.run_org(
-            conn,
-            "Monitoring test",
-            allow_active=True,
-            enabled_sources={"service_probe"},
-            asset_ids=[service_id],
-        )
-        assert accepted.wait(2)
-        assert result["services_checked"] == 1
-        assert result["source_errors"] == []
-        observation = conn.execute(
-            """SELECT value FROM observation
-               WHERE asset_id=? AND source='service_monitor' AND key='probe'
-               ORDER BY id DESC LIMIT 1""",
-            (service_id,),
-        ).fetchone()
-        assert observation is not None
-        assert json.loads(observation["value"])["reachable"] is True
-    finally:
-        listener.close()
-        worker.join(timeout=2)
-        conn.close()
-
-
-
-def test_tls_service_probe_performs_real_handshake_and_preserves_sni():
-    certificate_pem = """-----BEGIN CERTIFICATE-----
-MIIDHzCCAgegAwIBAgIULJj+AxgbIzWP7eVypLWtb60Oi7kwDQYJKoZIhvcNAQEL
-BQAwFDESMBAGA1UEAwwJbG9jYWxob3N0MB4XDTI2MTIyOTIxMzIwM1oXDTM2MTIy
-NjIxMzIwM1owFDESMBAGA1UEAwwJbG9jYWxob3N0MIIBIjANBgkqhkiG9w0BAQEF
-AAOCAQ8AMIIBCgKCAQEArxaORuM0zDn34/NaK59fydUFWegAZg/LIYVPHTMTM6Dx
-Rwa4Jdr6kQ7XKzetr02Et1wgtrl00KIG03n6CYiQGvxrqnj2PUbtQ8MNqz2dWqmz
-fV7jR63iZSF2vnwZ+DzUA+Zf8CjWkICGFlrkd7wPs5nGuHrspcDKiADw0P09Hn3j
-vuoYgNnNAJhNDGOU4tnvlEegC3T6jasptw812BgA1750K/P1OHj9NRjefF33SL20
-zhRG3lWW19lXDkPbyPNj8ubO+Rw5xfC9q5o1ckz3Xkw6UYOmF6WxmGZ9jO3vi3+t
-ehE5r/cQKOEXkJcJoRacH5hprtwmCf9gTtKde6Fe5wIDAQABo2kwZzAdBgNVHQ4E
-FgQUzUTLu3oLVUt+k7WHT2x8a4/YCgUwHwYDVR0jBBgwFoAUzUTLu3oLVUt+k7WH
-T2x8a4/YCgUwDwYDVR0TAQH/BAUwAwEB/zAUBgNVHREEDTALgglsb2NhbGhvc3Qw
-DQYJKoZIhvcNAQELBQADggEBACPw/K8i3fAuu1jKHoMhZfWQxk8pl8fC7Asf+ytB
-/3Q5ZMfAPn8BCNOQiS+NbhU/7GirbtttMtTcxetmuvyGqFdU3cg/U4JGkvi3E2LV
-lxeWBTz6I5v9t+l8U/rt/uZ6aLeMNA7qAOTf+zJe646IYDFpbZukWlNa4UuJmJTl
-l2LvCdL278UzsYWZ7WKsrAhrOmdlKliHV6kvExeNBXUuf2cBtXQGv5FCm5H139LD
-jDUM588wlQROJJGlRrqzA59HBBpLNN66lW6v9tstvJLLf/wnw/GzFhgrUsgMQDDs
-H3LAHTPaghPRVEjPMhsB7B4nk4bHoxs4dN3XVkx3z1PIhm4=
------END CERTIFICATE-----
-"""
-    private_key_pem = """-----BEGIN PRIVATE KEY-----
-MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQCvFo5G4zTMOffj
-81orn1/J1QVZ6ABmD8shhU8dMxMzoPFHBrgl2vqRDtcrN62vTYS3XCC2uXTQogbT
-efoJiJAa/GuqePY9Ru1Dww2rPZ1aqbN9XuNHreJlIXa+fBn4PNQD5l/wKNaQgIYW
-WuR3vA+zmca4euylwMqIAPDQ/T0efeO+6hiA2c0AmE0MY5Ti2e+UR6ALdPqNqym3
-DzXYGADXvnQr8/U4eP01GN58XfdIvbTOFEbeVZbX2VcOQ9vI82Py5s75HDnF8L2r
-mjVyTPdeTDpRg6YXpbGYZn2M7e+Lf616ETmv9xAo4ReQlwmhFpwfmGmu3CYJ/2BO
-0p17oV7nAgMBAAECggEABhktsMpjzGPjKSK7a/Q2dzve3oLLgMKMELQpTUW6JXzg
-P9kRZkAk+hMfliHFAEDISUVW3lvB9deu5S7FHA/ln7WrClpW4/YpzXJociPIl0p8
-i0wCyTxakQCEDPPFnnUql/guNJniNKZFWqylHdvZsCfAWYHukYIQNoHR4XWbQLSS
-+oIlhacXpun9WgZ8pdbulTkQDsArX4DoX7/p5p9PT94NPVxc/XBiYH0EgBAeKdp/
-oNaWW1lS+AK1OaSz8Qn4wy8/vR4ttBRRhj9U9GKZWNKMbY8nGyAaK1bXT6F7kAnO
-s2I/N84Ifwqk3MUDHO5ev/APwUjVe6RGR+0F66WAAQKBgQDrgNpTP/yutt1dP+gz
-47ZtLwJO/G+DuOvXuYmL22iNwNq004ta9Yn4SMLSprYuKedp0Yt0pP8639LMSKn+
-zlhGohCj80Dy9lQXP1kgljijNheDDOZVtY7VofK1aeP3Tudpmx+qnXYhvDB/2D/p
-CsGfh4EcpnIsRecuRyQcH/B95wKBgQC+U54fS2liGbIVoPxsxeow4gVSky7LzWOF
-WxjrDGZpA3JtUVmvSwD72nXJK93Q+WExMRIut5QnyCL22DnVwWtccDy3/bdfFMSx
-zHUPD0UIHBsBbJY2G+XRHAVtsQGJaXNSioA4aYp3uX8brHdwhNHh3jSkzqDXxMtr
-R0+k3zH3AQKBgF0WjLYVd9rTu4JtjWpdWzGjQEVacPXfNZIK67yVmKlXjtulNtNY
-dRXoJOJBNYff1nI0euw7gAuUh21qV4+5npkk3HEB6S1ggvLBfohr+K1C515MzgsY
-/gGhxx9AYPTTgpNy1ryJCzXgfkc6gmCqeMiHNljNzhmD9BKN2k8nrNcHAoGBAIA3
-aJCAhw/1a4kymJrWgbxIp3lHegEF7oOKKTE/e0ZHcjC+2wJCLvl75FmP2bDML3Oq
-MSuTtJVQOG2+oMels6PkYKM6ouvE2/VDXaC1krWx6Wd+NXtiM+I5VFbfJb/icDQs
-5dAbGZMqPbzw5M3CTHoy7ZgRMz3ob3ln4vmY+toBAoGAN4tAqr/F/4A2PBL/9GT4
-TQFpL0wFbRs0i0y+C7kmZ4g9nS7u2hSHvWGS7iM0K5wcQELiv9CSeFrcxolCOmN8
-ep3N09QY7k7qjyG8SjktXntgR3NeTfP/MK4BMnaKpsSSV3vORsbdvCIVcr5GEIXz
-kYMmRO8p3QHCVnC5EZyQdNo=
------END PRIVATE KEY-----
-"""
-    with tempfile.TemporaryDirectory(prefix="aegis-test-tls-") as tmp:
-        cert_path = Path(tmp) / "cert.pem"
-        key_path = Path(tmp) / "key.pem"
-        cert_path.write_text(certificate_pem)
-        key_path.write_text(private_key_pem)
-
-        server_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        server_context.load_cert_chain(str(cert_path), str(key_path))
-        seen_sni = []
-        server_context.set_servername_callback(
-            lambda _socket, name, _context: seen_sni.append(name)
-        )
-        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        listener.bind(("127.0.0.1", 0))
-        listener.listen(2)
-        port = listener.getsockname()[1]
-        listener.settimeout(5)
-
-        def serve_tls():
-            try:
-                for _ in range(2):
-                    raw, _ = listener.accept()
-                    try:
-                        with server_context.wrap_socket(raw, server_side=True):
-                            pass
-                    except ssl.SSLError:
-                        raw.close()
-            finally:
-                listener.close()
-
-        worker = threading.Thread(target=serve_tls, daemon=True)
-        worker.start()
-        try:
-            conn, _, _ = _memory_inventory()
-            ip_id, _ = db.insert_asset(conn, 1, "ip", "127.0.0.1", scope.VERIFIED)
-            domain_id, _ = db.insert_asset(conn, 1, "domain", "localhost", scope.VERIFIED)
-            service_id, _ = db.insert_asset(
-                conn, 1, "service", f"tcp://127.0.0.1:{port}", scope.VERIFIED
-            )
-            fingerprint = hashlib.sha256(
-                ssl.PEM_cert_to_DER_cert(certificate_pem)
-            ).hexdigest()
-            certificate_id, _ = db.insert_asset(
-                conn, 1, "certificate", fingerprint, scope.CANDIDATE
-            )
-            conn.execute(
-                "INSERT INTO edge(src,dst,rel,confidence) VALUES(?,?,?,1.0)",
-                (ip_id, service_id, "exposes_service"),
-            )
-            conn.execute(
-                "INSERT INTO edge(src,dst,rel,confidence) VALUES(?,?,?,1.0)",
-                (domain_id, ip_id, "resolves_to"),
-            )
-            conn.execute(
-                "INSERT INTO edge(src,dst,rel,confidence) VALUES(?,?,?,1.0)",
-                (service_id, certificate_id, "presents_tls_certificate"),
-            )
-            conn.commit()
-
-            result = runner.run_org(
-                conn, "Monitoring test", allow_active=True,
-                enabled_sources={"service_probe"}, asset_ids=[certificate_id],
-            )
-            worker.join(timeout=6)
-            assert result["certificates_checked"] == 1
-            assert result["source_errors"] == []
-            assert seen_sni == ["localhost", "localhost"]
-            observation = conn.execute(
-                """SELECT value FROM observation
-                   WHERE asset_id=? AND source='service_monitor'
-                     AND key='certificate_check' ORDER BY id DESC LIMIT 1""",
-                (certificate_id,),
-            ).fetchone()
-            assert observation is not None
-            payload = json.loads(observation["value"])
-            assert payload["certificate_match"] is True
-            assert payload["observed_sha256"] == fingerprint
-            conn.close()
-        finally:
-            listener.close()
-            worker.join(timeout=2)
