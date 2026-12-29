@@ -18,7 +18,7 @@
 | 2 — активная разведка | Частично | TLS/HTTP, bounded network scan, DNS brute opt-in, metadata-only HEAD crawler | Controlled-lab validation и оставшиеся активные адаптеры |
 | 3 — граф и история | Частично | Observation history, edges, change events, diff | Полноценные temporal graph queries, as-of snapshots и diff произвольных дат |
 | 4 — AI Analyst | Частично | Ollama agent, read-only tools, organisation-scoped IDs/citations, untrusted evidence handling | Claim-level grounding, факт/гипотеза с детерминированной проверкой, расширенные adversarial tests и local Ollama smoke test |
-| 5 — мониторинг и доставка | Частично | Passive domain/IP cadence: 1h/6h/24h, durable asset-scoped jobs, restart catch-up; active domain cadence | Active IP/service/certificate cadence, alerts, scheduled digest, UI и недельная проверка без вмешательства |
+| 5 — мониторинг и доставка | Частично | Passive domain/IP cadence: 1h/6h/24h, durable asset-scoped jobs, restart catch-up; opt-in Telegram/email/HTTPS-webhook alerts and scheduled digest outbox | Active IP/service/certificate cadence, notification UI/configuration, week-long unattended validation |
 | 6 — Risk Engine | Частично | NVD/EPSS/OSV layers, finding records, persisted risk assessments | Полная explainable risk model, evidence classes и lifecycle проверки |
 | 7 — baseline и аномалии | Частично | Organisation baseline timestamp, diff и change events | Robust statistics (median/MAD), anomaly rules и проверка на реальных временных рядах |
 | 8 — доступность | Частично | HTTP/TLS/DNS наблюдения и расписание для выбранных доменов | Отдельные availability time series, p50/p95, latency/degradation classes и проверка с нескольких точек |
@@ -27,7 +27,7 @@
 
 Устаревшие требования Docker/Postgres из исторической версии Phase 0 заменены на согласованную архитектуру SQLite/local-first/no Docker. Удалённые quota-bound сервисы (RDAP/RIPEstat/WHOIS/archive APIs и аналоги) не считаются обязательными пробелами реализации: актуальная стратегия использует проверяемые локальные snapshots и доступные открытые feeds.
 
-**Отдельный recovery-план в GitHub Issue #5:** 18/22 рабочих пунктов закрыты (81.8%); 8/8 критериев ремонтной серии выполнены (100%). Эти проценты относятся только к recovery-плану, а не к готовности всего продукта.
+**Отдельный recovery-план в GitHub Issue #5:** 19/22 рабочих пунктов закрыты (86.4%); 8/8 критериев ремонтной серии выполнены (100%). Эти проценты относятся только к recovery-плану, а не к готовности всего продукта.
 
 Последние слитые repair PR #6–#12 прошли CI: Python 3.11/3.12, compileall и frontend build. Это не заменяет clean-install, Ollama и real-network smoke validation на операторской машине.
 
@@ -223,8 +223,10 @@ PR #18 merged. GitHub Actions now verifies a fresh temporary SQLite database, `p
 
 ### Recovery documentation update (2026-12-29)
 
-Recovery Issue #5: 18/22 work items complete (81.8%); 8/8 repair acceptance checks complete. PR #19 reconciled architecture docs; PR #20 integrated AI.py passive domain monitoring; PR #21 added passive IP cadence with exact asset filtering. Active IP/service/certificate cadence, notifications/digests and remaining gap-analysis work are still open; product roadmap remains 0/11 fully accepted phases.
+Recovery Issue #5: 19/22 work items complete (86.4%); 8/8 repair acceptance checks complete. PR #19 reconciled architecture docs; PR #20 integrated AI.py passive domain monitoring; PR #21 added passive IP cadence with exact asset filtering; PR #25 added opt-in alerts and scheduled digests. Active IP/service/certificate cadence and remaining gap-analysis work are still open; product roadmap remains 0/11 fully accepted phases.
 
 Recovery update: PR #20 merged AI.py's passive domain monitoring into the durable SQLite scheduler and disabled direct passive LLM collection. Asset-scoped DNS PTR enrichment is now limited to selected/linked IPs. This completes the domain integration portion only; Phase 5 remains partial until IP/service/certificate cadence, alert delivery and scheduled digests are implemented and validated.
 
 Recovery update: PR #21 merged passive IP monitoring. IP schedules now use PTR DNS and local snapshot/feed enrichment restricted to the scheduled IP. This does not close the combined scheduler work item: active IP, service and certificate cadence remain unimplemented.
+
+Recovery update: PR #25 added the durable opt-in notification outbox, Telegram/email/HTTPS-webhook transports, retries and scheduled deterministic digests. The notification checklist item is complete; product Phase 5 remains partial until active IP/service/certificate cadence, notification configuration UI and unattended validation are complete.
