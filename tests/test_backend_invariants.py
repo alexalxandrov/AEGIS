@@ -214,6 +214,43 @@ class ScopeIndependentRiskTests(unittest.TestCase):
             evaluated["score"],
         )
 
+    def test_diff_save_persists_initial_risk_assessment_atomically(self):
+        asset_id, temporary_finding, observation_id = self._finding(
+            "automatic-risk.example", scope.CANDIDATE
+        )
+        self.connection.execute(
+            "DELETE FROM finding WHERE id=?", (temporary_finding,)
+        )
+        self.connection.commit()
+        event = {
+            "asset_id": asset_id,
+            "kind": "TLS_CERTIFICATE_CHANGE",
+            "severity": "high",
+            "text": "Certificate evidence changed.",
+            "obs": [observation_id],
+        }
+
+        created = diff.save(self.connection, [event])
+
+        self.assertEqual(len(created), 1)
+        finding_id = created[0]["finding_id"]
+        self.assertEqual(created[0]["risk_score"], created[0]["risk_level"] is not None and risk_engine.evaluate_finding(
+            self.connection, finding_id
+        )["score"])
+        row = self.connection.execute(
+            "SELECT finding_id,score,level FROM risk_assessment"
+        ).fetchone()
+        self.assertEqual(row["finding_id"], finding_id)
+        self.assertEqual(row["score"], created[0]["risk_score"])
+        self.assertEqual(row["level"], created[0]["risk_level"])
+
+        duplicate = diff.save(self.connection, [event])
+        self.assertEqual(duplicate, [])
+        self.assertEqual(
+            self.connection.execute("SELECT COUNT(*) FROM risk_assessment").fetchone()[0],
+            1,
+        )
+
     def test_boolean_observation_reference_is_not_evidence(self):
         _, finding_id, _ = self._finding("boolean.example", scope.CANDIDATE)
         self.connection.execute(
