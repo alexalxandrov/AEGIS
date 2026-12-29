@@ -9,6 +9,8 @@
 
 ### Фиксация прогресса на 2026-12-29
 
+PR #16 реализует единое исключение `OUT_OF_SCOPE` в passive collection, но CI на первой проверке выявил две ошибки в тестовых mock-обёртках CLI DNS. Функциональная приёмка пункта ниже остаётся незакрытой до повторного успешного CI Python 3.11/3.12, compileall и frontend build.
+
 **Формально закрыто: 0 из 11 фаз.** Ни одна фаза пока не прошла полностью свой критерий «Готово, когда» и необходимые эксплуатационные проверки. Это не означает отсутствие реализации: перечисленные ниже фазы имеют частично реализованные компоненты, но критерии приёмки остаются неполными.
 
 | Фаза | Статус | Что уже есть | Что мешает закрыть |
@@ -41,7 +43,7 @@
 - [ ] БД: `Organization`, `Seed`, `Asset`, `Observation`, `Edge`, `Finding`, `Task`, `SourceHealth`
 - [x] Durable SQLite task queue + per-domain schedule dispatcher; retry/backoff and lease recovery remain open
 - [ ] **Scope-ядро:** статусы `VERIFIED/CANDIDATE/THIRD_PARTY/OUT_OF_SCOPE`, отказ запуска active-щупальца вне `VERIFIED`, журнал действий
-- [x] `OUT_OF_SCOPE` hard filter для passive и active target-level collection: Engine, Runner, DNS history, Certificate Intelligence, BGP RIS и CLI DNS; `CANDIDATE`/`THIRD_PARTY` остаются passive-enrichable
+- [ ] `OUT_OF_SCOPE` hard filter для passive и active target-level collection: Engine, Runner, DNS history, Certificate Intelligence, BGP RIS и CLI DNS; `CANDIDATE`/`THIRD_PARTY` остаются passive-enrichable (PR #16; ждёт зелёного CI)
 - [ ] Реестр источников: лимиты, ToS/лицензия, health-check; **проверка, какие бесплатные источники реально работают сейчас**
 - [ ] Контракт `Tentacle` + пустой пример
 
