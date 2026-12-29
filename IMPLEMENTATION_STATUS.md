@@ -313,6 +313,15 @@ The seven root-level files named like `<sqlite3.Connection object at ...>` were 
 The concept's strict no-resource-content rule takes precedence over the older contradictory paragraph that proposed storing raw HTML. PR #10 is merged: crawler uses same-origin sitemap/robots URL inventory and HEAD-only page checks; runner persists structured status/header observations with no page-body findings or raw HTML evidence. Regression tests cover body non-access, cookie exclusion, same-origin/scheme redirect rules and VERIFIED scope. CI passed on Python 3.11/3.12 and frontend build.
 
 
-### Monitoring scheduler MVP (PR #11 in progress)
+### Merged into main — persistent monitoring cadence
 
-A durable per-domain schedule is being added to SQLite with `critical/high/standard` cadence tiers (1h/6h/24h). Due schedules create asset-scoped durable scan jobs; the API process dispatches them and catches up after restart. Passive is default (CT/DNS/email-policy); active is explicit opt-in and requires VERIFIED. This MVP is domain-only and does not include alert delivery or scheduled digests until PR #11 passes CI and is merged.
+PR #11 was merged as `92b99188c06028be379a166616325fb50509f005`.
+
+- SQLite stores one monitoring schedule per domain asset with `critical` (1h), `high` (6h) and `standard` (24h) cadence tiers.
+- The API process atomically dispatches due schedules into durable, asset-scoped `scan_run` jobs and advances `next_run_at` in the same transaction.
+- Overlapping queued/running scans for one asset are not dispatched; overdue schedules are picked up after API restart.
+- Passive CT/DNS/email-policy collection is the default. Active HTTP/TLS and metadata-only HEAD crawler require explicit opt-in, current `VERIFIED` scope and no exclusions.
+- Runner and diff are restricted to the selected domain asset; other inventory assets are not crawled by the scheduled job.
+- Python tests on Python 3.11 and 3.12, compileall and frontend build passed for the merged PR.
+
+Known boundaries: only domain assets are supported; the global `AI.py` cycle is not yet unified with the scheduler; alert delivery and scheduled digests are not implemented. The monitoring roadmap remains incomplete.
