@@ -307,3 +307,7 @@ select every log without considering storage, bandwidth and operator terms.
 ### SQLite artefact cleanup (2026-12-29)
 
 The seven root-level files named like `<sqlite3.Connection object at ...>` were inspected before removal. Five non-empty files (172,032 bytes each) had the same Git blob SHA; the SQLite database was structurally valid and all 23 tables had zero rows, including assets, observations, findings and action logs. The other two files were zero-byte placeholders. No observations or other user records were present in these artefacts. They were removed from the tracked repository in a dedicated cleanup PR; the historical blobs remain recoverable through Git history.
+
+### Crawler policy gap (next repair block)
+
+The concept's strict no-resource-content rule takes precedence over an older contradictory crawler paragraph that proposed storing raw HTML. PR #10 implements a same-origin sitemap/robots URL inventory and HEAD-only page checks. Runner persists structured status/header observations and no per-page HTML findings or evidence. Regression tests cover body non-access, cookie exclusion, external redirects and VERIFIED scope. This item remains pending until PR #10 passes CI and is merged.

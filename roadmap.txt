@@ -52,7 +52,7 @@
 - [ ] Почтовая политика (MX/SPF/DKIM/DMARC/MTA-STS)
 - [ ] Облачные кандидаты: проверка публичности корня без скачивания
 - [ ] Lookalike-домены (генерация + DNS + CT)
-- [ ] Краулер (минимальный, вежливый)
+- [ ] Краулер metadata-only: same-origin sitemap/robots URLs, HEAD, status + allowlist headers; без GET/HTML/body/cookies/query values
 - [ ] Хранилище доказательств (сжатие, хэш, срок хранения)
 - [ ] Честный User-Agent, rate-limit на хост, фиксированный исходящий IP
 

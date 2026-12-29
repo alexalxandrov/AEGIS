@@ -57,20 +57,42 @@ class TestDNSTentacle(unittest.TestCase):
 
 
 class TestCrawlerTentacle(unittest.TestCase):
-    def test_run_returns_page_records(self):
+    def test_run_returns_head_metadata_without_reading_page_body(self):
         engine = DummyEngine()
         tentacle = CrawlerTentacle(engine)
-        with patch("aegis.tentacles.crawler.httpx.Client") as mock_client:
-            mock_response = MagicMock()
-            mock_response.status_code = 200
-            mock_response.iter_bytes.return_value = iter([])
-            mock_response.text = "<html></html>"
-            mock_response.headers = {"content-type": "text/html"}
-            mock_client.return_value.__enter__.return_value = mock_response
-            with patch("aegis.tentacles.crawler.urljoin", return_value="http://example.com/") as _:
-                with patch("aegis.tentacles.crawler.BeautifulSoup", return_value=MagicMock()) as _:
-                    result = tentacle.run("http://example.com/")
-                    self.assertIsInstance(result, dict)
+        robots_response = MagicMock()
+        robots_response.status_code = 200
+        robots_response.text = "User-agent: *\\nAllow: /"
+        sitemap_response = MagicMock()
+        sitemap_response.status_code = 200
+        sitemap_response.text = (
+            "<urlset><url><loc>http://example.com/</loc></url></urlset>"
+        )
+        head_response = MagicMock()
+        head_response.status_code = 200
+        head_response.headers = {
+            "content-type": "text/html",
+            "content-length": "100",
+        }
+        head_response.__enter__.return_value = head_response
+        head_response.__exit__.return_value = False
+        client = MagicMock()
+        client.__enter__.return_value = client
+        client.__exit__.return_value = False
+        client.get.side_effect = [robots_response, sitemap_response]
+        client.stream.return_value = head_response
+
+        with patch(
+            "aegis.tentacles.crawler.httpx.Client", return_value=client
+        ):
+            result = tentacle.run("http://example.com/")
+
+        self.assertIsInstance(result, dict)
+        self.assertEqual(result["crawler_pages_count"], 1)
+        self.assertEqual(result["crawler_mode"], "head_only")
+        self.assertFalse(result["crawler_content_downloaded"])
+        client.stream.assert_called_once_with("HEAD", "http://example.com/")
+        self.assertEqual(result["crawler_page_1_metadata"]["content-length"], "100")
 
     def test_health_returns_healthy_on_valid_config(self):
         engine = DummyEngine()
