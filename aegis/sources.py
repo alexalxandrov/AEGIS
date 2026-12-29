@@ -185,6 +185,20 @@ REGISTRY: List[Dict[str, Any]] = [
         "capabilities": ["same-origin-links", "bounded-html-evidence"],
         "meta": {"check": "operator-selected"},
     },
+    {
+        "name": "TCP service reachability", "category": "probe", "mode": "active",
+        "requires_key": 0, "url": "",
+        "license_note": "One TCP connect to an explicitly VERIFIED service asset whose parent IP is also VERIFIED; no application payload is sent",
+        "capabilities": ["exact-ip-port", "tcp-connect", "parent-scope-gate"],
+        "meta": {"collector": "service_tcp", "requires_verified_service_and_parent_ip": True},
+    },
+    {
+        "name": "Certificate expiry assessment", "category": "certificate-intelligence",
+        "mode": "local", "requires_key": 0, "url": "",
+        "license_note": "Local evaluation of stored TLS certificate not_after metadata; no target connection is made",
+        "capabilities": ["expiry-buckets", "expired", "expires-within-30-days"],
+        "meta": {"collector": "certificate_expiry", "network_per_asset": False},
+    },
 ]
 
 
@@ -416,11 +430,15 @@ def check_source(source: Dict[str, Any], timeout: float = 8.0) -> tuple[bool, st
             return (True, f"{len(tools)} local OSS tools available") if tools else (False, "no optional reconnaissance binaries installed locally")
         except Exception as exc:
             return False, f"{type(exc).__name__}: {str(exc)[:160]}"
+    if name == "Certificate expiry assessment":
+        return True, "stored certificate metadata evaluator available; no target connection sent"
     if str(source.get("mode") or "passive") == "active":
         # Active source health is strictly local capability detection. Never
         # connect to an operator target or send a probe from this code path.
         if name == "HTTP/TLS probes":
             return True, "Python HTTP/TLS probe modules available; no target request sent"
+        if name == "TCP service reachability":
+            return True, "Python socket TCP-connect capability available; no target connection sent"
         if name == "Network scan":
             available = [tool for tool in ("naabu", "nmap") if shutil.which(tool)]
             return (
