@@ -1572,35 +1572,78 @@ def run_org(
     # never opens a connection to target hosts; the only network fetch is the
     # public certificate SHA-1 blacklist (cached for ten minutes).
     if real_sources and _source_enabled(enabled_sources, "sslbl_cert"):
-        tls_rows = conn.execute(
-            """SELECT a.id AS asset_id,a.value AS asset_value,o.id AS observation_id,o.value
-               FROM observation o
-               JOIN asset a ON a.id=o.asset_id
-               WHERE a.org_id=? AND a.kind='domain'
-                 AND UPPER(COALESCE(a.scope,'CANDIDATE')) <> 'OUT_OF_SCOPE'
-                 AND o.source='web' AND o.key='tls'
-               ORDER BY o.id DESC""",
-            (org_id,),
-        ).fetchall()
         latest_by_asset = {}
-        for row in tls_rows:
-            asset_key = int(row["asset_id"])
-            if asset_key in latest_by_asset:
-                continue
-            try:
-                tls_payload = json.loads(row["value"] or "{}")
-            except (TypeError, json.JSONDecodeError):
-                continue
-            fingerprint = str(
-                tls_payload.get("sha1_fingerprint") or ""
-            ).strip().lower()
-            if re.fullmatch(r"[a-f0-9]{40}", fingerprint):
-                latest_by_asset[asset_key] = {
-                    "asset_id": asset_key,
-                    "asset_value": str(row["asset_value"]),
-                    "observation_id": int(row["observation_id"]),
-                    "fingerprint": fingerprint,
-                }
+
+        def add_certificate_evidence(asset_id, asset_value, observation_id, fingerprint, asset_kind):
+            asset_key = int(asset_id)
+            normalized = str(fingerprint or "").strip().lower()
+            if asset_key in latest_by_asset or not re.fullmatch(r"[a-f0-9]{40}", normalized):
+                return
+            latest_by_asset[asset_key] = {
+                "asset_id": asset_key,
+                "asset_value": str(asset_value),
+                "observation_id": int(observation_id) if observation_id is not None else 0,
+                "fingerprint": normalized,
+                "asset_kind": asset_kind,
+            }
+
+        selected_ids = None
+        if asset_ids is not None:
+            selected_ids = sorted({
+                int(value) for value in asset_ids
+                if isinstance(value, int) and not isinstance(value, bool) and value > 0
+            })
+        if selected_ids is None or selected_ids:
+            domain_filter = ""
+            params = [org_id]
+            if selected_ids is not None:
+                placeholders = ",".join("?" for _ in selected_ids)
+                domain_filter = f" AND a.id IN ({placeholders})"
+                params.extend(selected_ids)
+            tls_rows = conn.execute(
+                f"""SELECT a.id AS asset_id,a.value AS asset_value,o.id AS observation_id,o.value
+                    FROM observation o
+                    JOIN asset a ON a.id=o.asset_id
+                    WHERE a.org_id=? AND a.kind='domain'
+                      AND UPPER(COALESCE(a.scope,'CANDIDATE')) <> 'OUT_OF_SCOPE'
+                      AND o.source='web' AND o.key='tls'{domain_filter}
+                    ORDER BY o.id DESC""",
+                params,
+            ).fetchall()
+            for row in tls_rows:
+                try:
+                    tls_payload = json.loads(row["value"] or "{}")
+                except (TypeError, json.JSONDecodeError):
+                    continue
+                add_certificate_evidence(
+                    row["asset_id"], row["asset_value"], row["observation_id"],
+                    tls_payload.get("sha1_fingerprint") if isinstance(tls_payload, dict) else None,
+                    "domain",
+                )
+
+            certificate_filter = ""
+            cert_params = [org_id]
+            if selected_ids is not None:
+                placeholders = ",".join("?" for _ in selected_ids)
+                certificate_filter = f" AND a.id IN ({placeholders})"
+                cert_params.extend(selected_ids)
+            certificate_rows = conn.execute(
+                f"""SELECT a.id AS asset_id,a.value AS asset_value,o.id AS observation_id
+                    FROM asset a
+                    LEFT JOIN observation o
+                      ON o.asset_id=a.id AND o.source='certificate'
+                     AND o.key='sha1_fingerprint'
+                    WHERE a.org_id=? AND a.kind='certificate_sha1'
+                      AND UPPER(COALESCE(a.scope,'THIRD_PARTY')) <> 'OUT_OF_SCOPE'
+                      {certificate_filter}
+                    ORDER BY o.id DESC""",
+                cert_params,
+            ).fetchall()
+            for row in certificate_rows:
+                add_certificate_evidence(
+                    row["asset_id"], row["asset_value"], row["observation_id"],
+                    row["asset_value"], "certificate_sha1",
+                )
 
         if not latest_by_asset:
             total_stats["sslbl_cert_skipped"] = "no stored TLS certificate fingerprints"
