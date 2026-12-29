@@ -1772,7 +1772,9 @@ def run_org(
                     store.edge(
                         conn, certificate_id, feed_id,
                         "listed_in_sslbl_certificate_blacklist",
-                        confidence=0.95, obs_ids=match_evidence_ids,
+                        confidence=0.95,
+                        obs_ids=([int(evidence["observation_id"])] if evidence["observation_id"] else [])
+                        + match_evidence_ids,
                     )
                     if evidence.get("asset_kind") == "domain":
                         store.edge(
