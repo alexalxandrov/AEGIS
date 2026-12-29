@@ -40,8 +40,8 @@ def _schedule_worker_retry(c, task_id: int, run_id: int, lease_token: str, error
     now = time.time()
     row = c.execute(
         """SELECT attempts,max_attempts FROM task
-           WHERE id=? AND status='running' AND lease_token=?""",
-        (int(task_id), str(lease_token)),
+           WHERE id=? AND status='running' AND lease_token=? AND lease_until>=?""",
+        (int(task_id), str(lease_token), now),
     ).fetchone()
     if row is None or int(row["attempts"] or 0) >= int(row["max_attempts"] or 1):
         return False
@@ -50,8 +50,11 @@ def _schedule_worker_retry(c, task_id: int, run_id: int, lease_token: str, error
     changed = c.execute(
         """UPDATE task SET status='queued',run_after=?,error=?,finished=NULL,
            lease_until=NULL,heartbeat_at=NULL,lease_token=NULL
-           WHERE id=? AND status='running' AND lease_token=?""",
-        (run_after, f"retry scheduled: {type(error).__name__}: {error}"[:1000], int(task_id), str(lease_token)),
+           WHERE id=? AND status='running' AND lease_token=? AND lease_until>=?""",
+        (
+            run_after, f"retry scheduled: {type(error).__name__}: {error}"[:1000],
+            int(task_id), str(lease_token), now,
+        ),
     ).rowcount
     if not changed:
         return False
@@ -87,7 +90,8 @@ def _lease_heartbeat_loop(task_id: int, run_id: int, lease_token: str, stop_even
         try:
             heartbeat_conn = _conn()
             if not db.heartbeat_task(
-                heartbeat_conn, task_id, lease_token, lease_seconds=TASK_LEASE_SECONDS
+                heartbeat_conn, task_id, lease_token,
+                lease_seconds=TASK_LEASE_SECONDS, commit=False,
             ):
                 lost_event.set()
                 log.warning("scan_worker_lease_lost run_id=%s task_id=%s", run_id, task_id)
@@ -98,7 +102,20 @@ def _lease_heartbeat_loop(task_id: int, run_id: int, lease_token: str, stop_even
                    WHERE run_id=? AND status='running'""",
                 (now, now + TASK_LEASE_SECONDS, lease_token, int(run_id)),
             )
+            # The parent task and its active source rows move together.
             heartbeat_conn.commit()
+        except sqlite3.OperationalError as exc:
+            if _is_transient_worker_error(exc):
+                # Do not abandon a still-valid lease because SQLite was
+                # briefly busy. The next heartbeat retries before expiry.
+                log.warning(
+                    "scan_worker_heartbeat_retry run_id=%s task_id=%s error=%s",
+                    run_id, task_id, type(exc).__name__,
+                )
+                continue
+            lost_event.set()
+            log.exception("scan_worker_heartbeat_failed run_id=%s task_id=%s", run_id, task_id)
+            return
         except Exception:
             lost_event.set()
             log.exception("scan_worker_heartbeat_failed run_id=%s task_id=%s", run_id, task_id)
