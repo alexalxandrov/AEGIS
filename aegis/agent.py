@@ -614,7 +614,8 @@ class UnifiedOllamaAgent:
             + str(question or "Проведи очередной цикл пассивной разведки и мониторинга.")[:4000]
             + "\n\nСамостоятельно используй подходящие инструменты. После получения результатов "
             "верни итог строго JSON без Markdown: "
-            "{\"claims\":[{\"text\":\"одно отдельное утверждение\",\"kind\":\"fact или hypothesis\",\"cites\":[\"obs:123\"]}],\"insufficient\":false}. "
+            "{\"claims\":[{\"text\":\"одно отдельное утверждение\",\"kind\":\"fact\",\"cites\":[\"obs:123\"]}],\"insufficient\":false}. "
+            "Поле kind должно быть строго fact либо hypothesis. "
             "Каждое фактическое утверждение оформляй отдельным claim и указывай только реальные "
             "citation IDs из его собственных доказательств. Не объединяй ссылки разных утверждений. "
             "Если доказательств для утверждения нет, не включай его в claims; при нехватке данных "
@@ -674,7 +675,7 @@ class UnifiedOllamaAgent:
         if not final_text:
             messages.append({
                 "role": "user",
-                "content": "Лимит вызовов инструментов достигнут. Верни промежуточный ответ строго JSON без Markdown: {\"claims\":[{\"text\":\"одно утверждение\",\"kind\":\"fact или hypothesis\",\"cites\":[\"asset:1\"]}],\"insufficient\":true}. Не включай утверждения без собственных проверяемых citation IDs и не заявляй о невыполненных проверках.",
+                "content": "Лимит вызовов инструментов достигнут. Верни промежуточный ответ строго JSON без Markdown: {\"claims\":[{\"text\":\"одно утверждение\",\"kind\":\"fact\",\"cites\":[\"asset:1\"]}],\"insufficient\":true}. Поле kind должно быть строго fact либо hypothesis. Не включай утверждения без собственных проверяемых citation IDs и не заявляй о невыполненных проверках.",
             })
             response = self._chat(messages)
             final_text = str((response.get("message") or {}).get("content") or "").strip()
