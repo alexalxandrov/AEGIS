@@ -316,8 +316,8 @@ def do_scan(org, hours=48, use_llm=True, limit=300, brute=False, active=False):
             connection, org, limit=limit, brute=brute,
             allow_active=active, wb=True, real_sources=True,
         )
-        # A regular scan is passive. Active probes are explicitly operator-selected;
-        # scope labels are informational and do not gate the collection.
+        # Active mode is an explicit operator choice. The runner independently
+        # rechecks VERIFIED scope and exclusions for every active target.
         if active:
             result["active"] = runner.probe_org(
                 connection, org, enabled_sources={"http_tls", "network_scan"}
