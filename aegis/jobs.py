@@ -181,6 +181,8 @@ def create_monitoring_schedule(
                 action="schedule_active",
             )
         except scope.ScopeDenied as exc:
+            # Persist the denied scheduling attempt in the caller's audit log.
+            c.commit()
             raise ValueError(f"active monitoring is not authorized: {exc}") from exc
 
     interval_seconds = MONITORING_CADENCES[tier]
