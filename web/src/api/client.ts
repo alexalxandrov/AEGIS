@@ -20,6 +20,7 @@ import type {
   SourceRegistry,
   SystemInfo,
   OllamaStatus,
+  MonitoringSchedule,
 } from "./types";
 
 export class ApiError extends Error {
@@ -120,6 +121,16 @@ export const api = {
     request<DiffResult>(`/api/orgs/${orgId}/diff?hours=${hours}`),
   baseline: (orgId: number) =>
     request<{ baselined: number }>(`/api/orgs/${orgId}/baseline`, { method: "POST" }),
+  listMonitoringSchedules: (orgId: number) =>
+    request<MonitoringSchedule[]>(`/api/orgs/${orgId}/monitoring-schedules`),
+  createMonitoringSchedule: (assetId: number, body: { cadence_tier: string; mode: string }) =>
+    request<MonitoringSchedule>(`/api/assets/${assetId}/monitoring-schedule`, {
+      method: "POST", body: JSON.stringify(body),
+    }),
+  deleteMonitoringSchedule: (assetId: number) =>
+    request<{ deleted: boolean; asset_id: number }>(
+      `/api/assets/${assetId}/monitoring-schedule`, { method: "DELETE" },
+    ),
   compareScans: (orgId: number, a: number, b: number) =>
     request<ScanCompare>(`/api/orgs/${orgId}/scans/compare?a=${a}&b=${b}`),
 
