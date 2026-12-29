@@ -384,7 +384,7 @@ The concept, README and run guide distinguish the current implementation from hi
 - PR #17: passive `OUT_OF_SCOPE` enforcement in generic Engine and unified Runner; regression tests and CI passed.
 - PR #18: fresh SQLite install and loopback API health smoke test in CI without Docker; Python tests, compileall and frontend build passed.
 - PR #19: concept/README/RUN/implementation status reconciled with SQLite/local-first/no-Docker architecture and current scheduler boundaries.
-- Recovery issue #5 now records 21/22 work items complete (95.5%) and 8/8 repair acceptance criteria complete. One item remains: service/certificate cadence pending a canonical verified-parent asset contract. Recovery counters do not imply product-phase completion.
+- Recovery issue #5 now records 22/22 work items complete (100%) and 8/8 repair acceptance criteria complete. PR #39 implements TCP service and certificate cadence with explicit VERIFIED service/IP parents and a real asset-scoped runner. Recovery counters do not imply product-phase completion; product roadmap acceptance remains 0/11.
 
 ## AI scheduler integration (2026-12-29)
 
@@ -454,3 +454,14 @@ See `docs/GAP_ANALYSIS_2026-12-29.md` for the evidence-based subsystem review an
 - Lightweight profile was conditional in recovery issue; no confirmed requirement was found, so the full local-first passive profile remains canonical.
 
 Recovery counters must not be conflated with roadmap completion. Formal product roadmap remains 0/11 phases accepted.
+
+
+## Service and certificate monitoring (PR #39)
+
+- TCP service assets are materialized from actual open-port results as canonical `tcp://host:port` identities and linked to the exact parent IP with `exposes_service`.
+- Service and certificate schedules use the existing durable SQLite dispatcher and scan queue. Service and certificate schedules are active-only.
+- Scheduling requires a VERIFIED service and exactly one VERIFIED parent IP. Certificate scheduling additionally requires exactly one presenting service endpoint. The runner repeats both scope and exclusion checks immediately before the probe.
+- Service checks perform a real bounded TCP connection. Known TLS ports are inspected with a real TLS handshake; normal certificate validation is attempted first, and an invalid certificate is explicitly marked invalid while a second connection retrieves its fingerprint for evidence.
+- Certificate checks compare the observed SHA-256 fingerprint with the selected certificate asset. SNI is taken only from exactly one VERIFIED domain linked to the parent IP; otherwise no hostname is inferred.
+- The Monitoring page now exposes schedule creation/list/removal. UDP service scheduling is not enabled.
+- CI runs real loopback TCP and TLS integration tests, Python compilation/tests and frontend production build. No public or third-party targets were probed. Operator-host/live-target validation and the week-long unattended soak remain unclaimed.

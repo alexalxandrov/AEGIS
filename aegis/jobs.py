@@ -159,7 +159,7 @@ def create_monitoring_schedule(
     mode: str = "passive",
     now: float | None = None,
 ) -> dict:
-    """Create or update a durable schedule for one explicitly selected domain or IP asset."""
+    """Create a durable schedule for one explicitly selected asset."""
     tier = str(cadence_tier or "").strip().lower()
     scan_mode = str(mode or "").strip().lower()
     if tier not in MONITORING_CADENCES:
@@ -173,28 +173,63 @@ def create_monitoring_schedule(
     if asset is None:
         raise ValueError("asset not found in organization")
     asset_kind = str(asset["kind"] or "").lower()
-    if asset_kind not in {"domain", "ip"}:
-        raise ValueError("per-asset monitoring currently supports domain and IP assets only")
-    if scan_mode == "active":
+
+    if asset_kind in {"service", "certificate"}:
+        if scan_mode != "active":
+            raise ValueError("service and certificate monitoring requires active mode")
+        if asset_kind == "service":
+            service_id = int(asset_id)
+        else:
+            service_parents = c.execute(
+                """SELECT s.id FROM edge e JOIN asset s ON s.id=e.src
+                   WHERE e.dst=? AND e.rel='presents_tls_certificate'
+                     AND s.org_id=? AND s.kind='service'""",
+                (int(asset_id), int(org_id)),
+            ).fetchall()
+            if len(service_parents) != 1:
+                raise ValueError("certificate must have exactly one presenting service endpoint")
+            service_id = int(service_parents[0]["id"])
+        ip_parents = c.execute(
+            """SELECT p.id FROM edge e JOIN asset p ON p.id=e.src
+               WHERE e.dst=? AND e.rel='exposes_service'
+                 AND p.org_id=? AND p.kind='ip'""",
+            (service_id, int(org_id)),
+        ).fetchall()
+        if len(ip_parents) != 1:
+            raise ValueError("service must have exactly one parent IP endpoint")
         try:
             scope.require_active(
-                c,
-                int(asset_id),
-                ai_decision="monitoring_schedule",
-                action="schedule_active",
+                c, service_id, ai_decision="monitoring_schedule",
+                action="schedule_service_active",
+            )
+            scope.require_active(
+                c, int(ip_parents[0]["id"]), ai_decision="monitoring_schedule",
+                action="schedule_service_parent_active",
             )
         except scope.ScopeDenied as exc:
-            # Persist the denied scheduling attempt in the caller's audit log.
             c.commit()
             raise ValueError(f"active monitoring is not authorized: {exc}") from exc
+        source_names = ["service_probe"]
+    elif asset_kind in {"domain", "ip"}:
+        if scan_mode == "active":
+            try:
+                scope.require_active(
+                    c, int(asset_id), ai_decision="monitoring_schedule",
+                    action="schedule_active",
+                )
+            except scope.ScopeDenied as exc:
+                c.commit()
+                raise ValueError(f"active monitoring is not authorized: {exc}") from exc
+        source_names = (
+            MONITORING_ACTIVE_SOURCES if scan_mode == "active" and asset_kind == "domain"
+            else MONITORING_IP_ACTIVE_SOURCES if scan_mode == "active" and asset_kind == "ip"
+            else MONITORING_IP_PASSIVE_SOURCES if asset_kind == "ip"
+            else MONITORING_PASSIVE_SOURCES
+        )
+    else:
+        raise ValueError("monitoring supports domain, IP, service and certificate assets")
 
     interval_seconds = MONITORING_CADENCES[tier]
-    source_names = (
-        MONITORING_ACTIVE_SOURCES if scan_mode == "active" and asset_kind == "domain"
-        else MONITORING_IP_ACTIVE_SOURCES if scan_mode == "active" and asset_kind == "ip"
-        else MONITORING_IP_PASSIVE_SOURCES if asset_kind == "ip"
-        else MONITORING_PASSIVE_SOURCES
-    )
     current = time.time() if now is None else float(now)
     c.execute(
         """INSERT INTO monitoring_schedule(
@@ -222,7 +257,6 @@ def create_monitoring_schedule(
         "SELECT * FROM monitoring_schedule WHERE asset_id=?", (int(asset_id),)
     ).fetchone()
     return dict(row)
-
 
 def list_monitoring_schedules(c, org_id: int) -> list[dict]:
     rows = c.execute(
@@ -291,7 +325,7 @@ def dispatch_due_schedules(
                 source_names = json.loads(row["sources_json"] or "[]")
             except (TypeError, ValueError):
                 source_names = []
-            if row["asset_kind"] not in {"domain", "ip"} or not source_names:
+            if row["asset_kind"] not in {"domain", "ip", "service", "certificate"} or not source_names:
                 c.execute(
                     "UPDATE monitoring_schedule SET enabled=0,updated=? WHERE id=?",
                     (current, row["id"]),
@@ -555,7 +589,7 @@ def execute_run(run_id: int):
                             for item in source_errors
                         )
                     for source_name in srcs:
-                        if source_name in ("http_tls", "nuclei", "naabu", "httpx", "dns_brute", "crawler", "network_scan"):
+                        if source_name in ("http_tls", "nuclei", "naabu", "httpx", "dns_brute", "crawler", "network_scan", "service_probe"):
                             continue
                         if source_name in skipped_sources:
                             _task_status(c, run_id, source_name, "skipped", "no matching CPE assets")
@@ -569,7 +603,7 @@ def execute_run(run_id: int):
                     stats["partial"] = True
                     stats["errors"].append(f"runner:{type(e).__name__}:{e}")
                     for source_name in srcs:
-                        if source_name not in ("http_tls", "network_scan", "dns_brute", "crawler"):
+                        if source_name not in ("http_tls", "network_scan", "dns_brute", "crawler", "service_probe"):
                             _task_status(c, run_id, source_name, "failed", type(e).__name__)
                 _set_stage(c, run_id, "passive_done")
 
@@ -578,7 +612,7 @@ def execute_run(run_id: int):
 
             # Active probes run only when explicitly selected by the operator.
             # runner.probe_org re-checks VERIFIED scope for every target.
-            active_sources = [name for name in ("http_tls", "network_scan", "dns_brute", "crawler") if name in srcs]
+            active_sources = [name for name in ("http_tls", "network_scan", "dns_brute", "crawler", "service_probe") if name in srcs]
             if mode in ("active", "full") and active_sources:
                 for source_name in active_sources:
                     _task_status(c, run_id, source_name, "running")
@@ -655,7 +689,7 @@ def execute_run(run_id: int):
             integrated = {
                 "crt.sh", "dns", "email_policy", "local_ip2asn", "local_rir_stats", "local_geoip", "sslbl_cert",
                 "nvd", "gov_advisories", "vuln_intel", "osv_packages", "public_feeds",
-                "http_tls", "network_scan", "dns_brute", "crawler",
+                "http_tls", "network_scan", "dns_brute", "crawler", "service_probe",
             }
             for source_name in srcs:
                 if source_name not in integrated:

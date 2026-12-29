@@ -158,7 +158,7 @@ PR #28 adds active IP cadence using only the `network_scan` source.
 - Active IP schedules require `VERIFIED` at schedule creation and re-check the scope immediately before execution.
 - The active runner uses only IP asset IDs present in the run's `asset_ids`. A domain-scoped schedule cannot fan out to other IPs in the organisation.
 - Passive domain/IP schedules remain supported; active domain schedules use HTTP/TLS metadata and the HEAD-only crawler.
-- The scheduler still rejects `service` and certificate-asset schedules. There is no canonical service asset identity/parent relation, and a certificate fingerprint alone is not a safe probe target. Certificate monitoring must resolve an explicit VERIFIED endpoint parent and define passive-versus-active semantics before it can be scheduled.
+- At the PR #28 snapshot, the scheduler rejected `service` and certificate-asset schedules because no canonical service identity/parent relation existed. PR #39 now implements the contract described in section 9 below; this historical gap is closed for TCP endpoints.
 - Regression tests cover active IP authorization, dispatch and exact runner filtering. CI for PR #28 passed Python 3.11/3.12, compileall and frontend build.
 
 ## 7. Notifications and operational acceptance
@@ -179,5 +179,24 @@ Remaining operational gaps:
 - Active IP cadence is merged, VERIFIED-gated and restricted to exact selected IP IDs.
 - The lightweight profile was not confirmed as a product requirement and is deferred by decision.
 - The repository-backed gap analysis is complete as an analysis deliverable; the technical gaps listed above remain implementation work.
-- The only remaining recovery checklist item is service/certificate cadence, pending a defined parent-asset model and explicit runner contract. This is not marked complete by documentation alone.
+- PR #39 subsequently closed the service/certificate cadence recovery item with a canonical TCP service identity, VERIFIED parent-IP contract and real asset-scoped TCP/TLS runner. Recovery Issue #5 is now 22/22; this does not close the remaining scheduler lease/retry gaps.
 - Formal product roadmap acceptance remains 0/11 phases. No live-target, live-delivery, Ollama-host or week-long soak validation is claimed.
+
+
+## 9. Service and certificate cadence (implemented in PR #39)
+
+### Implemented and tested
+
+- Open TCP ports returned by the existing bounded network scanner become canonical `service` assets (`tcp://host:port`) linked from the exact scanned IP with `exposes_service`. UDP results are not promoted to schedulable services.
+- The operator must explicitly mark the service and its single parent IP `VERIFIED`. Service schedule creation and every execution re-check both assets and exclusions.
+- A service check opens a real bounded TCP connection. Known TLS ports perform a real TLS handshake; the normal trust store is tried first. If validation fails, the result remains invalid and a second handshake is used only to retrieve the peer certificate fingerprint.
+- The service's observed SHA-256 certificate fingerprint becomes a certificate asset connected by `presents_tls_certificate`. A certificate schedule is allowed only when exactly one service endpoint presents it and that service has exactly one VERIFIED parent IP.
+- Certificate monitoring connects to that exact service endpoint, retains the endpoint port and compares the observed SHA-256 fingerprint with the selected certificate asset. SNI is used only when exactly one VERIFIED domain has a `resolves_to` edge to the parent IP; otherwise the probe uses the IP identity and does not invent a hostname.
+- The API and Monitoring UI expose durable schedule creation, listing and removal. The runner uses the existing durable job queue and exact selected asset ID.
+
+### Verification boundary
+
+- CI includes real loopback TCP and TLS servers; the tests exercise the actual socket/TLS code, SNI propagation, fingerprint retrieval/comparison, schedule dispatch and VERIFIED parent checks.
+- No external or third-party target was probed during implementation.
+- UDP service monitoring, operator-host live validation and a week-long unattended soak remain outside this implementation. Scan worker lease/heartbeat/retry recovery remains a separate open gap.
+

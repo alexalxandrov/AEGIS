@@ -287,6 +287,123 @@ def _inventory_asset_rows(
     ).fetchall()
 
 
+
+def _run_service_monitoring(conn, org_id: int, asset_ids: list[int] | None) -> dict:
+    """Run real TCP/TLS checks for explicitly selected, VERIFIED service endpoints."""
+    import json
+    from .tentacles.tls import probe_service
+
+    stats = {"services_checked": 0, "certificates_checked": 0, "obs_new": 0, "assets_new": 0, "source_errors": []}
+    if not asset_ids:
+        return stats
+    selected = sorted({int(value) for value in asset_ids})
+    placeholders = ",".join("?" for _ in selected)
+    targets = conn.execute(
+        f"""SELECT id,kind,value FROM asset
+            WHERE org_id=? AND id IN ({placeholders})
+              AND kind IN ('service','certificate')""",
+        [org_id, *selected],
+    ).fetchall()
+    for target in targets:
+        target_id, target_kind = int(target["id"]), str(target["kind"])
+        if target_kind == "service":
+            service_id = target_id
+            expected_fingerprint = None
+        else:
+            parents = conn.execute(
+                """SELECT s.id,s.value FROM edge e
+                   JOIN asset s ON s.id=e.src
+                   WHERE e.dst=? AND e.rel='presents_tls_certificate'
+                     AND s.org_id=? AND s.kind='service'""",
+                (target_id, org_id),
+            ).fetchall()
+            if len(parents) != 1:
+                stats["source_errors"].append({
+                    "source": "service_probe", "error": "AmbiguousCertificateEndpoint",
+                    "message": "certificate must have exactly one presenting service endpoint",
+                    "asset_id": target_id,
+                })
+                continue
+            service_id = int(parents[0]["id"])
+            expected_fingerprint = str(target["value"]).lower()
+
+        try:
+            scope.require_active(
+                conn, service_id, ai_decision="service_monitoring",
+                action="service_endpoint_probe",
+            )
+            service = conn.execute(
+                "SELECT value FROM asset WHERE id=? AND org_id=? AND kind='service'",
+                (service_id, org_id),
+            ).fetchone()
+            parents = conn.execute(
+                """SELECT p.id,p.value FROM edge e JOIN asset p ON p.id=e.src
+                   WHERE e.dst=? AND e.rel='exposes_service'
+                     AND p.org_id=? AND p.kind='ip'""",
+                (service_id, org_id),
+            ).fetchall()
+            if service is None or len(parents) != 1:
+                raise ValueError("service must have exactly one parent IP endpoint")
+            parent = parents[0]
+            scope.require_active(
+                conn, int(parent["id"]), ai_decision="service_monitoring",
+                action="service_parent_ip_probe",
+            )
+            parsed = urllib.parse.urlsplit(str(service["value"]))
+            if parsed.scheme != "tcp" or not parsed.hostname or parsed.port is None:
+                raise ValueError("service identity must be tcp://host:port")
+            host, port = parsed.hostname, int(parsed.port)
+            if ipaddress.ip_address(host) != ipaddress.ip_address(str(parent["value"])):
+                raise ValueError("service identity host does not match its parent IP")
+            sni_rows = conn.execute(
+                """SELECT d.value FROM edge e JOIN asset d ON d.id=e.src
+                   WHERE e.dst=? AND e.rel='resolves_to' AND d.kind='domain'
+                     AND d.org_id=? AND d.scope='VERIFIED'
+                   ORDER BY d.id""",
+                (int(parent["id"]), org_id),
+            ).fetchall()
+            server_name = str(sni_rows[0]["value"]) if len(sni_rows) == 1 else None
+            result = probe_service(
+                host, port, server_name=server_name, force_tls=target_kind == "certificate",
+            )
+            if target_kind == "certificate":
+                observed = ((result.get("tls") or {}).get("sha256_fingerprint") or "").lower()
+                result["certificate_match"] = bool(observed and observed == expected_fingerprint)
+                result["expected_sha256"] = expected_fingerprint
+                result["observed_sha256"] = observed or None
+                result["service_asset_id"] = service_id
+                if _observe(conn, target_id, "service_monitor", "certificate_check", result, allow_empty=True):
+                    stats["obs_new"] = stats.get("obs_new", 0) + 1
+                stats["certificates_checked"] += 1
+            else:
+                if _observe(conn, service_id, "service_monitor", "probe", result, allow_empty=True):
+                    stats["obs_new"] = stats.get("obs_new", 0) + 1
+                stats["services_checked"] += 1
+                fingerprint = ((result.get("tls") or {}).get("sha256_fingerprint") or "").lower()
+                if fingerprint and re.fullmatch(r"[a-f0-9]{64}", fingerprint):
+                    cert_id, created = _insert_asset(
+                        conn, org_id, "certificate", fingerprint, scope="CANDIDATE"
+                    )
+                    if created:
+                        stats["assets_new"] = stats.get("assets_new", 0) + 1
+                    observation = conn.execute(
+                        """SELECT id FROM observation WHERE asset_id=?
+                           AND source='service_monitor' AND key='probe'
+                           ORDER BY id DESC LIMIT 1""",
+                        (service_id,),
+                    ).fetchone()
+                    store.edge(
+                        conn, service_id, cert_id, "presents_tls_certificate",
+                        confidence=1.0,
+                        obs_ids=[int(observation["id"])] if observation else [],
+                    )
+        except (scope.ScopeDenied, ValueError, OSError, TimeoutError) as exc:
+            stats["source_errors"].append({
+                "source": "service_probe", "error": type(exc).__name__,
+                "message": str(exc)[:240], "asset_id": target_id,
+            })
+    return stats
+
 def _run_source_checks(
     conn: sqlite3.Connection,
     asset_id: int,
@@ -731,6 +848,32 @@ def run_org(
                 port_results = network_scan.run_network_scan(ip_row["value"])
                 if _observe(conn, ip_row["id"], "network_scan", "ports", port_results, allow_empty=True):
                     total_stats["obs_new"] += 1
+                for port_item in port_results:
+                    if not isinstance(port_item, dict):
+                        continue
+                    host = str(port_item.get("host") or ip_row["value"])
+                    protocol = str(port_item.get("protocol") or "tcp").lower()
+                    try:
+                        port = int(port_item.get("port"))
+                        if (
+                            ipaddress.ip_address(host) != ipaddress.ip_address(str(ip_row["value"]))
+                            or protocol != "tcp" or not 1 <= port <= 65535
+                        ):
+                            continue
+                    except (TypeError, ValueError):
+                        continue
+                    address = ipaddress.ip_address(host)
+                    service_host = f"[{address}]" if address.version == 6 else str(address)
+                    service_value = f"tcp://{service_host}:{port}"
+                    service_id, created = _insert_asset(
+                        conn, org_id, "service", service_value, scope.CANDIDATE
+                    )
+                    if created:
+                        total_stats["assets_new"] += 1
+                    store.edge(
+                        conn, int(ip_row["id"]), service_id, "exposes_service",
+                        confidence=1.0,
+                    )
             except Exception as exc:
                 total_stats["source_errors"].append({
                     "source": "network_scan",
@@ -1498,6 +1641,14 @@ def run_org(
                     "message": str(exc)[:240],
                 })
                 logger.exception("SSLBL certificate correlation failed")
+
+    if allow_active and _source_enabled(enabled_sources, "service_probe"):
+        service_stats = _run_service_monitoring(conn, int(org_id), asset_ids)
+        total_stats["obs_new"] += service_stats.get("obs_new", 0)
+        total_stats["assets_new"] += service_stats.get("assets_new", 0)
+        total_stats["services_checked"] = service_stats["services_checked"]
+        total_stats["certificates_checked"] = service_stats["certificates_checked"]
+        total_stats["source_errors"].extend(service_stats.get("source_errors", []))
 
     return total_stats
 
