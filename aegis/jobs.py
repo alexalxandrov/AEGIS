@@ -568,7 +568,7 @@ def execute_run(run_id: int):
                 raise InterruptedError("cancelled")
 
             # Passive discovery via the exact source selection.
-            if any(s in srcs for s in ("crt.sh", "dns", "email_policy", "local_ip2asn", "local_rir_stats", "local_geoip", "sslbl_cert", "nvd", "gov_advisories", "vuln_intel", "osv_packages", "public_feeds")):
+            if any(s in srcs for s in ("crt.sh", "dns", "email_policy", "local_ip2asn", "local_rir_stats", "local_geoip", "sslbl_cert", "certificate_expiry", "nvd", "gov_advisories", "vuln_intel", "osv_packages", "public_feeds")):
                 _task_status(c, run_id, "crt.sh" if "crt.sh" in srcs else srcs[0], "running")
                 _set_stage(c, run_id, "passive_discovery", message="passive discovery")
                 try:
@@ -595,7 +595,7 @@ def execute_run(run_id: int):
                             for item in source_errors
                         )
                     for source_name in srcs:
-                        if source_name in ("http_tls", "nuclei", "naabu", "httpx", "dns_brute", "crawler", "network_scan"):
+                        if source_name in ("http_tls", "nuclei", "naabu", "httpx", "dns_brute", "crawler", "network_scan", "service_tcp"):
                             continue
                         if source_name == "certificate_expiry" and not st.get("certificate_expiry_checked"):
                             _task_status(c, run_id, source_name, "skipped", "no stored certificate expiry metadata")
