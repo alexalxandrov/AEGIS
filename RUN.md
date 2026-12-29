@@ -312,6 +312,34 @@ python -m aegis scan "My Organization" --no-llm
 Защитные ceilings на размер одного файла/записи предотвращают повреждение
 локальной системы; они не должны обрезать валидный dataset молча.
 
+## Alerts и scheduled digests
+
+Доставка отключена по умолчанию. Каналы включаются только переменными окружения; токены и SMTP-пароли не записываются в SQLite или Git. Можно включить несколько каналов одновременно.
+
+~~~bash
+# Telegram
+AEGIS_TELEGRAM_BOT_TOKEN=...
+AEGIS_TELEGRAM_CHAT_ID=...
+
+# HTTPS webhook
+AEGIS_WEBHOOK_URL=https://hooks.example.net/aegis
+
+# SMTP (порт 465 — implicit TLS; остальные порты используют STARTTLS)
+AEGIS_SMTP_HOST=mail.example.net
+AEGIS_SMTP_PORT=587
+AEGIS_SMTP_FROM=aegis@example.net
+AEGIS_SMTP_TO=ops@example.net
+AEGIS_SMTP_USER=...
+AEGIS_SMTP_PASSWORD=...
+
+# Периодический digest; 0/не задано — отключён
+AEGIS_DIGEST_INTERVAL_HOURS=24
+~~~
+
+После scan AEGIS ставит alert в SQLite outbox, если появились новые findings или изменения. Scheduler доставляет сообщения и повторяет временные ошибки с exponential backoff; после исчерпания попыток запись получает статус failed. Scheduled digest формируется детерминированно без LLM и отправляется по включённым каналам. Первый запуск только создаёт расписание; первая отправка происходит после заданного интервала. Webhook принимает только HTTPS URL. Доставка имеет семантику at-least-once: авария после приёма сообщения внешним каналом, но до отметки sent, может привести к повторной отправке.
+
+Проверить очередь и попытки доставки можно в таблице `notification_outbox`; значения секретов в ней отсутствуют.
+
 ## Диагностика
 
 ~~~bash
