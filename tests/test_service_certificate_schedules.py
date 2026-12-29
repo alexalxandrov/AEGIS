@@ -223,6 +223,14 @@ def test_certificate_schedule_uses_only_selected_fingerprint_and_records_expiry(
         )
         assert feed.call_count == 2
         assert feed.call_args.args[0] == [other_fingerprint]
+        runner.run_org(
+            connection,
+            "Service certificate tests",
+            real_sources=True,
+            enabled_sources={"certificate_expiry", "sslbl_cert"},
+            asset_ids=[other_id],
+        )
+        assert feed.call_count == 2
         expiry = connection.execute(
             """SELECT id,value FROM observation WHERE asset_id=?
                AND source='certificate' AND key='expiry_status' ORDER BY id DESC LIMIT 1""",
