@@ -148,6 +148,8 @@ class AEGISEngine:
 
         tentacle_cls = self._get_tentacle(name)
         asset_id = self.get_or_create_asset_id(target)
+        # Keep the operator-supplied seed in inventory even if collection fails.
+        self.db.commit()
         is_active = (
             getattr(tentacle_cls, "mode", "passive") == "active"
             or bool(getattr(tentacle_cls, "requires_scope", False))

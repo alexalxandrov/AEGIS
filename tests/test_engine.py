@@ -36,6 +36,37 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(key, "dummy_key")
         self.assertEqual(value, "processed test.example")
 
+    def test_failed_collector_keeps_target_asset_in_inventory(self):
+        class FailingTentacle(BaseTentacle):
+            name = "failing"
+            def run(self, target):
+                raise RuntimeError("controlled collector failure")
+
+        self.engine.register_tentacle("failing", FailingTentacle)
+        self.assertFalse(self.engine.run_step({
+            "tentacle": "failing", "target": "kept.example"
+        }))
+        row = self.engine.db.execute(
+            "SELECT value FROM asset WHERE value='kept.example'"
+        ).fetchone()
+        self.assertIsNotNone(row)
+
+    def test_reported_collector_error_is_not_counted_as_success(self):
+        class UnavailableTentacle(BaseTentacle):
+            name = "unavailable"
+            def run(self, target):
+                return {"scan_status": "unavailable", "error": "scanner missing"}
+
+        self.engine.register_tentacle("unavailable", UnavailableTentacle)
+        self.assertFalse(self.engine.run_step({
+            "tentacle": "unavailable", "target": "unavailable.example"
+        }))
+        row = self.engine.db.execute(
+            "SELECT value FROM observation WHERE source='unavailable' AND key='error'"
+        ).fetchone()
+        self.assertIsNotNone(row)
+        self.assertEqual(row["value"], "scanner missing")
+
     def test_add_finding_keeps_only_observations_from_its_asset(self):
         first_asset = self.engine.get_or_create_asset_id("one.example")
         second_asset = self.engine.get_or_create_asset_id("two.example")
