@@ -50,19 +50,19 @@ def require_active(c, asset_id, ai_decision=None, action="neural_decision"):
     
     # Если актив исключён — запрещаем любую активную работу
     if exclusions.is_excluded(c, r["org_id"], r["kind"], r["value"]):
-        _log(ai_decision or action, action, r["value"], False, "excluded")
+        _log(c, ai_decision or action, action, r["value"], False, "excluded")
         raise ScopeDenied(f"{r['value']}: excluded")
     
     # OUT_OF_SCOPE — всегда запрещаем активную работу
     if r["scope"] == OUT_OF_SCOPE:
-        _log(ai_decision or action, action, r["value"], False, f"scope={r['scope']}")
+        _log(c, ai_decision or action, action, r["value"], False, f"scope={r['scope']}")
         raise ScopeDenied(f"{r['value']}: scope={r['scope']}, active запрещён для OUT_OF_SCOPE")
     
     # Только VERIFIED — разрешаем активную работу (CANDIDATE и THIRD_PARTY не имеют operator attestation)
     if r["scope"] != VERIFIED:
-        _log(ai_decision or action, action, r["value"], False, f"scope={r['scope']}, нужен VERIFIED")
+        _log(c, ai_decision or action, action, r["value"], False, f"scope={r['scope']}, нужен VERIFIED")
         raise ScopeDenied(f"{r['value']}: scope={r['scope']}, нужен VERIFIED для active probe")
     
     # VERIFIED — разрешаем активную работу
-    _log(ai_decision or action, action, r["value"], True, "ok")
+    _log(c, ai_decision or action, action, r["value"], True, "ok")
     return r["value"]
