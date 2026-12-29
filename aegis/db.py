@@ -666,8 +666,13 @@ def claim(
 def heartbeat_task(
     conn: sqlite3.Connection, task_id: int, lease_token: str, *,
     lease_seconds: float = 120.0, now: float | None = None,
+    commit: bool = True,
 ) -> bool:
-    """Renew a task lease only while the caller still owns an unexpired lease."""
+    """Renew a task lease only while the caller still owns an unexpired lease.
+
+    Set commit=False when the heartbeat must be committed atomically with
+    related per-source lease updates on the same connection.
+    """
     current = time.time() if now is None else float(now)
     lease_until = current + max(30.0, min(float(lease_seconds), 3600.0))
     changed = conn.execute(
@@ -676,7 +681,7 @@ def heartbeat_task(
              AND lease_until>=?""",
         (current, lease_until, int(task_id), str(lease_token), current),
     ).rowcount
-    if changed:
+    if changed and commit:
         conn.commit()
     return changed == 1
 
