@@ -170,6 +170,19 @@ class AEGISEngine:
                 self.db.commit()
                 log.warning("Blocked active collector %s: %s", name, exc)
                 return False
+        else:
+            try:
+                target = scope.require_not_out_of_scope(
+                    self.db,
+                    asset_id,
+                    ai_decision="neural_engine",
+                    action=f"tentacle:{name}",
+                )
+                self.db.commit()
+            except scope.ScopeDenied as exc:
+                self.db.commit()
+                log.warning("Blocked passive collector %s: %s", name, exc)
+                return False
 
         tentacle = tentacle_cls(self)
         source_class = "active" if is_active else "passive"

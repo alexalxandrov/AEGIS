@@ -66,3 +66,18 @@ def require_active(c, asset_id, ai_decision=None, action="neural_decision"):
     # VERIFIED — разрешаем активную работу
     _log(c, ai_decision or action, action, r["value"], True, "ok")
     return r["value"]
+
+def require_not_out_of_scope(c, asset_id, ai_decision=None, action="passive_collection"):
+    """Deny all collection for assets explicitly marked OUT_OF_SCOPE."""
+    r = c.execute(
+        "SELECT value,scope FROM asset WHERE id=?", (asset_id,)
+    ).fetchone()
+    if r is None:
+        _log(c, ai_decision or action, action, f"asset#{asset_id}", False, "unknown asset")
+        raise ScopeDenied("unknown asset")
+    state = str(r["scope"] or CANDIDATE).upper()
+    if state == OUT_OF_SCOPE:
+        _log(c, ai_decision or action, action, r["value"], False, "scope=OUT_OF_SCOPE")
+        raise ScopeDenied(f"{r['value']}: scope=OUT_OF_SCOPE, collection запрещён")
+    _log(c, ai_decision or action, action, r["value"], True, "scope permits passive collection")
+    return r["value"]

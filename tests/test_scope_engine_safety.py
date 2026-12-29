@@ -134,6 +134,29 @@ class ScopeEngineSafetyTests(unittest.TestCase):
             self.assertEqual(status.call_count, 2)
             self.assertTrue(all(call.args[0].startswith(("https://", "http://")) for call in status.call_args_list))
 
+    def test_out_of_scope_blocks_passive_collection(self):
+        asset_id = self.engine.get_or_create_asset_id("passive-out.example")
+        scope.set_scope(self.engine.db, asset_id, scope.OUT_OF_SCOPE)
+        self.engine.db.commit()
+        self.assertFalse(self.engine.run_step({
+            "tentacle": PassiveProbe.name, "target": "passive-out.example"
+        }))
+        self.assertEqual(
+            self.engine.db.execute(
+                "SELECT COUNT(*) FROM observation WHERE source=?",
+                (PassiveProbe.name,),
+            ).fetchone()[0],
+            0,
+        )
+        denied = self.engine.db.execute(
+            "SELECT action,target,allowed,reason FROM action_log "
+            "WHERE action=? ORDER BY id DESC LIMIT 1",
+            (f"tentacle:{PassiveProbe.name}",),
+        ).fetchone()
+        self.assertIsNotNone(denied)
+        self.assertEqual(denied["allowed"], 0)
+        self.assertEqual(denied["target"], "passive-out.example")
+
     def test_out_of_scope_label_blocks_operator_selected_probe(self):
         asset_id = self.engine.get_or_create_asset_id("out.example")
         scope.set_scope(self.engine.db, asset_id, scope.OUT_OF_SCOPE)
