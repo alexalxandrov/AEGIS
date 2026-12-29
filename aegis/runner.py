@@ -844,6 +844,10 @@ def run_org(
                 port_results = network_scan.run_network_scan(ip_row["value"])
                 if _observe(conn, ip_row["id"], "network_scan", "ports", port_results, allow_empty=True):
                     total_stats["obs_new"] += 1
+                _record_discovered_services(
+                    conn, org_id, int(ip_row["id"]), str(ip_row["value"]),
+                    port_results, total_stats,
+                )
             except Exception as exc:
                 total_stats["source_errors"].append({
                     "source": "network_scan",
@@ -852,6 +856,65 @@ def run_org(
                 })
                 logger.exception("Network scan failed for IP %s", ip_row["value"])
         total_stats["network_scan_checked"] = len(active_ip_rows)
+
+    # A service is a separately verified child of one IP asset. Only the
+    # exact service asset IDs in the job are considered; both child and parent
+    # must still be VERIFIED immediately before the one-port TCP connect.
+    if allow_active and _source_enabled(enabled_sources, "service_tcp"):
+        service_rows = _inventory_asset_rows(conn, org_id, "service", asset_ids)
+        for service_row in service_rows:
+            service_id = int(service_row["id"])
+            parent = conn.execute(
+                """SELECT p.id,p.value FROM edge e
+                   JOIN asset p ON p.id=e.src
+                   WHERE e.dst=? AND e.rel='exposes_service'
+                     AND p.org_id=? AND p.kind='ip'
+                   ORDER BY e.id LIMIT 1""",
+                (service_id, org_id),
+            ).fetchone()
+            if parent is None:
+                total_stats["source_errors"].append({
+                    "source": "service_tcp", "error": "MissingParentIP",
+                    "asset": str(service_row["value"]),
+                })
+                continue
+            try:
+                scope.require_active(
+                    conn, service_id, ai_decision="service_monitoring",
+                    action="service_tcp",
+                )
+                scope.require_active(
+                    conn, int(parent["id"]), ai_decision="service_monitoring",
+                    action="service_parent_ip",
+                )
+                parsed = urlsplit(str(service_row["value"]))
+                host = ipaddress.ip_address(parsed.hostname or "")
+                port = parsed.port
+                parent_ip = ipaddress.ip_address(str(parent["value"]))
+                if (
+                    parsed.scheme != "tcp" or parsed.username is not None
+                    or parsed.password is not None or parsed.path not in ("", "/")
+                    or parsed.query or parsed.fragment or host != parent_ip
+                    or port is None or not 1 <= port <= 65535
+                ):
+                    raise ValueError("service asset must be tcp://parent-ip:port")
+                from .tentacles import service as service_tentacle
+                result = service_tentacle.check_tcp_endpoint(str(host), port)
+                if _observe(conn, service_id, "service_tcp", "connectivity", result):
+                    total_stats["obs_new"] += 1
+                total_stats["service_tcp_checked"] = total_stats.get("service_tcp_checked", 0) + 1
+            except scope.ScopeDenied as exc:
+                total_stats["active_scope_denied"] = total_stats.get("active_scope_denied", 0) + 1
+                total_stats["source_errors"].append({
+                    "source": "service_tcp", "error": "ScopeDenied",
+                    "message": str(exc)[:240], "asset": str(service_row["value"]),
+                })
+            except Exception as exc:
+                total_stats["source_errors"].append({
+                    "source": "service_tcp", "error": type(exc).__name__,
+                    "message": str(exc)[:240], "asset": str(service_row["value"]),
+                })
+                logger.exception("Service TCP check failed for %s", service_row["value"])
 
     # Local IP-to-ASN matching is an indexed SQLite lookup. No IP is
     # transmitted to a public service and no per-scan provider quota applies.
