@@ -96,7 +96,24 @@ def enqueue_message(
 
 
 def enqueue_scan_alert(connection, org_id: int, run_id: int, events: list[dict], new_findings: list[dict]) -> int:
-    if not events and not new_findings:
+    new_keys = {
+        (
+            int(item.get("asset_id") or 0),
+            str(item.get("kind") or ""),
+            tuple(sorted(int(value) for value in (item.get("obs") or []) if str(value).isdigit())),
+        )
+        for item in new_findings
+    }
+    alert_events = []
+    for event in events:
+        key = (
+            int(event.get("asset_id") or 0),
+            str(event.get("kind") or ""),
+            tuple(sorted(int(value) for value in (event.get("obs") or []) if str(value).isdigit())),
+        )
+        if event.get("kind") == "NEW_ASSET" or key in new_keys:
+            alert_events.append(event)
+    if not alert_events and not new_findings:
         return 0
     org = connection.execute(
         "SELECT name FROM organization WHERE id=?", (int(org_id),)
@@ -106,9 +123,9 @@ def enqueue_scan_alert(connection, org_id: int, run_id: int, events: list[dict],
         f"Организация: {org_name}",
         f"Scan run: {int(run_id)}",
         f"Новых findings: {len(new_findings)}",
-        f"Изменений: {len(events)}",
+        f"Изменений: {len(alert_events)}",
     ]
-    for event in events[:10]:
+    for event in alert_events[:10]:
         asset = connection.execute(
             "SELECT kind,value FROM asset WHERE id=? AND org_id=?",
             (int(event.get("asset_id") or 0), int(org_id)),
@@ -117,14 +134,14 @@ def enqueue_scan_alert(connection, org_id: int, run_id: int, events: list[dict],
         severity = str(event.get("severity") or "info").upper()
         description = str(event.get("text") or event.get("kind") or "изменение").replace("\n", " ")
         lines.append(f"- [{severity}] {target}: {description[:400]}")
-    if len(events) > 10:
-        lines.append(f"- Ещё изменений: {len(events) - 10}")
+    if len(alert_events) > 10:
+        lines.append(f"- Ещё изменений: {len(alert_events) - 10}")
     return enqueue_message(
         connection,
         org_id=org_id,
         event_type="scan_alert",
         dedupe_key=f"scan:{int(run_id)}:summary",
-        subject=f"AEGIS: scan завершён — findings {len(new_findings)}, изменений {len(events)}",
+        subject=f"AEGIS: scan завершён — findings {len(new_findings)}, изменений {len(alert_events)}",
         message="\n".join(lines),
     )
 
