@@ -73,7 +73,7 @@ class CrawlerTentacle(BaseTentacle):
             candidate = urldefrag(urljoin(origin + "/", str(raw_url or "")))[0]
             parsed = urlparse(candidate)
             if (
-                parsed.scheme not in {"http", "https"}
+                parsed.scheme != parsed_base.scheme
                 or parsed.netloc != parsed_base.netloc
                 or parsed.username
                 or parsed.password

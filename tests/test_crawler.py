@@ -119,7 +119,7 @@ def test_crawler_uses_head_only_and_stays_same_origin(monkeypatch, caplog):
     assert "crawl_head" in caplog.text
 
 
-def test_crawler_does_not_follow_external_redirects_or_keep_query_tokens(monkeypatch):
+def test_crawler_does_not_follow_external_or_downgrade_redirects(monkeypatch):
     class RedirectClient(FakeClient):
         def stream(self, method, url):
             assert method == "HEAD"
@@ -128,7 +128,7 @@ def test_crawler_does_not_follow_external_redirects_or_keep_query_tokens(monkeyp
                 return FakeHeadResponse(
                     url,
                     status_code=302,
-                    headers={"location": "https://other.example/landing?token=secret"},
+                    headers={"location": "http://example.com/landing?token=secret"},
                 )
             raise AssertionError("external redirect must not be followed")
 
