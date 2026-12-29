@@ -37,14 +37,14 @@ This section supersedes earlier statements in this document that described scope
 - Startup waits up to 900 seconds for the configured Ollama model, warms it up, and runs passive collection/analysis cycles. Default monitoring interval is 900 seconds.
 - Agent prompts and model-facing tool descriptions are in Russian. Model output is instructed to be Russian.
 - Active collector execution is guarded in both `aegis.engine` and `aegis.runner`: it requires explicit active mode, a VERIFIED asset, and a non-excluded target.
-- VERIFIED is currently a manual operator attestation, not an automated ownership proof. Passive collectors still enrich candidate and third-party assets. Some legacy passive enrichment paths may still process OUT_OF_SCOPE inventory; that is a known gap, not a completed guarantee.
+- VERIFIED remains a manual operator attestation, not an automated ownership proof. CANDIDATE and THIRD_PARTY assets are eligible for passive enrichment; PR #17 subsequently closed the audited Engine/Runner OUT_OF_SCOPE passive-collection gap. New collectors and legacy entry points must retain regression coverage for this invariant.
 - CI verified Python compilation, Python tests, and frontend build on the feature branch before the final merge commit. The current PR's final merge commit is being revalidated.
 - No configured Ollama URL, host, port, resolver address, or network endpoint was changed by the unified-agent work.
 
 
 The current implementation milestone includes the unified Ollama agent and its CLI entry point. Existing frontend pages remain as supplied by the recovery branch; this pass focuses on the backend, safe active-scope enforcement, local monitoring, evidence provenance and repeatable validation.
 
-Active collectors require both an explicit active mode and a VERIFIED asset. Enforcement runs at the engine and runner boundaries immediately before active work; exclusions are checked as well. Scope labels do not alter evidence-derived risk scoring. CANDIDATE and THIRD_PARTY assets remain available for passive enrichment. Full exclusion of OUT_OF_SCOPE assets from every passive legacy enrichment path remains a validation gap and must not be represented as complete.
+Active collectors require both an explicit active mode and a VERIFIED asset. Enforcement runs at the engine and runner boundaries immediately before active work; exclusions are checked as well. Scope labels do not alter evidence-derived risk scoring. CANDIDATE and THIRD_PARTY assets remain available for passive enrichment. PR #17 added a generic Engine denial and inventory-wide Runner filters for OUT_OF_SCOPE assets; this is covered by regression tests.
 
 The scan orchestrator passes the selected source set down to the runner. Selecting one source must not silently execute unrelated collectors. Sources without an integrated orchestration adapter terminate as `skipped`. Worker execution now claims only its own scan task atomically, closes job-owned connections on all exit paths, finalizes cancellation states and calculates progress from per-source task completion. Findings created by the diff engine require observation IDs belonging to the same asset; DNS timeouts are distinguished from explicit no-answer results.
 
@@ -330,7 +330,7 @@ Known boundaries: only domain assets are supported; the global `AI.py` cycle is 
 ## Roadmap phase-count record (2026-12-29)
 
 - Formal roadmap phases closed: **0/11**. Each phase has implemented components, but none has passed every phase-level acceptance criterion and its required operational validation.
-- Recovery checklist in GitHub Issue #5: **17/22** work items complete (77.3%); **7/8** recovery acceptance checks complete (87.5%). These are repair-plan figures, not product-completion percentages.
+- Recovery checklist in GitHub Issue #5: **18/22** work items complete (81.8%); **8/8** recovery acceptance checks complete (100%). These are repair-plan figures, not product-completion percentages.
 - Phase 5 is partial: the merged per-domain scheduler supports critical/high/standard intervals of 1h/6h/24h and passive-first asset-scoped jobs. Alerts, scheduled digest, non-domain cadence and a week-long unattended test remain open.
 - CI for merged PRs #6–#12 passed Python 3.11/3.12 tests, compileall and frontend build. Clean install, operator-host Ollama lifecycle and controlled real-network smoke checks remain unverified.
 
@@ -350,7 +350,7 @@ The audit covered Engine-registered active tentacles, runner/API/CLI/orchestrato
 - Legacy HTTP/TLS helpers and webscan now use HEAD only, do not read resource bodies, do not follow redirects automatically, do not fall back to GET, and exclude cookies/query values from stored metadata.
 - Regression tests cover the legacy active flag, body non-access, cookie/query filtering and independently verified CNAME targets. Python 3.11/3.12, compileall and frontend build passed.
 
-Passive enrichment filtering for OUT_OF_SCOPE assets remains a separate open issue; completing this active-probe audit does not close that item.
+At the time of this historical PR #15 entry, passive OUT_OF_SCOPE filtering was still open. It was subsequently closed by PR #17; see the dated enforcement section below.
 
 ## OUT_OF_SCOPE passive collection enforcement (2026-12-29)
 
@@ -362,7 +362,7 @@ PR #17 was merged as `e2e0fa25fe576eec6a2214a22c4ab5cd9eb99473`.
 - Regression tests cover the generic Engine denial, domain runner filtering and local IP intelligence filtering.
 - GitHub Actions passed Python tests, Python compileall and frontend production build.
 
-This closes the previously documented passive `OUT_OF_SCOPE` filtering gap in the audited Engine/Runner paths. It does not close any roadmap phase: clean install, operator-host Ollama smoke tests, controlled-lab validation and other phase-level acceptance criteria remain outstanding.
+This closes the previously documented passive `OUT_OF_SCOPE` filtering gap in the audited Engine/Runner paths. PR #18 later added CI clean-install/API smoke, and PR #19 reconciled architecture docs. These repairs do not close any product roadmap phase: operator-host Ollama smoke tests, controlled-lab validation and other phase-level acceptance criteria remain outstanding.
 
 ## Phase 0 clean-install smoke gate (2026-12-29)
 
@@ -378,3 +378,10 @@ This validates the reproducible fresh SQLite + local API startup path in CI. It 
 ## Architecture documentation reconciliation (2026-12-29)
 
 The concept, README and run guide now distinguish the current implementation from historical architecture proposals: SQLite/local-first/no Docker; `VERIFIED` for active work; `OUT_OF_SCOPE` excluded from all collection; durable per-domain scheduling through `aegis.jobs`. The `AI.py --interval` compatibility loop remains a separate operator-driven cycle and is not yet integrated with persisted per-asset schedules. This documentation correction does not claim that scheduler unification or alert delivery is complete.
+
+## Recovery checklist update (2026-12-29)
+
+- PR #17: passive `OUT_OF_SCOPE` enforcement in generic Engine and unified Runner; regression tests and CI passed.
+- PR #18: fresh SQLite install and loopback API health smoke test in CI without Docker; Python tests, compileall and frontend build passed.
+- PR #19: concept/README/RUN/implementation status reconciled with SQLite/local-first/no-Docker architecture and current scheduler boundaries.
+- Recovery issue #5 now records 18/22 work items complete (81.8%) and 8/8 repair acceptance criteria complete. The remaining four work items are separate follow-up scope decisions/implementations, not hidden product-phase completions.
