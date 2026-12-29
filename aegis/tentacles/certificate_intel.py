@@ -405,6 +405,18 @@ def _org_id(conn: sqlite3.Connection, org_name: str) -> int:
     return int(row["id"])
 
 
+def _existing_asset_is_out_of_scope(
+    conn: sqlite3.Connection, org_id: int, kind: str, value: str
+) -> bool:
+    row = conn.execute(
+        """SELECT 1 FROM asset
+           WHERE org_id=? AND kind=? AND lower(value)=lower(?)
+             AND upper(coalesce(scope,'CANDIDATE'))='OUT_OF_SCOPE' LIMIT 1""",
+        (org_id, kind, str(value).strip()),
+    ).fetchone()
+    return row is not None
+
+
 def _asset(conn, org_id: int, kind: str, value: str, scope: str = "THIRD_PARTY") -> int:
     asset_id, _ = db.insert_asset(conn, org_id, kind, value, scope=scope)
     return asset_id
@@ -437,7 +449,9 @@ def _record_certificate_graph(
 
     for san_domain in details.get("san_domains") or []:
         normalized = _normalise_san_domain(san_domain)
-        if not normalized:
+        if not normalized or _existing_asset_is_out_of_scope(
+            conn, org_id, "domain", normalized
+        ):
             continue
         san_id = _asset(conn, org_id, "domain", normalized)
         store.edge(
@@ -466,13 +480,17 @@ def _record_certificate_graph(
             normalized_ip = str(ipaddress.ip_address(san_ip))
         except ValueError:
             continue
+        if _existing_asset_is_out_of_scope(conn, org_id, "ip", normalized_ip):
+            continue
         san_id = _asset(conn, org_id, "ip", normalized_ip)
         store.edge(
             conn, cert_asset_id, san_id, "certificate_san_ip",
             confidence=confidence, obs_ids=obs_ids,
         )
 
-    if domain:
+    if domain and not _existing_asset_is_out_of_scope(
+        conn, org_id, "domain", domain
+    ):
         domain_id = _asset(conn, org_id, "domain", domain, scope="CANDIDATE")
         store.edge(
             conn, domain_id, cert_asset_id,
@@ -482,8 +500,10 @@ def _record_certificate_graph(
     if endpoint_ip:
         try:
             endpoint_ip = str(ipaddress.ip_address(endpoint_ip))
+            if _existing_asset_is_out_of_scope(conn, org_id, "ip", endpoint_ip):
+                return cert_asset_id
             ip_id = _asset(conn, org_id, "ip", endpoint_ip)
-            if domain:
+            if domain and not _existing_asset_is_out_of_scope(conn, org_id, "domain", domain):
                 domain_id = _asset(conn, org_id, "domain", domain, scope="CANDIDATE")
                 store.edge(
                     conn, domain_id, ip_id, "tls_endpoint_ip",
@@ -583,7 +603,11 @@ def _ingest_ct_records(
         )
         for matched in record.get("matched_names") or []:
             normalized = _normalise_san_domain(matched)
-            if normalized and _under_root(normalized, root):
+            if (
+                normalized
+                and _under_root(normalized, root)
+                and not _existing_asset_is_out_of_scope(conn, org_id, "domain", normalized)
+            ):
                 host_id = _asset(conn, org_id, "domain", normalized, scope="CANDIDATE")
                 cert_id = _asset(conn, org_id, "certificate", certificate_id)
                 store.edge(
@@ -942,8 +966,8 @@ def collect(
     probe_fn: Callable | None = None,
 ) -> dict[str, Any]:
     """Build CT/SAN relationships and optionally verify TLS for in-scope public hosts."""
-    normalized_roots = sorted({dns_history.normalize_domain(root) for root in roots})
-    if not normalized_roots:
+    requested_roots = sorted({dns_history.normalize_domain(root) for root in roots})
+    if not requested_roots:
         raise ValueError("Provide at least one --cert-root or positional root domain")
     if not 1 <= int(port) <= 65535:
         raise ValueError("TLS port must be between 1 and 65535")
@@ -955,6 +979,14 @@ def collect(
     conn = _connect(path)
     try:
         org_id = _org_id(conn, org_name)
+        skipped_out_of_scope_roots = [
+            root for root in requested_roots
+            if _existing_asset_is_out_of_scope(conn, org_id, "domain", root)
+        ]
+        normalized_roots = [
+            root for root in requested_roots
+            if root not in set(skipped_out_of_scope_roots)
+        ]
         names_by_root: dict[str, set[str]] = {root: {root} for root in normalized_roots}
         ct_count = 0
         related_domains: set[str] = set()
@@ -966,13 +998,24 @@ def collect(
                     conn, org_id, root, ct_path=ct_path
                 )
                 ct_count += count
-                names_by_root[root].update(ct_names)
-                related_domains.update(related)
-                related_ips.update(related_ip_values)
+                names_by_root[root].update(
+                    name for name in ct_names
+                    if not _existing_asset_is_out_of_scope(conn, org_id, "domain", name)
+                )
+                related_domains.update(
+                    name for name in related
+                    if not _existing_asset_is_out_of_scope(conn, org_id, "domain", name)
+                )
+                related_ips.update(
+                    ip for ip in related_ip_values
+                    if not _existing_asset_is_out_of_scope(conn, org_id, "ip", ip)
+                )
                 snapshot = ct_mirror.certificates_for_domain(root, path=ct_path)
                 ct_complete[root] = bool(snapshot.get("complete"))
             inventory = conn.execute(
-                "SELECT value FROM asset WHERE org_id=? AND kind='domain' ORDER BY value",
+                """SELECT value FROM asset WHERE org_id=? AND kind='domain'
+                   AND upper(coalesce(scope,'CANDIDATE'))<>'OUT_OF_SCOPE'
+                   ORDER BY value""",
                 (org_id,),
             ).fetchall()
             for row in inventory:
@@ -1014,6 +1057,8 @@ def collect(
         endpoint_ips: set[str] = set()
         if check_tls:
             for domain in domains:
+                if _existing_asset_is_out_of_scope(conn, org_id, "domain", domain):
+                    continue
                 try:
                     resolved = resolver_fn(domain, timeout=timeout)
                 except TypeError:
@@ -1034,8 +1079,10 @@ def collect(
                     if not address.is_global:
                         continue
                     ip_value = str(address)
-                    endpoint_ips.add(ip_value)
                     ip_id = _asset(conn, org_id, "ip", ip_value)
+                    if _existing_asset_is_out_of_scope(conn, org_id, "ip", ip_value):
+                        continue
+                    endpoint_ips.add(ip_value)
                     store.edge(conn, domain_id, ip_id, "resolves_to", confidence=0.95)
                     # Both the hostname and the destination IP must be individually
                     # VERIFIED. This prevents a verified domain from implicitly
@@ -1161,6 +1208,8 @@ def collect(
         ptr_names: set[str] = set()
         if check_ptr:
             for ip_value in sorted(endpoint_ips):
+                if _existing_asset_is_out_of_scope(conn, org_id, "ip", ip_value):
+                    continue
                 ptr_result = resolve_ptr(ip_value, timeout=timeout)
                 if ptr_result.get("error"):
                     summary["dns_errors"].append({
@@ -1169,6 +1218,8 @@ def collect(
                     })
                 ip_id = _asset(conn, org_id, "ip", ip_value)
                 for ptr_name in ptr_result.get("names") or []:
+                    if _existing_asset_is_out_of_scope(conn, org_id, "domain", ptr_name):
+                        continue
                     try:
                         ptr_domain = dns_history.normalize_domain(ptr_name)
                     except ValueError:
@@ -1196,14 +1247,20 @@ def collect(
                     time.sleep(delay_seconds)
         summary["ptr_names"] = len(ptr_names)
         summary["related_domains"] = len(related_domains | ptr_names)
-        all_public_ips = set(endpoint_ips)
+        all_public_ips = {
+            ip_value for ip_value in endpoint_ips
+            if not _existing_asset_is_out_of_scope(conn, org_id, "ip", ip_value)
+        }
         for raw_ip in related_ips:
             try:
                 address = ipaddress.ip_address(raw_ip)
             except ValueError:
                 continue
-            if address.is_global:
-                all_public_ips.add(str(address))
+            normalized_ip = str(address)
+            if address.is_global and not _existing_asset_is_out_of_scope(
+                conn, org_id, "ip", normalized_ip
+            ):
+                all_public_ips.add(normalized_ip)
         summary["related_ips"] = len(all_public_ips)
         summary["tls_related_ips"] = len(endpoint_ips)
         summary["asn_edges_added"] = _enrich_asn(conn, org_id, all_public_ips)
