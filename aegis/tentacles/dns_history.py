@@ -108,6 +108,16 @@ def _under_root(name: str, root: str) -> bool:
     return normalized == root or normalized.endswith("." + root)
 
 
+def _out_of_scope_domains(conn: sqlite3.Connection, org_id: int) -> set[str]:
+    rows = conn.execute(
+        """SELECT value FROM asset
+           WHERE org_id=? AND kind='domain'
+             AND upper(coalesce(scope,'CANDIDATE'))='OUT_OF_SCOPE'""",
+        (org_id,),
+    ).fetchall()
+    return {str(row["value"] or "").lower().rstrip(".") for row in rows}
+
+
 def _names_for_roots(
     conn: sqlite3.Connection,
     org_id: int,
@@ -116,10 +126,16 @@ def _names_for_roots(
     include_ct: bool,
     include_inventory: bool,
 ) -> dict[str, set[str]]:
-    result = {root: {root, "_dmarc." + root} for root in roots}
+    out_of_scope = _out_of_scope_domains(conn, org_id)
+    result = {
+        root: ({root, "_dmarc." + root} - out_of_scope)
+        for root in roots
+    }
     if include_inventory:
         inventory = conn.execute(
-            "SELECT value FROM asset WHERE org_id=? AND kind='domain' ORDER BY value",
+            """SELECT value FROM asset WHERE org_id=? AND kind='domain'
+               AND upper(coalesce(scope,'CANDIDATE'))<>'OUT_OF_SCOPE'
+               ORDER BY value""",
             (org_id,),
         ).fetchall()
         for row in inventory:
@@ -134,8 +150,9 @@ def _names_for_roots(
             for root in roots:
                 snapshot = ct_mirror.names_for_domain(root)
                 for name in (snapshot.get("names") or {}):
-                    if _under_root(name, root):
-                        result[root].add(str(name).lower().rstrip("."))
+                    normalized = str(name).lower().rstrip(".")
+                    if _under_root(normalized, root) and normalized not in out_of_scope:
+                        result[root].add(normalized)
         except (OSError, sqlite3.Error, RuntimeError):
             # An absent/uninitialised CT mirror is not a DNS failure.
             pass
@@ -228,6 +245,15 @@ def _apply_result(
     error: str | None,
     observed_at: float,
 ) -> dict[str, int]:
+    excluded = conn.execute(
+        """SELECT 1 FROM asset WHERE org_id=? AND kind='domain'
+           AND lower(value)=lower(?)
+           AND upper(coalesce(scope,'CANDIDATE'))='OUT_OF_SCOPE' LIMIT 1""",
+        (org_id, qname),
+    ).fetchone()
+    if excluded:
+        return {"added": 0, "removed": 0, "skipped_out_of_scope": 1}
+
     current = conn.execute(
         """SELECT rdata FROM dns_history_current
            WHERE org_id=? AND qname=? AND rrtype=? AND resolver=?""",
@@ -362,8 +388,8 @@ def collect(
     query_fn: Callable | None = None,
 ) -> dict[str, Any]:
     """Poll every known in-scope name and retain all changes, without a row cap."""
-    normalized_roots = sorted({normalize_domain(root) for root in roots})
-    if not normalized_roots:
+    requested_roots = sorted({normalize_domain(root) for root in roots})
+    if not requested_roots:
         raise ValueError("Provide at least one --dns-root or positional domain")
     if timeout <= 0 or delay_seconds < 0:
         raise ValueError("DNS timeout must be positive and delay cannot be negative")
@@ -380,17 +406,28 @@ def collect(
         org_id = int(conn.execute(
             "SELECT id FROM organization WHERE name=?", (org_name,)
         ).fetchone()["id"])
+        out_of_scope_domains = _out_of_scope_domains(conn, org_id)
+        out_of_scope_roots = {
+            root for root in requested_roots if root in out_of_scope_domains
+        }
+        normalized_roots = [
+            root for root in requested_roots if root not in out_of_scope_roots
+        ]
         names = _names_for_roots(
             conn, org_id, normalized_roots,
             include_ct=include_ct, include_inventory=include_inventory,
-        )
+        ) if normalized_roots else {}
         summary = {
             "status": "updated",
             "roots": normalized_roots,
+            "skipped_out_of_scope_roots": sorted(out_of_scope_roots),
             "names": sum(len(values) for values in names.values()),
             "queries": 0, "added": 0, "removed": 0,
+            "skipped_out_of_scope_names": 0,
             "errors": [],
         }
+        if not normalized_roots:
+            summary["status"] = "skipped"
         for root in normalized_roots:
             for qname in sorted(names[root]):
                 qtypes = selected_types if qname != "_dmarc." + root else ("TXT",)
@@ -408,6 +445,7 @@ def collect(
                     summary["queries"] += 1
                     summary["added"] += counts["added"]
                     summary["removed"] += counts["removed"]
+                    summary["skipped_out_of_scope_names"] += counts.get("skipped_out_of_scope", 0)
                     if error:
                         summary["errors"].append({
                             "qname": qname, "rrtype": rrtype, "error": error,
