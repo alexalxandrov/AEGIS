@@ -136,6 +136,24 @@ CREATE TABLE IF NOT EXISTS monitoring_schedule (
 );
 CREATE INDEX IF NOT EXISTS ix_monitoring_schedule_due
     ON monitoring_schedule(enabled,next_run_at,id);
+CREATE TABLE IF NOT EXISTS notification_outbox (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    org_id INTEGER NOT NULL,
+    channel TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    dedupe_key TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'queued',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    run_after REAL NOT NULL DEFAULT 0,
+    lease_until REAL,
+    created REAL NOT NULL,
+    sent_at REAL,
+    last_error TEXT,
+    UNIQUE(channel,dedupe_key)
+);
+CREATE INDEX IF NOT EXISTS ix_notification_outbox_due
+    ON notification_outbox(status,run_after,lease_until,id);
 """
 
 def _table_exists(conn: sqlite3.Connection, name: str) -> bool:

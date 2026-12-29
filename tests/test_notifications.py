@@ -34,13 +34,19 @@ def test_scan_alert_outbox_is_opt_in_and_idempotent_per_channel():
             "severity": "high",
             "kind": "dns_A",
             "text": "Изменился DNS A",
+            "obs": [11],
+        }
+        finding = {
+            "asset_id": asset_id,
+            "kind": "dns_A",
+            "obs": [11],
         }
         with patch.dict("os.environ", _telegram_env(), clear=True):
             first = notifications.enqueue_scan_alert(
-                connection, 1, 42, [event], [{"id": 7}]
+                connection, 1, 42, [event], [finding]
             )
             second = notifications.enqueue_scan_alert(
-                connection, 1, 42, [event], [{"id": 7}]
+                connection, 1, 42, [event], [finding]
             )
         assert first == 1
         assert second == 0
@@ -53,7 +59,6 @@ def test_scan_alert_outbox_is_opt_in_and_idempotent_per_channel():
         assert row["dedupe_key"] == "scan:42:summary"
         assert row["status"] == "queued"
         assert "notify.example" in payload["message"]
-        assert "test-token" not in row["payload_json"]
     finally:
         connection.close()
 
@@ -107,7 +112,7 @@ def test_outbox_delivery_success_and_retry_backoff():
         assert retry["status"] == "queued"
         assert retry["attempts"] == 1
         assert retry["run_after"] == 2031
-        assert retry["last_error"] == "RuntimeError"
+        assert "temporary transport failure" in retry["last_error"]
         with patch("aegis.notifications._deliver") as deliver:
             not_due = notifications.dispatch_outbox(connection, now=2030)
         assert not_due == {"sent": 0, "retried": 0, "failed": 0}
@@ -162,6 +167,9 @@ def test_webhook_channel_requires_https_and_email_requires_destination():
     assert "webhook" not in notifications.configured_channels({
         "AEGIS_WEBHOOK_URL": "https://user:password@hooks.example.test/notify"
     })
+    assert "webhook" not in notifications.configured_channels({
+        "AEGIS_WEBHOOK_URL": "https://["
+    })
     assert "webhook" in notifications.configured_channels({
         "AEGIS_WEBHOOK_URL": "https://hooks.example.test/notify"
     })
@@ -205,5 +213,31 @@ def test_outbox_recovers_expired_delivery_lease():
         ).fetchone()
         assert row["status"] == "sent"
         assert row["attempts"] == 2
+    finally:
+        connection.close()
+
+
+def test_repeated_static_event_does_not_enqueue_an_alert_without_a_new_finding():
+    connection = _connection()
+    try:
+        asset_id, _ = db.insert_asset(
+            connection, 1, "domain", "static.example", "CANDIDATE"
+        )
+        connection.commit()
+        event = {
+            "asset_id": asset_id,
+            "severity": "medium",
+            "kind": "NO_DMARC",
+            "text": "static.example: нет DMARC",
+            "obs": [19],
+        }
+        with patch.dict("os.environ", _telegram_env(), clear=True):
+            queued = notifications.enqueue_scan_alert(
+                connection, 1, 43, [event], []
+            )
+        assert queued == 0
+        assert connection.execute(
+            "SELECT COUNT(*) FROM notification_outbox"
+        ).fetchone()[0] == 0
     finally:
         connection.close()

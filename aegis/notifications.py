@@ -6,6 +6,7 @@ No network delivery occurs unless a channel is explicitly configured.
 from __future__ import annotations
 
 import json
+import math
 import os
 import smtplib
 import ssl
@@ -22,6 +23,16 @@ BASE_RETRY_SECONDS = 30.0
 MAX_RETRY_SECONDS = 24 * 3600.0
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _open_https_request(request, timeout: float):
+    opener = urllib.request.build_opener(_NoRedirect)
+    return opener.open(request, timeout=timeout)
+
+
 def _recipients(value: str) -> list[str]:
     return sorted({item.strip() for item in value.replace(";", ",").split(",") if item.strip()})
 
@@ -32,8 +43,15 @@ def configured_channels(environ: dict[str, str] | None = None) -> list[str]:
     if env.get("AEGIS_TELEGRAM_BOT_TOKEN") and env.get("AEGIS_TELEGRAM_CHAT_ID"):
         channels.append("telegram")
     webhook = str(env.get("AEGIS_WEBHOOK_URL") or "").strip()
-    parsed = urllib.parse.urlparse(webhook)
-    if parsed.scheme == "https" and parsed.hostname and not parsed.username and not parsed.password:
+    try:
+        parsed = urllib.parse.urlparse(webhook)
+        webhook_valid = (
+            parsed.scheme == "https" and parsed.hostname
+            and not parsed.username and not parsed.password
+        )
+    except ValueError:
+        webhook_valid = False
+    if webhook_valid:
         channels.append("webhook")
     if (
         env.get("AEGIS_SMTP_HOST")
@@ -78,7 +96,24 @@ def enqueue_message(
 
 
 def enqueue_scan_alert(connection, org_id: int, run_id: int, events: list[dict], new_findings: list[dict]) -> int:
-    if not events and not new_findings:
+    new_keys = {
+        (
+            int(item.get("asset_id") or 0),
+            str(item.get("kind") or ""),
+            tuple(sorted(int(value) for value in (item.get("obs") or []) if str(value).isdigit())),
+        )
+        for item in new_findings
+    }
+    alert_events = []
+    for event in events:
+        key = (
+            int(event.get("asset_id") or 0),
+            str(event.get("kind") or ""),
+            tuple(sorted(int(value) for value in (event.get("obs") or []) if str(value).isdigit())),
+        )
+        if event.get("kind") == "NEW_ASSET" or key in new_keys:
+            alert_events.append(event)
+    if not alert_events and not new_findings:
         return 0
     org = connection.execute(
         "SELECT name FROM organization WHERE id=?", (int(org_id),)
@@ -88,9 +123,9 @@ def enqueue_scan_alert(connection, org_id: int, run_id: int, events: list[dict],
         f"Организация: {org_name}",
         f"Scan run: {int(run_id)}",
         f"Новых findings: {len(new_findings)}",
-        f"Изменений: {len(events)}",
+        f"Изменений: {len(alert_events)}",
     ]
-    for event in events[:10]:
+    for event in alert_events[:10]:
         asset = connection.execute(
             "SELECT kind,value FROM asset WHERE id=? AND org_id=?",
             (int(event.get("asset_id") or 0), int(org_id)),
@@ -99,14 +134,14 @@ def enqueue_scan_alert(connection, org_id: int, run_id: int, events: list[dict],
         severity = str(event.get("severity") or "info").upper()
         description = str(event.get("text") or event.get("kind") or "изменение").replace("\n", " ")
         lines.append(f"- [{severity}] {target}: {description[:400]}")
-    if len(events) > 10:
-        lines.append(f"- Ещё изменений: {len(events) - 10}")
+    if len(alert_events) > 10:
+        lines.append(f"- Ещё изменений: {len(alert_events) - 10}")
     return enqueue_message(
         connection,
         org_id=org_id,
         event_type="scan_alert",
         dedupe_key=f"scan:{int(run_id)}:summary",
-        subject=f"AEGIS: scan завершён — findings {len(new_findings)}, изменений {len(events)}",
+        subject=f"AEGIS: scan завершён — findings {len(new_findings)}, изменений {len(alert_events)}",
         message="\n".join(lines),
     )
 
@@ -123,7 +158,7 @@ def enqueue_due_digests(connection=None, *, now: float | None = None) -> int:
             interval_hours = float(os.environ.get("AEGIS_DIGEST_INTERVAL_HOURS", "0"))
         except (TypeError, ValueError):
             return 0
-        if interval_hours <= 0 or not configured_channels():
+        if not math.isfinite(interval_hours) or interval_hours <= 0 or not configured_channels():
             return 0
         if not c.in_transaction:
             c.execute("BEGIN IMMEDIATE")
@@ -190,7 +225,7 @@ def _deliver(channel: str, payload: dict[str, Any], timeout: float = 10.0) -> No
             headers={"Content-Type": "application/json"},
             method="POST",
         )
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with _open_https_request(request, timeout=timeout) as response:
             result = json.loads(response.read().decode("utf-8"))
         if not isinstance(result, dict) or not result.get("ok"):
             raise RuntimeError("Telegram API rejected the message")
@@ -295,7 +330,7 @@ def dispatch_outbox(connection=None, *, limit: int = 10, now: float | None = Non
                     (
                         "failed" if exhausted else "queued",
                         current + delay,
-                        f"{type(exc).__name__}"[:120],
+                        f"{type(exc).__name__}: {exc}"[:500],
                         row["id"],
                     ),
                 )
