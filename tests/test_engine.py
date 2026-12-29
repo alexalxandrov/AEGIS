@@ -67,6 +67,45 @@ class EngineTest(unittest.TestCase):
         self.assertIsNotNone(row)
         self.assertEqual(row["value"], "scanner missing")
 
+    def test_passive_tentacle_is_blocked_for_out_of_scope_asset(self):
+        from aegis import scope
+
+        class PassiveTentacle(BaseTentacle):
+            name = "passive_out_of_scope"
+            called = False
+
+            def run(self, target):
+                type(self).called = True
+                return {"passive_key": "must not run"}
+
+        self.engine.register_tentacle(PassiveTentacle.name, PassiveTentacle)
+        asset_id = self.engine.get_or_create_asset_id("blocked.example")
+        scope.set_scope(
+            self.engine.db, asset_id, scope.OUT_OF_SCOPE,
+            ai_decision="passive_scope_test", method="test",
+        )
+        self.engine.db.commit()
+        PassiveTentacle.called = False
+
+        self.assertFalse(self.engine.run_step({
+            "tentacle": PassiveTentacle.name,
+            "target": "blocked.example",
+        }))
+        self.assertFalse(PassiveTentacle.called)
+        self.assertEqual(
+            self.engine.db.execute(
+                "SELECT COUNT(*) FROM observation WHERE asset_id=?",
+                (asset_id,),
+            ).fetchone()[0],
+            0,
+        )
+        denied = self.engine.db.execute(
+            "SELECT action,allowed,reason FROM action_log ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        self.assertEqual(denied["action"], f"tentacle:{PassiveTentacle.name}")
+        self.assertEqual(denied["allowed"], 0)
+        self.assertIn("passive collection denied", denied["reason"])
+
     def test_legacy_active_flag_requires_verified_scope(self):
         class LegacyActiveTentacle(BaseTentacle):
             name = "legacy_active_flag"
