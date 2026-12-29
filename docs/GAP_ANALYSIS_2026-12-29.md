@@ -1,0 +1,152 @@
+# AEGIS recovery gap analysis — 2026-12-29
+
+## Scope and conclusion
+
+This is a repository-backed gap analysis of five areas explicitly named in recovery Issue #5. It distinguishes implemented behavior from partial contracts and missing lifecycle behavior. It does not treat the existence of a table, endpoint, or helper as proof that the complete product workflow is implemented.
+
+**Conclusion:** graph history and AI citation validation have meaningful foundations; risk has two parallel scoring paths; scheduled-scan dispatch is durable but worker retry/lease recovery is incomplete; remediation is a manual finding-state transition rather than a verified remediation workflow.
+
+No runtime behavior or stored data is changed by this document.
+
+## Findings at a glance
+
+| Area | Current implementation | Remaining gap | Priority |
+|---|---|---|---|
+| Graph / time travel | Temporal edge events and an as-of graph endpoint | Asset lifecycle history and reliable edge-removal reconciliation | P1 |
+| Risk completeness | Evidence-aware finding assessments and organization risk endpoint | Two scoring models, manual reassessment, limited source factors | P1 |
+| AI claim-level citations | Citation IDs are allowlisted against the organization and persisted | Per-claim citation coverage is not enforced in every AI path | P1 |
+| Scheduler retries / leases | Atomic queue claim, attempts counter, schedule catch-up, notification outbox leases | Scan-task leases/heartbeats and bounded retry/requeue are absent | P0 |
+| Remediation verification | Findings can be accepted/resolved/false-positive/baselined | No remediation entity, action lifecycle, or evidence-backed verification | P2 |
+
+## 1. Graph and time-travel
+
+### Implemented
+
+- `aegis/graph.py` maintains `graph_edge_history` and append-only `graph_edge_event` records.
+- `aegis/store.py::edge` upserts the current edge and appends a temporal sighting through `Graph.add_edge`.
+- `Graph.edges_at(timestamp)` reconstructs the latest edge state at a Unix timestamp.
+- `GET /api/orgs/{org_id}/graph/at` returns nodes and edges for an as-of timestamp.
+- Assets and observations carry `first_seen`, `last_seen` / `last_confirmed`; scope decisions have their own history.
+
+### Gaps
+
+1. The as-of endpoint selects assets by `first_seen <= at`, but does not reconstruct historical asset deletion or liveness. Current `last_seen` and `is_alive` are not an as-of asset state.
+2. `Graph.remove_edge` can append an inactive edge event, but the audited collection path does not currently provide a general reconciliation pass that calls it when a relationship disappears. A missing edge can therefore remain current.
+3. The one-time backfill creates a single event for each pre-existing current edge at its current `last_seen` / `first_seen`; it cannot recreate earlier relationship changes that were never recorded.
+4. The graph endpoint limits returned edges but does not expose a cursor for temporal event pagination.
+
+### Acceptance criteria
+
+- Add asset lifecycle events (created, observed, disappeared/reappeared) and reconstruct node state as-of a timestamp.
+- Reconcile selected relationships after each relevant collection and record inactive events when evidence expires or a relationship is no longer observed.
+- Add tests for edge add/remove/re-add, asset disappearance/reappearance, legacy backfill and as-of reconstruction across each transition.
+
+## 2. Risk completeness
+
+### Implemented
+
+- `aegis/risk_engine.py::assess_finding` calculates an explainable per-finding score using severity, evidence presence, asset existence/attribution confidence and limited InternetDB vulnerability hints.
+- It stores `risk_assessment` rows with factors and rationale; `POST /api/orgs/{org_id}/risk/reassess` invokes it.
+- The code explicitly avoids inventing CVSS, EPSS or KEV values when sources do not provide them.
+- `GET /api/orgs/{org_id}/risk` returns open-finding counts, assessments and organization risk.
+
+### Gaps
+
+1. Organization-level `score` and `top_assets` still come from `diff.risk`, which is a separate severity-weighted aggregation over the top assets. Per-finding `risk_engine` assessments are not the canonical source for that aggregate.
+2. Reassessment is an explicit API operation; the scan completion path does not automatically reassess new/changed findings.
+3. Risk factors are incomplete: InternetDB vulnerability names are treated as hints, but CVSS/EPSS/KEV and exploitability/asset criticality are not incorporated unless a trustworthy observation exists. The code correctly returns null for absent metrics.
+4. There is no documented calibration dataset or regression suite showing that score changes are monotonic and stable as evidence/confidence changes.
+
+### Acceptance criteria
+
+- Define one documented organization score and one per-finding score, with explicit aggregation and deduplication rules.
+- Trigger reassessment for new or materially changed findings while preserving assessment history.
+- Add source-specific, provenance-preserving CVSS/EPSS/KEV factors only when present in observations.
+- Add tests for missing metrics, duplicate observations, confidence boundaries, severity changes and organization aggregation.
+
+## 3. AI claim-level citations
+
+### Implemented
+
+- `aegis/ai_analyst.py` instructs the model to return an answer plus citation IDs.
+- `_validate_cites` checks that each supplied citation identifier exists inside the current organization before it is persisted.
+- `aegis/ai_advanced.py` reuses the citation validation and stores analysis/citation metadata.
+- `AI.py` tool results expose stable references such as `asset:N`, `obs:N`, `finding:N` and `change:N`; the system prompt asks the model to cite material facts.
+
+### Gaps
+
+1. Validation checks that cited IDs exist and belong to the organization; it does not prove that each factual claim in the answer is supported by its attached citation.
+2. The free-form final response from `UnifiedOllamaAgent.think_and_act` is not passed through the same post-generation citation validator.
+3. Citation lists are answer-level rather than a structured claim-to-evidence map. Unsupported sentences can remain beside valid citations.
+4. There is no automated check that a citation's evidence type is sufficient for the claim (for example, a passive hint versus a confirmed finding).
+
+### Acceptance criteria
+
+- Return structured claims with one or more evidence IDs per claim.
+- Validate ID existence, organization ownership, asset association and evidence type.
+- Mark unsupported claims as hypotheses/unknown or remove them; never silently borrow a citation from another claim.
+- Apply the same validator to AI Analyst, AI Advanced and the AI.py report path.
+
+## 4. Scheduler retries and lease recovery
+
+### Implemented
+
+- `db.claim` atomically claims queued tasks and increments `task.attempts`.
+- Scan workers claim the exact run-specific task; duplicate workers cannot execute the same queued run.
+- Durable per-asset schedules persist `next_run_at`; due schedules are caught up after API restart.
+- PR #25 added a separate notification outbox with a delivery lease, bounded attempts and exponential backoff.
+
+### Gaps
+
+1. The general `task` row has an attempts counter but no lease timestamp/heartbeat. `scan_task` has no attempt counter or lease metadata.
+2. `mark_stale_on_boot` marks running scans/tasks failed or interrupted; it does not requeue them with bounded backoff.
+3. A worker crash after claiming a scan leaves no live lease expiry that another worker can reclaim while the process remains up.
+4. Source-level failures are represented as partial/failed task statuses, but retry policy is not differentiated by transient versus permanent failure.
+5. Notification outbox recovery is not a substitute for scan worker recovery; these are separate queues and acceptance contracts.
+
+### Acceptance criteria
+
+- Add `lease_until`, `heartbeat_at`, `attempts`, `max_attempts` and `run_after` semantics for scan tasks.
+- Reclaim expired leases atomically; retry only transient failures with capped exponential backoff.
+- Preserve operator cancellation and never replay a completed run.
+- Add crash/restart tests covering claim, heartbeat, expiry, retry, exhaustion and duplicate-worker races.
+
+## 5. Remediation verification
+
+### Implemented
+
+- Findings have states such as `open`, `accepted`, `resolved`, `false_positive` and `baseline`.
+- API and CLI allow an operator to change a finding state and attach a note.
+- Findings retain observation IDs, rationale and recommendation fields.
+
+### Gaps
+
+1. There is no remediation record/table with owner, planned action, status, timestamps or target change.
+2. A finding can be marked `resolved` by state update alone; the transition does not require a later scan or new evidence.
+3. No verification run is linked to a remediation attempt, and no rule checks whether the original evidence has disappeared or changed.
+4. Accepted, resolved and false-positive are distinct states, but there is no enforced transition model or audit trail for every finding-state change.
+
+### Acceptance criteria
+
+- Introduce a remediation record linked to a finding, with proposed action, owner, status and audit timestamps.
+- Require a verification scan or explicitly recorded operator evidence before marking a remediation verified/resolved.
+- Preserve failed verification attempts and re-open findings when the original condition reappears.
+- Keep acceptance/false-positive decisions separate from verified remediation.
+
+## Recommended implementation order
+
+1. **P0 — scan worker lease/retry contract.** It protects the durable scheduler's core reliability and is independent of the notification outbox.
+2. **P1 — graph asset lifecycle and edge reconciliation.** This makes temporal graph answers trustworthy rather than merely queryable.
+3. **P1 — unify risk aggregation and automatic reassessment.** Keep source provenance and never synthesize missing CVSS/EPSS/KEV.
+4. **P1 — claim-to-evidence citation validator.** Apply it consistently to every LLM response path.
+5. **P2 — remediation lifecycle and verification.** Build only after finding-state semantics and evidence linkage are stable.
+
+## Scope decision still required
+
+The separate lightweight/quick passive profile remains conditional in recovery Issue #5. The repository currently has a full local-first passive profile; this analysis does not invent a requirement for a second profile. Keep that item open until the product owner confirms whether a faster, reduced-coverage profile is still wanted.
+
+## Non-claims
+
+- This report does not declare graph/time-travel, risk, citations, scheduler retry/recovery or remediation complete.
+- It does not change scan behavior, scope policy, Ollama configuration, stored data or network targets.
+- Product roadmap phase acceptance remains separate from completion of this recovery analysis.
