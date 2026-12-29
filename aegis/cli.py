@@ -236,6 +236,29 @@ def cmd_scope(a):
 
 
 def cmd_dns(a):
+    # This low-level diagnostic has no explicit organization selector. Fail
+    # closed when the name is explicitly excluded in any stored inventory.
+    connection = db.connect()
+    try:
+        excluded = connection.execute(
+            """SELECT org.name FROM asset
+               JOIN organization org ON org.id=asset.org_id
+               WHERE asset.kind='domain'
+                 AND lower(rtrim(asset.value,'.'))=lower(rtrim(? ,'.'))
+                 AND upper(coalesce(asset.scope,'CANDIDATE'))='OUT_OF_SCOPE'
+               ORDER BY org.name""",
+            (a.name.strip(),),
+        ).fetchall()
+    finally:
+        connection.close()
+    if excluded:
+        names = ", ".join(str(row["name"]) for row in excluded)
+        print(
+            f"[scope] DNS lookup blocked: {a.name} is OUT_OF_SCOPE "
+            f"in stored organization(s): {names}"
+        )
+        return
+
     from .tentacles import dns
     for record_type in ("A", "AAAA", "NS", "MX"):
         result = dns.resolve(a.name, record_type)
