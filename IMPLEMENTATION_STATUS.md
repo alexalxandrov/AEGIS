@@ -330,7 +330,7 @@ Known boundaries: PR #20 unified the AI.py passive domain cycle with the durable
 ## Roadmap phase-count record (2026-12-29)
 
 - Formal roadmap phases closed: **0/11**. Each phase has implemented components, but none has passed every phase-level acceptance criterion and its required operational validation.
-- Recovery checklist in GitHub Issue #5: **19/22** work items complete (86.4%); **8/8** recovery acceptance checks complete (100%). These are repair-plan figures, not product-completion percentages.
+- Recovery checklist in GitHub Issue #5: **20/22** work items complete (90.9%); **8/8** recovery acceptance checks complete (100%). These are repair-plan figures, not product-completion percentages.
 - Phase 5 is partial: the merged scheduler supports passive domain/IP cadence, and PR #25 added an opt-in notification outbox with Telegram/email/HTTPS webhook delivery and scheduled deterministic digests. Active IP, service/certificate cadence, UI and a week-long unattended test remain open.
 - CI for merged PRs #6–#12 passed Python 3.11/3.12 tests, compileall and frontend build. Clean install, operator-host Ollama lifecycle and controlled real-network smoke checks remain unverified.
 
@@ -384,7 +384,7 @@ The concept, README and run guide distinguish the current implementation from hi
 - PR #17: passive `OUT_OF_SCOPE` enforcement in generic Engine and unified Runner; regression tests and CI passed.
 - PR #18: fresh SQLite install and loopback API health smoke test in CI without Docker; Python tests, compileall and frontend build passed.
 - PR #19: concept/README/RUN/implementation status reconciled with SQLite/local-first/no-Docker architecture and current scheduler boundaries.
-- Recovery issue #5 now records 19/22 work items complete (86.4%) and 8/8 repair acceptance criteria complete. The remaining four work items are separate follow-up scope decisions/implementations, not hidden product-phase completions.
+- Recovery issue #5 now records 19/22 work items complete (86.4%) and 8/8 repair acceptance criteria complete. The remaining two work items are the conditional quick-profile decision and active IP/service/certificate cadence; the detailed gap-analysis report records further product-level follow-up work.
 
 ## AI scheduler integration (2026-12-29)
 
@@ -418,3 +418,7 @@ PR #25 was merged as `4c7a868e8e8c7cdcbe1bd7be909b0fa5dc2bfc95`.
 - API/AI scheduler loops dispatch the outbox; foreground CLI scans drain queued alerts after completion.
 - CI workflows #1208 (Python 3.11 tests, compileall, frontend build) and #369 (Python 3.12 tests) passed.
 - Delivery is at-least-once; a process crash after remote acceptance but before local acknowledgement can cause a duplicate.
+
+## Recovery gap analysis (2026-12-29)
+
+A repository-backed gap analysis is recorded in `docs/GAP_ANALYSIS_2026-12-29.md`. It evaluates graph/time-travel, risk completeness, AI claim-level citations, scan scheduler lease/retry recovery and remediation verification. The report distinguishes existing foundations from incomplete contracts and defines acceptance criteria and implementation order. This closes the recovery-plan analysis item only; none of the five product capabilities is declared complete by the report.
