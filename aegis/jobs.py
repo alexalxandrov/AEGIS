@@ -18,8 +18,8 @@ MONITORING_CADENCES = {
 }
 MONITORING_PASSIVE_SOURCES = ["crt.sh", "dns", "email_policy"]
 MONITORING_IP_PASSIVE_SOURCES = ["dns", "local_ip2asn", "local_rir_stats", "local_geoip", "public_feeds"]
+MONITORING_IP_ACTIVE_SOURCES = MONITORING_IP_PASSIVE_SOURCES + ["network_scan"]
 MONITORING_ACTIVE_SOURCES = MONITORING_PASSIVE_SOURCES + ["http_tls", "crawler"]
-MONITORING_IP_ACTIVE_SOURCES = ["network_scan"]
 
 
 def _conn():
@@ -190,7 +190,8 @@ def create_monitoring_schedule(
 
     interval_seconds = MONITORING_CADENCES[tier]
     source_names = (
-        (MONITORING_IP_ACTIVE_SOURCES if asset_kind == "ip" else MONITORING_ACTIVE_SOURCES) if scan_mode == "active"
+        MONITORING_ACTIVE_SOURCES if scan_mode == "active" and asset_kind == "domain"
+        else MONITORING_IP_ACTIVE_SOURCES if scan_mode == "active" and asset_kind == "ip"
         else MONITORING_IP_PASSIVE_SOURCES if asset_kind == "ip"
         else MONITORING_PASSIVE_SOURCES
     )
