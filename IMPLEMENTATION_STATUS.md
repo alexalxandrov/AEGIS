@@ -498,8 +498,7 @@ Stage 06 implementation work is in review on a dedicated branch; this does **not
 ### Validation boundary and remaining work
 
 - GitHub Actions passed Python compilation, the full Python test suite and frontend production build on code commit `c7fa5a146f20c8c7213b95582d86ae68f660e594` (CI run [#52635412719](https://github.com/alexalxandrov/AEGIS/actions/runs/52635412719); separate tests run [#52635412626](https://github.com/alexalxandrov/AEGIS/actions/runs/52635412626)).
-- Source-level errors that `runner` catches and returns as `source_errors` still produce partial results; they are not automatically retried by this worker-level policy. Retrying individual adapters needs source-specific transient/permanent classification and idempotency review.
 - Source adapters whose errors are caught by Runner and returned as `source_errors` still yield a partial scan; adapter-level automatic retry remains deferred until each adapter has a source-specific transient/permanent error contract and idempotency review.
 - The bounded shutdown policy is covered by controlled tests, but no operator-host validation or week-long unattended scheduler/notification soak is claimed. No public or third-party target was probed.
 
-Roadmap stage 06 remains `PARTIAL` until the remaining lifecycle/health work, review, final CI and operational acceptance criteria are completed.
+Roadmap stage 06 remains `PARTIAL` until PR review, final branch-head CI and operator-side operational acceptance (including unattended soak) are completed.
