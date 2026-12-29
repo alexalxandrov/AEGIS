@@ -390,3 +390,8 @@ The registry no longer reports Government advisories healthy merely because publ
 ### Temporal graph removal idempotency (PR #16; CI green, merge pending)
 
 `Graph.remove_edge()` previously looked for any historical `active=1` event, so repeated removals could append duplicate inactive events after the relationship was already absent. It now checks only the latest event state (ordered by `observed_at,id`) and emits a tombstone only when the latest temporal state is active or the current edge row still exists. `tests/test_graph_temporal.py` verifies reconstruction before/after add, remove and re-add, evidence IDs/confidence, and that a repeated removal does not create a third event. CI passed on head `ecc0bdb248d7864a0a30ba973850d5f56d996fa9`: Python 3.11 and 3.12 full suites, compileall and frontend build.
+
+
+### Scan queue restart semantics audit (PR #16; CI green, merge pending)
+
+Clarified that `db.claim()` is an atomic status claim, not a time-based lease: the task schema has no lease expiry or heartbeat. Scan startup recovery intentionally marks in-flight `scan_run` rows `interrupted`, their `scan_task`/queue task rows failed, and leaves never-started queued runs queued for dispatch. This avoids silently replaying potentially active collection after a process restart, but automatic retry/backoff and expiring leases are not implemented. Added `tests/test_queue_recovery.py` to lock down this restart behavior, and corrected misleading lease wording in `db.py`/`jobs.py`. CI passed on head `372dcece5614092c4b91abae31d11987da60f943`: Python 3.11, Python 3.12, compileall and frontend production build.
