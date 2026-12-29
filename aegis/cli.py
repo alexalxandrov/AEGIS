@@ -149,7 +149,7 @@ def cmd_probe(a):
             "kind": row["kind"],
             "value": row["value"],
             "scope": row["scope"],
-            "scope_enforcement": "disabled",
+            "scope_enforcement": "active requires VERIFIED; OUT_OF_SCOPE blocks all collection",
         }, ensure_ascii=False))
     finally:
         connection.close()
