@@ -158,6 +158,9 @@ def test_webhook_channel_requires_https_and_email_requires_destination():
     assert "webhook" not in notifications.configured_channels({
         "AEGIS_WEBHOOK_URL": "http://hooks.example.test/notify"
     })
+    assert "webhook" not in notifications.configured_channels({
+        "AEGIS_WEBHOOK_URL": "https://user:password@hooks.example.test/notify"
+    })
     assert "webhook" in notifications.configured_channels({
         "AEGIS_WEBHOOK_URL": "https://hooks.example.test/notify"
     })
@@ -171,3 +174,35 @@ def test_webhook_channel_requires_https_and_email_requires_destination():
         "AEGIS_SMTP_FROM": "aegis@example.test",
         "AEGIS_SMTP_TO": "ops@example.test",
     })
+
+
+def test_outbox_recovers_expired_delivery_lease():
+    connection = _connection()
+    try:
+        with patch.dict("os.environ", _telegram_env(), clear=True):
+            notifications.enqueue_message(
+                connection,
+                org_id=1,
+                event_type="test",
+                dedupe_key="expired-lease",
+                subject="Test",
+                message="Body",
+                created=1000,
+            )
+        connection.execute(
+            """UPDATE notification_outbox
+               SET status='sending',attempts=1,lease_until=1050
+               WHERE dedupe_key='expired-lease'"""
+        )
+        connection.commit()
+        with patch("aegis.notifications._deliver") as deliver:
+            result = notifications.dispatch_outbox(connection, now=1051)
+        assert result == {"sent": 1, "retried": 0, "failed": 0}
+        deliver.assert_called_once()
+        row = connection.execute(
+            "SELECT status,attempts FROM notification_outbox WHERE dedupe_key='expired-lease'"
+        ).fetchone()
+        assert row["status"] == "sent"
+        assert row["attempts"] == 2
+    finally:
+        connection.close()
