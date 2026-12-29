@@ -324,7 +324,7 @@ PR #11 was merged as `92b99188c06028be379a166616325fb50509f005`.
 - Runner and diff are restricted to the selected domain asset; other inventory assets are not crawled by the scheduled job.
 - Python tests on Python 3.11 and 3.12, compileall and frontend build passed for the merged PR.
 
-Known boundaries: PR #20 unified the AI.py passive domain cycle with the durable scheduler and disabled direct passive LLM collection. The scheduler remains domain-only; IP/service/certificate cadence, alert delivery and scheduled digests are not implemented. The monitoring roadmap remains incomplete.
+Known boundaries: PR #20 unified the AI.py passive domain cycle with the durable scheduler and disabled direct passive LLM collection. PR #21 extended passive cadence to IP assets with asset-scoped PTR, local ASN/RIR/GeoIP and reputation-feed enrichment. Active IP, service and certificate cadence, alert delivery and scheduled digests are not implemented. The monitoring roadmap remains incomplete.
 
 
 ## Roadmap phase-count record (2026-12-29)
@@ -395,4 +395,14 @@ PR #20 was merged as `b6a9f46aad7eddfd4ec06b24738468668602bfd0`.
 - Direct passive collection from the LLM is disabled in scheduler mode; the AI loop analyzes evidence while durable workers perform collection.
 - Asset-scoped DNS runs now limit PTR enrichment to selected IP assets and IPs linked to selected domains through `resolves_to`, with regression coverage.
 - The new tests, Python 3.11/3.12 suites, compileall and frontend production build passed in CI workflows #1180 and #341.
-- Remaining boundary: per-asset cadence is still domain-only. IP/service/certificate scheduling is not complete, so recovery Issue #5 remains at 18/22.
+- PR #21 subsequently added passive IP cadence and exact inventory filtering for IP enrichment. Remaining boundary: active IP plus service/certificate cadence is still incomplete, so recovery Issue #5 remains at 18/22.
+
+## Passive IP monitoring (2026-12-29)
+
+PR #21 was merged as `e8affc07f907fc2bb2d39e1930314df3039ee7d2`.
+
+- Durable monitoring schedules now support passive IP assets as well as domains.
+- IP profile: PTR DNS, local IP-to-ASN/RIR/GeoIP snapshots and local correlation against public reputation feeds.
+- The runner filters each IP enrichment adapter by the exact asset IDs in a scheduled run. Unrelated inventory IPs are not queried or enriched by that run.
+- Active IP schedules remain disabled; service and certificate cadence are not yet implemented.
+- CI workflows #1189 (Python 3.11 + compileall + frontend build) and #350 (Python 3.12 tests) passed.
