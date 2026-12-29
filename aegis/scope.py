@@ -30,6 +30,14 @@ def set_scope(c, asset_id, state, ai_decision=None, method="neural", note=""):
         "INSERT INTO scope_decision(asset_id,old_scope,new_scope,ai_decision,method,note,created) VALUES(?,?,?,?,?,?,?)",
         (asset_id, old, state, ai_decision, method, note, time.time()),
     )
+    _log(
+        c,
+        ai_decision or "operator",
+        "set_scope",
+        r["value"],
+        True,
+        f"scope={old} -> {state}; method={method}",
+    )
     return True
 
 
