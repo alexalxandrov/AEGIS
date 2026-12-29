@@ -83,7 +83,7 @@ class CrawlerTentacle(BaseTentacle):
 
         def enqueue(raw_url: str, depth: int) -> None:
             safe_url = same_origin_url(raw_url)
-            if safe_url and safe_url not in visited and safe_url not in queued and depth <= depth_limit:
+            if safe_url and safe_url not in visited and safe_url not in queued and depth <= depth_limit and len(queued) < page_limit:
                 queue.append((safe_url, depth))
                 queued.add(safe_url)
 

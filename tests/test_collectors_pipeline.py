@@ -98,6 +98,77 @@ class PassiveCollectorPipelineTests(unittest.TestCase):
             )
 
 
+    def test_crawler_stores_only_head_metadata_and_requires_verified_scope(self):
+        asset_id, _ = runner._insert_asset(
+            self.connection, 1, "domain", "example.com", scope=scope.CANDIDATE
+        )
+        crawler_payload = {
+            "crawler_pages_count": 1,
+            "crawler_content_downloaded": False,
+            "crawler_page_body_bytes": 0,
+            "crawler_mode": "head_only",
+            "crawler_page_1_url": "https://example.com/",
+            "crawler_page_1_status": 200,
+            "crawler_page_1_metadata": {
+                "method": "HEAD",
+                "status_code": 200,
+                "content-type": "text/html",
+                "content-length": "1234",
+            },
+        }
+        calls = []
+
+        def fake_crawler(_connection, _asset):
+            calls.append(True)
+            return crawler_payload
+
+        with patch("aegis.runner.ti.query_domain", return_value=None), patch(
+            "aegis.runner.passive_dns.lookup", return_value=[]
+        ):
+            denied = runner.probe_org(
+                self.connection,
+                "Pipeline test",
+                crawler_fn=fake_crawler,
+                enabled_sources={"crawler"},
+            )
+            self.assertEqual(calls, [])
+            self.assertGreaterEqual(denied.get("active_scope_denied", 0), 1)
+
+            scope.set_scope(
+                self.connection, asset_id, scope.VERIFIED,
+                ai_decision="crawler_test", method="test",
+            )
+            self.connection.commit()
+            result = runner.probe_org(
+                self.connection,
+                "Pipeline test",
+                crawler_fn=fake_crawler,
+                enabled_sources={"crawler"},
+            )
+
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(result["source_errors"], [])
+        row = self.connection.execute(
+            "SELECT value FROM observation WHERE asset_id=? AND source='crawler' AND key LIKE 'head:%'",
+            (asset_id,),
+        ).fetchone()
+        self.assertIsNotNone(row)
+        saved = json.loads(row["value"])
+        self.assertEqual(saved["method"], "HEAD")
+        self.assertEqual(saved["status"], 200)
+        self.assertNotIn("body", saved)
+        self.assertNotIn("html", saved)
+        self.assertEqual(
+            self.connection.execute(
+                "SELECT COUNT(*) FROM finding WHERE kind='CRAWL_PAGE'"
+            ).fetchone()[0],
+            0,
+        )
+        self.assertEqual(
+            self.connection.execute("SELECT COUNT(*) FROM evidence").fetchone()[0],
+            0,
+        )
+
     def test_collectors_report_ct_failures_instead_of_empty_success(self):
         with patch(
             "aegis.collectors.ct.cached_rows",
