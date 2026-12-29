@@ -493,7 +493,7 @@ Stage 06 implementation work is in review on a dedicated branch; this does **not
 
 - GitHub Actions passed Python compilation, the full Python test suite and frontend production build on final code commit `aec03b778349214f45cccde0cd4131f848d775ed` (CI run [#52634124451](https://github.com/alexalxandrov/AEGIS/actions/runs/52634124451); separate tests run [#52634124454](https://github.com/alexalxandrov/AEGIS/actions/runs/52634124454)).
 - Source-level errors that `runner` catches and returns as `source_errors` still produce partial results; they are not automatically retried by this worker-level policy. Retrying individual adapters needs source-specific transient/permanent classification and idempotency review.
-- Full application shutdown coordination for in-flight scan threads, scheduler/worker health metrics and oldest-queued-task visibility remain open.
+- Read-only `GET /api/worker-health` and the Monitoring UI expose scheduler running/stopping state, last successful tick/error type, active in-process workers, queued/due/running scans, expired leases and oldest queued-task age. Full graceful shutdown coordination for in-flight scan threads remains open.
 - No operator-host, live-target or week-long unattended soak test is claimed. No public or third-party target was probed.
 
 Roadmap stage 06 remains `PARTIAL` until the remaining lifecycle/health work, review, final CI and operational acceptance criteria are completed.
