@@ -161,6 +161,9 @@ def test_webhook_channel_requires_https_and_email_requires_destination():
     assert "webhook" not in notifications.configured_channels({
         "AEGIS_WEBHOOK_URL": "https://user:password@hooks.example.test/notify"
     })
+    assert "webhook" not in notifications.configured_channels({
+        "AEGIS_WEBHOOK_URL": "https://["
+    })
     assert "webhook" in notifications.configured_channels({
         "AEGIS_WEBHOOK_URL": "https://hooks.example.test/notify"
     })
