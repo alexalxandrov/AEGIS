@@ -1727,17 +1727,20 @@ def run_org(
                     match = match_by_fingerprint.get(evidence["fingerprint"])
                     if not match:
                         continue
-                    certificate_id, created = _insert_asset(
-                        conn, org_id, "certificate_sha1", evidence["fingerprint"],
-                        scope="THIRD_PARTY",
-                    )
-                    if created:
-                        total_stats["assets_new"] += 1
-                    store.edge(
-                        conn, evidence["asset_id"], certificate_id,
-                        "presents_tls_certificate", confidence=0.95,
-                        obs_ids=[evidence["observation_id"]],
-                    )
+                    if evidence.get("asset_kind") == "certificate_sha1":
+                        certificate_id = int(evidence["asset_id"])
+                    else:
+                        certificate_id, created = _insert_asset(
+                            conn, org_id, "certificate_sha1", evidence["fingerprint"],
+                            scope="THIRD_PARTY",
+                        )
+                        if created:
+                            total_stats["assets_new"] += 1
+                        store.edge(
+                            conn, evidence["asset_id"], certificate_id,
+                            "presents_tls_certificate", confidence=0.95,
+                            obs_ids=[evidence["observation_id"]] if evidence["observation_id"] else [],
+                        )
                     if _observe(
                         conn, certificate_id, "sslbl_cert", "blacklist_entry",
                         match, allow_empty=True,
@@ -1757,12 +1760,13 @@ def run_org(
                         "listed_in_sslbl_certificate_blacklist",
                         confidence=0.95, obs_ids=match_evidence_ids,
                     )
-                    store.edge(
-                        conn, evidence["asset_id"], feed_id,
-                        "presents_sslbl_listed_certificate",
-                        confidence=0.95,
-                        obs_ids=[evidence["observation_id"]] + match_evidence_ids,
-                    )
+                    if evidence.get("asset_kind") == "domain":
+                        store.edge(
+                            conn, evidence["asset_id"], feed_id,
+                            "presents_sslbl_listed_certificate",
+                            confidence=0.95,
+                            obs_ids=[evidence["observation_id"]] + match_evidence_ids,
+                        )
             except Exception as exc:
                 total_stats["source_errors"].append({
                     "source": "sslbl_cert", "error": type(exc).__name__,
