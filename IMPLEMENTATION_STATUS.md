@@ -443,7 +443,7 @@ PR #28 adds explicit active IP cadence through `network_scan`.
 
 ## Recovery gap analysis (2026-12-29)
 
-See `GAP_ANALYSIS.md` for the evidence-based subsystem review and acceptance work remaining.
+See `docs/GAP_ANALYSIS_2026-12-29.md` for the evidence-based subsystem review and acceptance work remaining.
 
 - Temporal graph: edge `edges_at(timestamp)` exists; complete as-of asset/observation/finding reconstruction and arbitrary interval diff remain open.
 - Risk: persisted explainable heuristic exists; full evidence classes, calibrated model and lifecycle integration remain open.

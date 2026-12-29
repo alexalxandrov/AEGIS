@@ -143,10 +143,41 @@ No runtime behavior or stored data is changed by this document.
 
 ## Scope decision still required
 
-The separate lightweight/quick passive profile remains conditional in recovery Issue #5. The repository currently has a full local-first passive profile; this analysis does not invent a requirement for a second profile. Keep that item open until the product owner confirms whether a faster, reduced-coverage profile is still wanted.
+The separate lightweight/quick passive profile was conditional in recovery Issue #5. No measurable latency/storage requirement or explicit acceptance need was confirmed in the recovery specification. Decision: keep the full local-first passive profile canonical and do not add a second profile without a concrete requirement.
 
 ## Non-claims
 
 - This report does not declare graph/time-travel, risk, citations, scheduler retry/recovery or remediation complete.
 - It does not change scan behavior, scope policy, Ollama configuration, stored data or network targets.
 - Product roadmap phase acceptance remains separate from completion of this recovery analysis.
+
+## 6. Per-asset cadence extension and scope boundary
+
+PR #28 adds active IP cadence using only the `network_scan` source.
+
+- Active IP schedules require `VERIFIED` at schedule creation and re-check the scope immediately before execution.
+- The active runner uses only IP asset IDs present in the run's `asset_ids`. A domain-scoped schedule cannot fan out to other IPs in the organisation.
+- Passive domain/IP schedules remain supported; active domain schedules use HTTP/TLS metadata and the HEAD-only crawler.
+- The scheduler still rejects `service` and certificate-asset schedules. There is no canonical service asset identity/parent relation, and a certificate fingerprint alone is not a safe probe target. Certificate monitoring must resolve an explicit VERIFIED endpoint parent and define passive-versus-active semantics before it can be scheduled.
+- Regression tests cover active IP authorization, dispatch and exact runner filtering. CI for PR #28 passed Python 3.11/3.12, compileall and frontend build.
+
+## 7. Notifications and operational acceptance
+
+PR #25 adds the durable notification outbox, idempotent scan alerts, opt-in Telegram/HTTPS webhook/TLS SMTP transports and scheduled deterministic digests. Notification delivery uses its own expiring lease and bounded exponential retry. This does not provide scan-task lease recovery.
+
+Remaining operational gaps:
+
+- Channel configuration and health are environment-only; there is no operator UI.
+- External delivery tests are mocked; no live Telegram/SMTP/webhook credentials were supplied.
+- At-least-once delivery means a remote accept followed by local crash before marking `sent` can cause a duplicate.
+- No week-long unattended scheduler/notification soak test was performed.
+- Operator-host Ollama/model and live-source checks remain unverified.
+
+## 8. Recovery status after PR #25 and PR #28
+
+- Notification/digest implementation is merged and CI-verified.
+- Active IP cadence is merged, VERIFIED-gated and restricted to exact selected IP IDs.
+- The lightweight profile was not confirmed as a product requirement and is deferred by decision.
+- The repository-backed gap analysis is complete as an analysis deliverable; the technical gaps listed above remain implementation work.
+- The only remaining recovery checklist item is service/certificate cadence, pending a defined parent-asset model and explicit runner contract. This is not marked complete by documentation alone.
+- Formal product roadmap acceptance remains 0/11 phases. No live-target, live-delivery, Ollama-host or week-long soak validation is claimed.
