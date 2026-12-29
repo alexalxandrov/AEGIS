@@ -478,6 +478,7 @@ Stage 06 implementation work is in review on a dedicated branch; this does **not
 - `recover_expired_tasks()` atomically reclaims expired scan leases. Remaining attempts are requeued with persisted jittered exponential backoff (30-second base, 900-second cap); the default budget is three total attempts. Exhausted work reaches a terminal failed state. Operator cancellation wins over retry.
 - Startup recovery reclaims in-flight scan work from the prior process in batches of at most 250. Runtime scheduler ticks also reclaim expired leases. `kick_queued()` starts only scans whose persisted `run_after` is due.
 - Source-task rows record their attempt/lease state. Retry clears run progress and prior transient stats so the next run has an honest progress view.
+- Read-only `GET /api/worker-health` and the Monitoring UI expose scheduler running/stopping state, last successful tick/error type, active in-process workers, queued/due/running scans, expired leases and oldest queued-task age.
 - Retry classification is deliberately conservative: timeouts, connection/OS failures and SQLite busy/locked/temporary operational errors are transient; unknown worker exceptions fail closed.
 
 ### Regression coverage added
@@ -491,7 +492,7 @@ Stage 06 implementation work is in review on a dedicated branch; this does **not
 
 ### Validation boundary and remaining work
 
-- GitHub Actions passed Python compilation, the full Python test suite and frontend production build on final code commit `aec03b778349214f45cccde0cd4131f848d775ed` (CI run [#52634124451](https://github.com/alexalxandrov/AEGIS/actions/runs/52634124451); separate tests run [#52634124454](https://github.com/alexalxandrov/AEGIS/actions/runs/52634124454)).
+- GitHub Actions passed Python compilation, the full Python test suite and frontend production build on code commit `a80f2f6a2c590debea8443f693a419dbc6e9fa7f` (CI run [#52634696389](https://github.com/alexalxandrov/AEGIS/actions/runs/52634696389); separate tests run [#52634696458](https://github.com/alexalxandrov/AEGIS/actions/runs/52634696458)).
 - Source-level errors that `runner` catches and returns as `source_errors` still produce partial results; they are not automatically retried by this worker-level policy. Retrying individual adapters needs source-specific transient/permanent classification and idempotency review.
 - Read-only `GET /api/worker-health` and the Monitoring UI expose scheduler running/stopping state, last successful tick/error type, active in-process workers, queued/due/running scans, expired leases and oldest queued-task age. Full graceful shutdown coordination for in-flight scan threads remains open.
 - No operator-host, live-target or week-long unattended soak test is claimed. No public or third-party target was probed.
