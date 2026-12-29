@@ -546,11 +546,6 @@ def _ingest_ct_records(
             item["name"] for item in (record.get("names") or [])
             if item.get("name_kind") == "ip"
         ]
-        in_scope_names.update(
-            value for value in san_names if _under_root(value, root)
-        )
-        related_names.update(san_names)
-        related_ips.update(san_ips)
         details = {
             "source": "certificate_transparency",
             "entry_type": record.get("entry_type"),
@@ -583,6 +578,15 @@ def _ingest_ct_records(
             "sha256:" + str(fingerprint).lower()
             if fingerprint else "ct-entry:" + entry_hash
         )
+        if _existing_asset_is_out_of_scope(
+            conn, org_id, "certificate", certificate_id
+        ):
+            continue
+        in_scope_names.update(
+            value for value in san_names if _under_root(value, root)
+        )
+        related_names.update(san_names)
+        related_ips.update(san_ips)
         evidence_ref = str(record.get("evidence_ref") or (
             f"ct://{record.get('log_id')}/{record.get('leaf_index')}"
         ))
