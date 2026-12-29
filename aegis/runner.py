@@ -363,7 +363,10 @@ def _record_discovered_services(
             continue
         try:
             host = ipaddress.ip_address(str(item.get("host") or ip_value))
-            port = int(item.get("port"))
+            raw_port = item.get("port")
+            if isinstance(raw_port, bool):
+                continue
+            port = int(raw_port)
         except (TypeError, ValueError):
             continue
         if host != expected_ip or not 1 <= port <= 65535:
