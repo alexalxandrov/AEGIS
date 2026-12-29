@@ -312,10 +312,14 @@ def test_service_and_certificate_schedules_enforce_parent_scope_and_mode():
         service_candidate, _ = db.insert_asset(
             conn, 1, "service", "tcp://192.0.2.40:443", scope.CANDIDATE
         )
+        service_parent_unverified, _ = db.insert_asset(
+            conn, 1, "service", "tcp://192.0.2.40:8443", scope.VERIFIED
+        )
         service_verified, _ = db.insert_asset(
             conn, 1, "service", "tcp://198.51.100.40:443", scope.VERIFIED
         )
         store.edge(conn, parent_candidate, service_candidate, "exposes_service", confidence=0.9)
+        store.edge(conn, parent_candidate, service_parent_unverified, "exposes_service", confidence=0.9)
         store.edge(conn, parent_verified, service_verified, "exposes_service", confidence=0.9)
         fingerprint = "a" * 40
         certificate_id, _ = db.insert_asset(
@@ -331,6 +335,10 @@ def test_service_and_certificate_schedules_enforce_parent_scope_and_mode():
         with pytest.raises(ValueError, match="active monitoring is not authorized"):
             jobs.create_monitoring_schedule(
                 conn, 1, service_candidate, cadence_tier="standard", mode="active", now=6000
+            )
+        with pytest.raises(ValueError, match="active monitoring is not authorized"):
+            jobs.create_monitoring_schedule(
+                conn, 1, service_parent_unverified, cadence_tier="standard", mode="active", now=6000
             )
         service_schedule = jobs.create_monitoring_schedule(
             conn, 1, service_verified, cadence_tier="standard", mode="active", now=6001
@@ -351,5 +359,25 @@ def test_service_and_certificate_schedules_enforce_parent_scope_and_mode():
         assert json.loads(certificate_schedule["sources_json"]) == [
             "certificate_expiry", "sslbl_cert"
         ]
+        with patch("aegis.jobs.start_run_async") as start:
+            run_ids = jobs.dispatch_due_schedules(conn, now=6005)
+        assert len(run_ids) == 2
+        start.assert_any_call(run_ids[0])
+        run_modes = {
+            jobs.get_run(conn, run_id)["mode"]: jobs.get_run(conn, run_id)["sources"]
+            for run_id in run_ids
+        }
+        assert "service_tcp" in run_modes["active"]
+        assert "certificate_expiry" in run_modes["passive"]
+        run_payloads = [
+            json.loads(conn.execute(
+                "SELECT payload FROM task WHERE run_id=? AND kind='scan'",
+                (run_id,),
+            ).fetchone()["payload"])
+            for run_id in run_ids
+        ]
+        assert {tuple(payload["asset_ids"]) for payload in run_payloads} == {
+            (service_verified,), (certificate_id,),
+        }
     finally:
         conn.close()
