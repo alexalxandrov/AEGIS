@@ -702,11 +702,9 @@ def run_org(
         total_stats["assets_new"] += stats["assets_new"]
         total_stats["source_errors"].extend(stats.get("source_errors", []))
 
-        # Active network scans retain an explicit per-run work budget. Passive
-    # local IP/ASN/RIR enrichment below always consumes the full IP inventory.
+        # Active network scans retain an explicit per-run work budget and, for
+    # scheduled runs, are restricted to the exact selected IP asset IDs.
     if allow_active and _source_enabled(enabled_sources, "network_scan"):
-        # Active IP work is restricted to the exact IDs selected for this run.
-        # A domain-scoped schedule must never fan out to the organization's IP inventory.
         ip_rows = _inventory_asset_rows(conn, org_id, "ip", asset_ids)
         active_ip_rows = (
             ip_rows[:max(0, int(limit))] if limit is not None else ip_rows
