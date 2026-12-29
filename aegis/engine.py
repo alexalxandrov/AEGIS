@@ -153,6 +153,7 @@ class AEGISEngine:
         is_active = (
             getattr(tentacle_cls, "mode", "passive") == "active"
             or bool(getattr(tentacle_cls, "requires_scope", False))
+            or bool(getattr(tentacle_cls, "active", False))
         )
 
         if is_active:
