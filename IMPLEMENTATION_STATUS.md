@@ -324,14 +324,14 @@ PR #11 was merged as `92b99188c06028be379a166616325fb50509f005`.
 - Runner and diff are restricted to the selected domain asset; other inventory assets are not crawled by the scheduled job.
 - Python tests on Python 3.11 and 3.12, compileall and frontend build passed for the merged PR.
 
-Known boundaries: PR #20 unified the AI.py passive domain cycle with the durable scheduler and disabled direct passive LLM collection. PR #21 extended passive cadence to IP assets with asset-scoped PTR, local ASN/RIR/GeoIP and reputation-feed enrichment. Active IP, service and certificate cadence are not implemented. PR #25 added optional Telegram/email/HTTPS-webhook alerts and scheduled deterministic digests. The monitoring roadmap remains incomplete.
+Known boundaries: PR #20 unified the AI.py passive domain cycle with the durable scheduler and disabled direct passive LLM collection. PR #21 extended passive cadence to IP assets with asset-scoped PTR, local ASN/RIR/GeoIP and reputation-feed enrichment. PR #29 added active IP cadence through network_scan for VERIFIED assets. Service and certificate cadence remain unimplemented. PR #25 added optional Telegram/email/HTTPS-webhook alerts and scheduled deterministic digests. The monitoring roadmap remains incomplete.
 
 
 ## Roadmap phase-count record (2026-12-29)
 
 - Formal roadmap phases closed: **0/11**. Each phase has implemented components, but none has passed every phase-level acceptance criterion and its required operational validation.
 - Recovery checklist in GitHub Issue #5: **20/22** work items complete (90.9%); **8/8** recovery acceptance checks complete (100%). These are repair-plan figures, not product-completion percentages.
-- Phase 5 is partial: the merged scheduler supports passive domain/IP cadence, and PR #25 added an opt-in notification outbox with Telegram/email/HTTPS webhook delivery and scheduled deterministic digests. Active IP, service/certificate cadence, UI and a week-long unattended test remain open.
+- Phase 5 is partial: the merged scheduler supports passive domain/IP cadence, and PR #25 added an opt-in notification outbox with Telegram/email/HTTPS webhook delivery and scheduled deterministic digests. Service/certificate cadence, UI and a week-long unattended test remain open.
 - CI for merged PRs #6–#12 passed Python 3.11/3.12 tests, compileall and frontend build. Clean install, operator-host Ollama lifecycle and controlled real-network smoke checks remain unverified.
 
 See `roadmap.txt → Фиксация прогресса на 2026-12-29` for the per-phase breakdown.
@@ -377,7 +377,7 @@ This validates the reproducible fresh SQLite + local API startup path in CI. It 
 
 ## Architecture documentation reconciliation (2026-12-29)
 
-The concept, README and run guide distinguish the current implementation from historical architecture proposals: SQLite/local-first/no Docker; `VERIFIED` for active work; `OUT_OF_SCOPE` excluded from all collection; durable per-domain scheduling through `aegis.jobs`. PR #20/#21 routed AI.py passive domain/IP monitoring through the durable dispatcher; PR #25 added opt-in alert delivery and scheduled digests. Active IP/service/certificate cadence remains open.
+The concept, README and run guide distinguish the current implementation from historical architecture proposals: SQLite/local-first/no Docker; `VERIFIED` for active work; `OUT_OF_SCOPE` excluded from all collection; durable per-domain scheduling through `aegis.jobs`. PR #20/#21 routed AI.py passive domain/IP monitoring through the durable dispatcher; PR #25 added opt-in alert delivery and scheduled digests. Service/certificate cadence remains open.
 
 ## Recovery checklist update (2026-12-29)
 
@@ -395,7 +395,7 @@ PR #20 was merged as `b6a9f46aad7eddfd4ec06b24738468668602bfd0`.
 - Direct passive collection from the LLM is disabled in scheduler mode; the AI loop analyzes evidence while durable workers perform collection.
 - Asset-scoped DNS runs now limit PTR enrichment to selected IP assets and IPs linked to selected domains through `resolves_to`, with regression coverage.
 - The new tests, Python 3.11/3.12 suites, compileall and frontend production build passed in CI workflows #1180 and #341.
-- PR #21 subsequently added passive IP cadence and exact inventory filtering for IP enrichment. Remaining boundary: active IP plus service/certificate cadence is still incomplete, so recovery Issue #5 remains at 19/22.
+- PR #21 subsequently added passive IP cadence and exact inventory filtering for IP enrichment. Remaining boundary: active IP plus service/certificate cadence is still incomplete, so recovery Issue #5 remains at 20/22.
 
 ## Passive IP monitoring (2026-12-29)
 
@@ -404,7 +404,7 @@ PR #21 was merged as `e8affc07f907fc2bb2d39e1930314df3039ee7d2`.
 - Durable monitoring schedules now support passive IP assets as well as domains.
 - IP profile: PTR DNS, local IP-to-ASN/RIR/GeoIP snapshots and local correlation against public reputation feeds.
 - The runner filters each IP enrichment adapter by the exact asset IDs in a scheduled run. Unrelated inventory IPs are not queried or enriched by that run.
-- Active IP schedules remain disabled; service and certificate cadence are not yet implemented.
+- Active IP schedules require VERIFIED scope and are restricted to exact scheduled asset IDs; service and certificate cadence are not yet implemented.
 - CI workflows #1189 (Python 3.11 + compileall + frontend build) and #350 (Python 3.12 tests) passed.
 
 ## Notification delivery and scheduled digests (2026-12-29)
@@ -422,3 +422,7 @@ PR #25 was merged as `4c7a868e8e8c7cdcbe1bd7be909b0fa5dc2bfc95`.
 ## Recovery gap analysis (2026-12-29)
 
 A repository-backed gap analysis is recorded in `docs/GAP_ANALYSIS_2026-12-29.md`. It evaluates graph/time-travel, risk completeness, AI claim-level citations, scan scheduler lease/retry recovery and remediation verification. The report distinguishes existing foundations from incomplete contracts and defines acceptance criteria and implementation order. This closes the recovery-plan analysis item only; none of the five product capabilities is declared complete by the report.
+
+## Active IP cadence (2026-12-29)
+
+PR #29 adds active IP monitoring schedules. They require VERIFIED scope and use the existing network_scan collector; the runner restricts execution to the exact scheduled asset IDs and rechecks scope/exclusions before probing. Tests mock network_scan and do not contact real targets. Service and certificate cadence remain open.
