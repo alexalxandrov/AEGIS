@@ -400,6 +400,83 @@ class ScanSourceSelectionTests(unittest.TestCase):
         self.assertEqual(source["run_after"], task["run_after"])
         self.assertIsNone(source["lease_token"])
 
+    def test_restart_recovery_preserves_operator_cancellation(self):
+        run_id = self.connection.execute(
+            """INSERT INTO scan_run(org_id,mode,status,cancel_requested,created)
+               VALUES(1,'passive','running',1,1)"""
+        ).lastrowid
+        self.connection.execute(
+            "INSERT INTO scan_task(run_id,source,status) VALUES(?, 'dns', 'running')",
+            (run_id,),
+        )
+        task_id = self.connection.execute(
+            """INSERT INTO task(kind,payload,status,run_id,attempts,max_attempts,
+               lease_until,heartbeat_at,lease_token,created)
+               VALUES('scan','{}','running',?,1,3,99,90,'cancelled-worker',1)""",
+            (run_id,),
+        ).lastrowid
+        self.connection.commit()
+
+        jobs.mark_stale_on_boot(self.connection)
+
+        task = self.connection.execute(
+            "SELECT status,lease_until,lease_token FROM task WHERE id=?",
+            (task_id,),
+        ).fetchone()
+        run = self.connection.execute(
+            "SELECT status FROM scan_run WHERE id=?", (run_id,)
+        ).fetchone()
+        source = self.connection.execute(
+            "SELECT status FROM scan_task WHERE run_id=?", (run_id,)
+        ).fetchone()
+
+        self.assertEqual(task["status"], "cancelled")
+        self.assertIsNone(task["lease_until"])
+        self.assertIsNone(task["lease_token"])
+        self.assertEqual(run["status"], "cancelled")
+        self.assertEqual(source["status"], "cancelled")
+
+    def test_startup_recovery_drains_more_than_one_batch(self):
+        run_ids = []
+        for index in range(251):
+            run_id = self.connection.execute(
+                "INSERT INTO scan_run(org_id,mode,status,created) VALUES(1,'passive','running',?)",
+                (index + 1,),
+            ).lastrowid
+            self.connection.execute(
+                "INSERT INTO scan_task(run_id,source,status) VALUES(?, 'dns', 'running')",
+                (run_id,),
+            )
+            self.connection.execute(
+                """INSERT INTO task(kind,payload,status,run_id,attempts,max_attempts,
+                   lease_until,heartbeat_at,lease_token,created)
+                   VALUES('scan','{}','running',?,1,3,99,90,?,?)""",
+                (run_id, f"worker-{index}", index + 1),
+            )
+            run_ids.append(run_id)
+        self.connection.commit()
+
+        jobs.mark_stale_on_boot(self.connection)
+
+        self.assertEqual(
+            self.connection.execute(
+                "SELECT COUNT(*) FROM task WHERE kind='scan' AND status='queued'"
+            ).fetchone()[0],
+            251,
+        )
+        self.assertEqual(
+            self.connection.execute(
+                "SELECT COUNT(*) FROM scan_run WHERE status='queued'"
+            ).fetchone()[0],
+            251,
+        )
+        self.assertEqual(
+            self.connection.execute(
+                "SELECT COUNT(*) FROM scan_task WHERE status='queued'"
+            ).fetchone()[0],
+            251,
+        )
+
     def test_expired_scan_lease_fails_after_retry_budget_is_exhausted(self):
         run_id = self.connection.execute(
             "INSERT INTO scan_run(org_id,mode,status,created) VALUES(1,'passive','running',1)"
