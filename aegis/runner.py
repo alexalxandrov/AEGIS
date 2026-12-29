@@ -715,7 +715,7 @@ def run_org(
     # transmitted to a public service and no per-scan provider quota applies.
     if real_sources and _source_enabled(enabled_sources, "local_ip2asn"):
         local_ip_rows = conn.execute(
-            "SELECT id,value FROM asset WHERE org_id=? AND kind='ip' ORDER BY id",
+            "SELECT id,value FROM asset WHERE org_id=? AND kind='ip' AND UPPER(COALESCE(scope,'CANDIDATE')) <> 'OUT_OF_SCOPE' ORDER BY id",
             (org_id,),
         ).fetchall()
         if not local_ip_rows:
@@ -759,7 +759,7 @@ def run_org(
     # for every public inventory IP without per-address network requests.
     if real_sources and _source_enabled(enabled_sources, "local_rir_stats"):
         rir_ip_rows = conn.execute(
-            "SELECT id,value FROM asset WHERE org_id=? AND kind='ip' ORDER BY id",
+            "SELECT id,value FROM asset WHERE org_id=? AND kind='ip' AND UPPER(COALESCE(scope,'CANDIDATE')) <> 'OUT_OF_SCOPE' ORDER BY id",
             (org_id,),
         ).fetchall()
         if not rir_ip_rows:
@@ -800,7 +800,7 @@ def run_org(
     # and coordinates without sending inventory IPs to a geolocation API.
     if real_sources and _source_enabled(enabled_sources, "local_geoip"):
         geo_ip_rows = conn.execute(
-            "SELECT id,value FROM asset WHERE org_id=? AND kind='ip' ORDER BY id",
+            "SELECT id,value FROM asset WHERE org_id=? AND kind='ip' AND UPPER(COALESCE(scope,'CANDIDATE')) <> 'OUT_OF_SCOPE' ORDER BY id",
             (org_id,),
         ).fetchall()
         if not geo_ip_rows:
@@ -983,7 +983,7 @@ def run_org(
     if real_sources and _source_enabled(enabled_sources, "osv_packages"):
         package_rows = conn.execute(
             """SELECT id,value FROM asset WHERE org_id=? AND kind='package'
-               ORDER BY id""",
+                 AND UPPER(COALESCE(scope,'CANDIDATE')) <> 'OUT_OF_SCOPE' ORDER BY id""",
             (org_id,),
         ).fetchall()
         due_packages = []
@@ -1066,7 +1066,7 @@ def run_org(
     # Listed addresses are never contacted and matches remain intelligence hints.
     if real_sources and _source_enabled(enabled_sources, "public_feeds"):
         ip_rows = conn.execute(
-            "SELECT id,value FROM asset WHERE org_id=? AND kind='ip' ORDER BY id",
+            "SELECT id,value FROM asset WHERE org_id=? AND kind='ip' AND UPPER(COALESCE(scope,'CANDIDATE')) <> 'OUT_OF_SCOPE' ORDER BY id",
             (org_id,),
         ).fetchall()
         if not ip_rows:
@@ -1238,7 +1238,7 @@ def run_org(
     if real_sources and _source_enabled(enabled_sources, "dns"):
         ptr_rows = conn.execute(
             """SELECT id,value FROM asset
-               WHERE org_id=? AND kind='ip' ORDER BY id""",
+               WHERE org_id=? AND kind='ip' AND UPPER(COALESCE(scope,'CANDIDATE')) <> 'OUT_OF_SCOPE' ORDER BY id""",
             (org_id,),
         ).fetchall()
         for ip_row in ptr_rows:
@@ -1311,6 +1311,7 @@ def run_org(
                FROM observation o
                JOIN asset a ON a.id=o.asset_id
                WHERE a.org_id=? AND a.kind='domain'
+                 AND UPPER(COALESCE(a.scope,'CANDIDATE')) <> 'OUT_OF_SCOPE'
                  AND o.source='web' AND o.key='tls'
                ORDER BY o.id DESC""",
             (org_id,),
