@@ -1586,6 +1586,10 @@ def run_org(
             normalized = str(fingerprint or "").strip().lower()
             if asset_key in latest_by_asset or not re.fullmatch(r"[a-f0-9]{40}", normalized):
                 return
+            if asset_kind == "certificate_sha1" and any(
+                item["fingerprint"] == normalized for item in latest_by_asset.values()
+            ):
+                return
             latest_by_asset[asset_key] = {
                 "asset_id": asset_key,
                 "asset_value": str(asset_value),
