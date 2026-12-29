@@ -247,7 +247,9 @@ def _deliver(channel: str, payload: dict[str, Any], timeout: float = 10.0) -> No
                 password = os.environ.get("AEGIS_SMTP_PASSWORD")
                 if user:
                     smtp.login(user, password or "")
-                smtp.send_message(email)
+                refused = smtp.send_message(email)
+                if refused:
+                    raise RuntimeError(f"SMTP refused recipients: {len(refused)}")
         return
 
     raise ValueError(f"Unsupported notification channel: {channel}")
