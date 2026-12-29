@@ -47,8 +47,10 @@ class BaseTentacle(abc.ABC):
     name: str = "base"
     #: ``passive`` or ``active`` – classifies the collector for reporting.
     mode: str = "passive"
-    #: Legacy classification flag; it does not gate or authorize execution.
+    #: Marks a collector that requires the engine VERIFIED-scope gate.
     requires_scope: bool = False
+    #: Compatibility flag for older tentacles that used active = True.
+    active: bool = False
 
     def __init__(self, engine: "aegis.engine.AEGISEngine" = None) -> None:
         self.engine = engine

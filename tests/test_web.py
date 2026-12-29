@@ -91,7 +91,7 @@ class T(unittest.TestCase):
         with patch(
             "aegis.tentacles.web.probe_https",
             return_value={
-                "http": {"status": 200, "title": "test"},
+                "http": {"status": 200, "method": "HEAD", "body_downloaded": False},
                 "tls": {"valid": True, "not_after": "2030-01-01T00:00:00+00:00"},
             },
         ), __import__("unittest").mock.patch(
