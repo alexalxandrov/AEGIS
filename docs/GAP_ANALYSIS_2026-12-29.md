@@ -211,13 +211,15 @@ The earlier section 4 describes the pre-implementation state. A dedicated implem
 - Lease-guarded task completion and worker-side checks prevent a stale worker from finalizing a reclaimed run.
 - Expired scan leases are reclaimed atomically. Retries use bounded jittered exponential backoff; exhausted work becomes terminal failed. Operator cancellation is preserved.
 - Startup recovery drains stale scan work in bounded batches; the scheduler periodically reaps expired work and dispatches only tasks whose `run_after` is due.
-- Tests cover claim fencing, expired-lease completion rejection, retry budget, restart recovery, cancellation, duplicate workers and multi-batch startup recovery.
+- Shutdown closes new worker dispatch, stops the scheduler and gives active scan threads a bounded drain window. It never force-cancels scans; if shutdown times out, leases remain intact for later recovery.
+- Startup/runtime reapers exclude live in-process worker threads, avoiding duplicate work during same-process lifespan restarts. After a real process exit, no local thread remains and expired leases are recovered normally.
+- Read-only `GET /api/worker-health` and the Monitoring UI expose scheduler state, active workers, queue depth/due count, expired leases and oldest queued-task age.
+- Tests cover claim fencing, expired-lease completion rejection, retry budget, restart recovery, cancellation, duplicate workers, multi-batch startup recovery, shutdown drain/lease preservation and same-process live-thread exclusion.
 
 ### Still open
 
 - The recovery policy retries transient exceptions that escape the worker. Source adapters whose errors are caught and returned in `source_errors` continue to yield a partial run; source-level retry is deferred until each adapter has a reliable transient/permanent error contract and idempotency review.
-- Graceful shutdown coordination for in-flight scan threads is not yet complete.
-- Read-only `GET /api/worker-health` and the Monitoring UI now expose scheduler status, active in-process workers, queue depth/due count, expired leases and oldest queued-task age. Full graceful shutdown coordination for in-flight scan threads remains open.
-- CI tests are not an unattended soak test. Operator-host validation and a week-long run remain unverified.
+- Source adapters whose failures are caught and returned as `source_errors` still yield partial runs; adapter-level automatic retry remains deferred until source-specific transient/permanent classification and idempotency are defined.
+- Controlled tests cover bounded worker shutdown and lease preservation, but CI is not an unattended soak test. Operator-host validation and a week-long run remain unverified.
 
 The branch must pass CI at its final head, receive review and merge before any Roadmap checkbox or stage status is treated as accepted.
