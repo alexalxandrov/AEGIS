@@ -42,7 +42,7 @@ PR #16 реализует единое исключение `OUT_OF_SCOPE` в pa
 - [x] CI smoke-тест чистой инициализации: `python -m aegis init` в новом `AEGIS_DATA`, SQLite schema/integrity и default loopback `127.0.0.1` (Python 3.11/3.12); локальная clean-install и Ollama smoke на машине оператора остаются обязательными
 - [ ] **Проверка LLM на вашем железе:** какая модель запускается, скорость, качество на тестовом finding
 - [x] БД: `Organization`, `Seed`, `Asset`, `Observation`, `Edge`, `Finding`, `Task`, `SourceHealth`; базовая схема и миграции реализованы, есть тесты сохранения legacy-данных
-- [x] Durable SQLite task queue + per-domain schedule dispatcher; retry/backoff and lease recovery remain open
+- [x] Durable SQLite task queue + per-domain schedule dispatcher; restart semantics covered by regression test (running work becomes `interrupted`/failed; queued work remains queued); true time-based lease/heartbeat and automatic retry/backoff remain open
 - [ ] **Scope-ядро:** статусы `VERIFIED/CANDIDATE/THIRD_PARTY/OUT_OF_SCOPE` и VERIFIED-gate реализованы; аудит успешных переходов добавлен в PR #16, CI green, ожидает merge в `main`
 - [ ] `OUT_OF_SCOPE` hard filter для passive и active target-level collection: Engine, Runner, DNS history, Certificate Intelligence, BGP RIS и CLI DNS; `CANDIDATE`/`THIRD_PARTY` остаются passive-enrichable (реализовано в PR #16, CI green; ожидает merge в `main`)
 - [ ] Реестр источников: metadata лимитов/ToS/лицензий; единый CLI/API refresh; изоляция ошибок; проверка свежести сохранённых Government advisories — реализовано в PR #16 (CI green, ожидает merge); **реальная доступность источников и актуальные условия издателей на машине оператора ещё не проверены**
