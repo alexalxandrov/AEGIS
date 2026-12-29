@@ -154,11 +154,11 @@ Roadmap v3 разбивает прежние 11 крупных фаз на 18 н
 ### Этап 08 — Risk Engine
 **Статус: PARTIAL; приоритет P1**
 
-Уже есть: per-finding risk assessments, объяснение факторов, локальные NVD/EPSS/OSV snapshots, endpoint reassess. Отдельная организация-агрегация пока использует другой scoring path.
+Уже есть: единый per-finding evaluator для live score и исторического assessment; organization endpoint агрегирует те же оценки с explainable factors, локальные NVD/EPSS/OSV snapshots и explicit reassess. В отдельной ветке `aegis/unified-risk-scoring` реализована каноническая агрегация: сумма open finding scores с cap 100 на asset, затем сумма top-5 asset scores с общим cap 100.
 
 Работы:
-- [ ] Утвердить одну модель per-finding score и одну модель organization score.
-- [ ] Убрать дублирование/расхождение `risk_engine` и `diff.risk`; зафиксировать aggregation/dedup rules.
+- [x] Утвердить одну модель per-finding score и одну модель organization score с документированным правилом агрегации.
+- [ ] Удалить/изолировать legacy `diff.risk` helper и завершить дедупликацию старых scoring paths; публичный organization risk endpoint уже переведён на canonical Risk Engine.
 - [ ] Автоматически пересчитывать risk при новом/изменённом finding, сохраняя историю assessments.
 - [ ] Подключать CVSS/EPSS/KEV только при наличии source-backed observations; отсутствующие значения оставлять null.
 - [ ] Включить exposure, asset criticality и confidence с явным вкладом каждого фактора.
