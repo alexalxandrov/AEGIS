@@ -336,6 +336,9 @@ def _scheduler_loop(poll_seconds: float) -> None:
         try:
             dispatch_due_schedules()
             kick_queued()
+            from . import notifications
+            notifications.enqueue_due_digests()
+            notifications.dispatch_outbox(limit=2)
         except Exception:
             log.exception("monitoring_scheduler_tick_failed")
 
@@ -668,6 +671,15 @@ def execute_run(run_id: int):
                 ]
             new = diff.save(c, events)
             stats["findings_new"] = len(new)
+            try:
+                from . import notifications
+                stats["notifications_queued"] = notifications.enqueue_scan_alert(
+                    c, int(run["org_id"]), int(run_id), events, new
+                )
+            except Exception as exc:
+                stats["partial"] = True
+                stats["errors"].append(f"notifications:{type(exc).__name__}")
+                log.exception("Could not enqueue scan notifications")
             for event in events:
                 c.execute(
                     """INSERT INTO change_event(org_id,asset_id,kind,severity,before_json,after_json,text,obs_ids,run_id,created)
