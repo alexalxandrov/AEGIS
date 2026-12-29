@@ -15,7 +15,7 @@
 |---|---|---|---|
 | 0 — фундамент | Частично | SQLite, схема/миграции, CLI/API, scope, source registry, task queue | Clean install, проверка Ollama на операторском хосте, реальная проверка источников и полного active gate |
 | 1 — пассивная разведка | Частично | CT, DNS, email policy, локальные IP/ASN/GeoIP и vuln snapshots, graph observations | Полное покрытие источников, атрибуция/уверенности и end-to-end проверка графа на разрешённых целях |
-| 2 — активная разведка | Частично | TLS/HTTP, bounded network scan, DNS brute opt-in, metadata-only HEAD crawler | Полный аудит всех legacy entry points, controlled-lab validation и оставшиеся активные адаптеры |
+| 2 — активная разведка | Частично | TLS/HTTP, bounded network scan, DNS brute opt-in, metadata-only HEAD crawler | Controlled-lab validation и оставшиеся активные адаптеры |
 | 3 — граф и история | Частично | Observation history, edges, change events, diff | Полноценные temporal graph queries, as-of snapshots и diff произвольных дат |
 | 4 — AI Analyst | Частично | Ollama agent, read-only tools, organisation-scoped IDs/citations, untrusted evidence handling | Claim-level grounding, факт/гипотеза с детерминированной проверкой, расширенные adversarial tests и local Ollama smoke test |
 | 5 — мониторинг и доставка | Частично | Per-domain cadence MVP: 1h/6h/24h, durable asset-scoped jobs, restart catch-up | IP/service/certificate cadence, alerts, scheduled digest, UI и недельная проверка без вмешательства |
