@@ -258,7 +258,7 @@ Content-Type: application/json
 
 Passive domain profile выполняет CT, DNS и email-policy сбор по выбранному домену. Passive IP profile выполняет PTR DNS, локальное IP-to-ASN/RIR/GeoIP обогащение и локальное сопоставление public reputation feeds по одному выбранному IP. При asset-scoped run reverse-DNS PTR enrichment ограничен IP-адресами, явно выбранными или связанными с выбранным доменом через `resolves_to`; он не обходит весь IP inventory. Scheduler создаёт durable `scan_run`/queue job и сохраняет `next_run_at` в SQLite. API process dispatches due schedules; после перезапуска просроченные расписания подхватываются снова. `AI.py` теперь создаёт отсутствующие passive schedules для доменных и IP-целей и запускает тот же dispatcher/queue; прямой passive tool из LLM отключён. Существующие расписания и их enabled state не перезаписываются. `--interval` задаёт период AI-анализа, `--cadence-tier` — cadence только для новых domain/IP расписаний.
 
-Active profile включается только явно через `{"cadence_tier":"critical","mode":"active"}` и доступен при текущем `VERIFIED` scope. Для домена он добавляет HTTP/TLS metadata и metadata-only HEAD crawler; для IP выполняется только `network_scan`. Scope и exclusions повторно проверяются непосредственно перед активными запросами. IP-run ограничен точным `asset_ids`, поэтому расписание домена не запускает сканирование всего IP inventory. Passive и active cadence поддерживают domain/IP; service/certificate schedules пока отклоняются, поскольку нет канонического parent-asset execution contract. Уведомления и scheduled digest описаны в разделе Alerts и scheduled digests ниже.
+Active profile включается только явно через `{"cadence_tier":"critical","mode":"active"}` и доступен при текущем `VERIFIED` scope. Он добавляет HTTP/TLS metadata и metadata-only HEAD crawler. Scope и exclusions повторно проверяются непосредственно перед активными запросами; если scope позже изменён, active часть будет заблокирована. Passive cadence поддерживает domain/IP; active cadence поддерживает domain и VERIFIED IP assets через network_scan. Service/certificate cadence пока не реализованы. Уведомления и scheduled digest доступны через opt-in outbox, см. раздел Alerts.
 
 ## Сканирование
 
@@ -360,7 +360,7 @@ snapshots. Public feed health checks используют те же cache/TTL/ba
 через durable SQLite scheduler и общую очередь AEGIS; прямой passive collection
 tool из LLM отключён. `--interval` управляет периодом AI-анализа, а `--cadence-tier`
 задаёт частоту только для новых domain/IP расписаний. Passive cadence поддерживает
-domain/IP; active cadence поддерживает domain/IP с отдельным source profile и VERIFIED gate. Service/certificate cadence пока не реализованы. Модель получает только
+domain/IP; active IP cadence требует VERIFIED scope и использует network_scan; service и certificate cadence пока не реализованы. Модель получает только
 фиксированные инструменты AEGIS; произвольные shell, Python, SQL и файловые
 операции ей не предоставляются.
 
