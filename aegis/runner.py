@@ -353,7 +353,7 @@ def _run_service_monitoring(conn, org_id: int, asset_ids: list[int] | None) -> d
             if parsed.scheme != "tcp" or not parsed.hostname or parsed.port is None:
                 raise ValueError("service identity must be tcp://host:port")
             host, port = parsed.hostname, int(parsed.port)
-            if host != str(parent["value"]):
+            if ipaddress.ip_address(host) != ipaddress.ip_address(str(parent["value"])):
                 raise ValueError("service identity host does not match its parent IP")
             sni_rows = conn.execute(
                 """SELECT d.value FROM edge e JOIN asset d ON d.id=e.src
@@ -855,7 +855,10 @@ def run_org(
                     protocol = str(port_item.get("protocol") or "tcp").lower()
                     try:
                         port = int(port_item.get("port"))
-                        if host != str(ip_row["value"]) or protocol != "tcp" or not 1 <= port <= 65535:
+                        if (
+                            ipaddress.ip_address(host) != ipaddress.ip_address(str(ip_row["value"]))
+                            or protocol != "tcp" or not 1 <= port <= 65535
+                        ):
                             continue
                     except (TypeError, ValueError):
                         continue
