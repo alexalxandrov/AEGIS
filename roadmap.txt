@@ -130,7 +130,7 @@ Roadmap v3 разбивает прежние 11 крупных фаз на 18 н
 - [x] Реализовать атомарное reclaim expired leases и bounded retry.
 - [x] Разделить transient и permanent worker errors; backoff с jitter/cap и terminal `failed/exhausted` state.
 - [x] Гарантировать, что completed/cancelled tasks не выполняются повторно; завершение fenced по lease token.
-- [ ] Согласовать отмену run, worker shutdown и рестарт процесса в полном lifecycle приложения.
+- [x] Согласовать отмену run, worker shutdown и рестарт: shutdown закрывает приём новых scans, ограниченно drain-ит активные workers, сохраняет lease при timeout; startup/reaper не fencing-ит живые in-process threads и восстанавливает задачи после завершения процесса.
 - [x] Добавить regression tests: recovery после истёкшего lease/рестарта, heartbeat, duplicate workers, исчерпание retries, cancellation, batch recovery.
 - [x] Отдельно мониторить здоровье scheduler/worker и возраст самой старой queued task через `GET /api/worker-health` и Monitoring UI.
 
