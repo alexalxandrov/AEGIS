@@ -1,240 +1,356 @@
-# AEGIS — Roadmap (v2)
+# AEGIS — общий план разработки (Roadmap v3)
 
-Оценки сроков — для одного разработчика, примерно 10–15 часов в неделю, и содержат запас. Прежняя версия оценивала по «чистому времени» и была слишком оптимистичной. Если не успеваете — сокращайте объём фазы, а не качество подтверждений.
+Дата актуализации: 2026-12-29  
+Базовая ревизия: `1a22dd16f39f7b6cb2cee6c045f8cce30dd1a5a3` (PR #39).  
+Архитектурный источник истины: `concept.txt`; текущие подтверждённые пробелы: `docs/GAP_ANALYSIS_2026-12-29.md`; фактологический журнал реализации: `IMPLEMENTATION_STATUS.md`.
 
-Правила прохождения:
-- Фаза закрыта только когда выполнены **критерии готовности**.
-- На контрольных точках (GATE) принимается решение «идти дальше / менять курс / остановиться».
-- Ничего из `concept.txt → Анти-скоуп` в roadmap не добавляется.
+Roadmap v3 разбивает прежние 11 крупных фаз на 18 небольших этапов. Этапы можно поручать разным агентам, но объединять их можно только через общий review и проверяемые критерии приёмки. Порядок — рекомендуемый по зависимостям, а не запрет на независимую работу.
 
-### Фиксация прогресса на 2026-12-29
+## 1. Текущее состояние — не смешивать разные виды готовности
 
-**Формально закрыто: 0 из 11 фаз.** Ни одна фаза пока не прошла полностью свой критерий «Готово, когда» и необходимые эксплуатационные проверки. Это не означает отсутствие реализации: перечисленные ниже фазы имеют частично реализованные компоненты, но критерии приёмки остаются неполными.
+- **Ремонтная карта Issue #5: 22/22 пунктов закрыты (100%); 8/8 критериев ремонтной серии выполнены.** Это восстановление целостности, scope-контроля, единого pipeline и мониторинга.
+- **Продуктовые этапы Roadmap v3: 0/18 приняты полностью.** Это новая, более детальная разбивка прежнего продуктового плана. Наличие реализованных компонентов не означает приёмку всего этапа.
+- **Последний подтверждённый main:** `1a22dd16f39f7b6cb2cee6c045f8cce30dd1a5a3`.
+- **Последняя крупная реализация:** PR #39 — VERIFIED-only TCP/TLS service и certificate monitoring, durable schedules, Monitoring UI и loopback TCP/TLS integration tests.
+- **Не заявлять как выполненное:** clean install на операторском компьютере; live Ollama smoke на целевом сервере; проверка живых внешних источников/целей в контролируемом разрешённом окружении; реальные внешние Telegram/SMTP/webhook доставки; недельный unattended soak; полноценное восстановление scan-task leases/retries.
+- **Ограничения реализации:** Docker не использовать; SQLite остаётся базовой БД; Ollama optional/local; UDP service cadence не реализован; не добавлять платные quota-bound источники как обязательные зависимости.
 
-| Фаза | Статус | Что уже есть | Что мешает закрыть |
-|---|---|---|---|
-| 0 — фундамент | Частично | SQLite, схема/миграции, CLI/API, scope, source registry, task queue; OUT_OF_SCOPE блокируется также на пассивном Engine/Runner пути (PR #17) | Clean install, проверка Ollama на операторском хосте, реальная проверка источников и полного active gate |
-| 1 — пассивная разведка | Частично | CT, DNS, email policy, локальные IP/ASN/GeoIP и vuln snapshots, graph observations; OUT_OF_SCOPE filtering в Engine/Runner (PR #17) | Полное покрытие источников, атрибуция/уверенности и end-to-end проверка графа на разрешённых целях |
-| 2 — активная разведка | Частично | TLS/HTTP, bounded network scan, DNS brute opt-in, metadata-only HEAD crawler | Controlled-lab validation и оставшиеся активные адаптеры |
-| 3 — граф и история | Частично | Observation history, edges, change events, diff | Полноценные temporal graph queries, as-of snapshots и diff произвольных дат |
-| 4 — AI Analyst | Частично | Ollama agent, read-only tools, organisation-scoped IDs/citations, untrusted evidence handling | Claim-level grounding, факт/гипотеза с детерминированной проверкой, расширенные adversarial tests и local Ollama smoke test |
-| 5 — мониторинг и доставка | Частично | Passive/active domain/IP cadence; VERIFIED-only TCP service and certificate cadence with durable asset-scoped jobs; schedule UI; opt-in Telegram/email/HTTPS-webhook alerts and scheduled digest outbox | Notification channel configuration UI and week-long unattended validation |
-| 6 — Risk Engine | Частично | NVD/EPSS/OSV layers, finding records, persisted risk assessments | Полная explainable risk model, evidence classes и lifecycle проверки |
-| 7 — baseline и аномалии | Частично | Organisation baseline timestamp, diff и change events | Robust statistics (median/MAD), anomaly rules и проверка на реальных временных рядах |
-| 8 — доступность | Частично | HTTP/TLS/DNS наблюдения и расписание для выбранных доменов | Отдельные availability time series, p50/p95, latency/degradation classes и проверка с нескольких точек |
-| 9 — remediation | Частично | Ручное изменение состояния finding и аудит действий | Состояния fixed-unverified/verified/stale и автоматическая целевая перепроверка с reopen при неуспехе |
-| 10 — отчёты и hardening | Частично | JSON/CSV/Markdown reports, миграционные backups, CI | PDF, tested restore/retention, Prometheus/structured ops metrics, load/security/legal review |
+### Статусы
+- `NOT_STARTED` — работа не начата.
+- `PARTIAL` — часть функциональности есть, но критерии этапа не выполнены.
+- `IMPLEMENTED_UNVERIFIED` — код есть, но требуемое подтверждение/эксплуатационная проверка отсутствует.
+- `IN_REVIEW` — PR открыт, результат не включён в main.
+- `ACCEPTED` — все критерии этапа выполнены, доказательства приложены, изменения влиты.
+- `BLOCKED` — есть конкретная внешняя зависимость или решение владельца.
 
-Устаревшие требования Docker/Postgres из исторической версии Phase 0 заменены на согласованную архитектуру SQLite/local-first/no Docker. Удалённые quota-bound сервисы (RDAP/RIPEstat/WHOIS/archive APIs и аналоги) не считаются обязательными пробелами реализации: актуальная стратегия использует проверяемые локальные snapshots и доступные открытые feeds.
+Статус этапа не выводится из количества галочек. Его можно менять на `ACCEPTED` только после прохождения всех acceptance criteria.
 
-**Отдельный recovery-план в GitHub Issue #5:** 21/22 рабочих пунктов закрыты (95.5%); 8/8 критериев ремонтной серии выполнены (100%). Эти проценты относятся только к recovery-плану, а не к готовности всего продукта.
+## 2. План этапов
 
-Последние слитые repair PR #6–#12 прошли CI: Python 3.11/3.12, compileall и frontend build. Это не заменяет clean-install, Ollama и real-network smoke validation на операторской машине.
+### Этап 00 — Архитектурный контракт и воспроизводимая среда
+**Статус: PARTIAL**
 
+Уже есть: Python + FastAPI, React/Vite, SQLite, локальный first-run/CLI, базовые миграции, CI, локальная Ollama-интеграция. CI содержит clean SQLite/API smoke без Docker, но это не равно проверке на операторской машине.
+
+Работы:
+- [x] Зафиксировать SQLite/local-first/no-Docker как единственную поддерживаемую базовую архитектуру.
+- [x] Сохранить единый путь запуска CLI/API через durable jobs/runner.
+- [ ] Проверить clean install из свежего checkout на поддерживаемой ОС.
+- [ ] Проверить upgrade существующей БД на копии реальной схемы; до любых действий с рабочей БД — backup, dry-run и план восстановления.
+- [ ] Проверить `aegis doctor/check`: Python, зависимости, каталог данных, SQLite, API, Ollama (если включена), локальные snapshots и состояние источников.
+- [ ] Документировать конфигурацию, default bind только на loopback, безопасный запуск и обновление.
+
+**Приёмка:** независимый оператор по RUN.md поднимает систему с нуля без Docker; smoke-тест подтверждает API/UI/SQLite; существующая тестовая БД обновляется и восстанавливается без потери строк.
+
+### Этап 01 — Контракты данных, миграции и provenance
+**Статус: PARTIAL**
+
+Уже есть: основные сущности Organization/Seed/Asset/Observation/Edge/Finding/Task/SourceHealth, evidence IDs, миграции и сохранение истории observations.
+
+Работы:
+- [ ] Описать канонические схемы Asset, Observation, Edge, Finding, Task, Evidence и SourceHealth.
+- [ ] Установить единые правила идентичности и нормализации доменов, IPv4/IPv6, портов, сервисов, сертификатов, CPE и package/PURL.
+- [ ] Для каждого observation обеспечить source, observed_at, last_confirmed, confidence, provenance/evidence reference и нормализованный payload.
+- [ ] Зафиксировать правила дедупликации, изменения значения, TTL и удаления/архивации.
+- [ ] Добавить контрактные тесты для миграций старых БД и обратной совместимости API.
+- [ ] Описать транзакционные границы: asset + observation + edge + event не должны расходиться при частичной ошибке.
+
+**Приёмка:** schema/API contracts документированы; миграции идемпотентны и проверяются на старых fixtures; тесты доказывают отсутствие потери данных и корректную provenance-цепочку.
+
+### Этап 02 — Реестр источников и пассивный сбор
+**Статус: PARTIAL**
+
+Уже есть: CT/local CT snapshots, DNS, email policy, локальные IP→ASN/RIR/GeoIP, NVD/EPSS/OSV snapshots и публичные feeds. Некоторые исторически планировавшиеся RDAP/RIPEstat/WHOIS/archive API намеренно исключены из обязательного набора.
+
+Работы:
+- [ ] Составить инвентаризацию каждого действующего source adapter: входы, выходы, лимиты, ToS/licence, кэш, refresh, timeout, retry, health status.
+- [ ] Разделить local bulk snapshots, public feeds и per-target lookups; указывать размер/диск/частоту обновления.
+- [ ] Завершить централизованный refresh policy, изоляцию отказов и историю SourceHealth.
+- [ ] Проверить stale-cache, partial download, checksum/ETag, атомарную замену snapshot и сохранение последней рабочей версии.
+- [ ] Добавить source contract tests: malformed response, timeout, rate limit, empty response, publisher outage.
+- [ ] Не делать API-key/per-object quota-bound сервисы обязательной зависимостью.
+
+**Приёмка:** каждый источник имеет документированный контракт и health state; отказ одного источника не ломает остальные; snapshot не заменяется неполным/повреждённым файлом.
+
+### Этап 03 — Пассивное обнаружение, атрибуция и scope
+**Статус: PARTIAL**
+
+Уже есть: пассивные CT/DNS/email-policy и локальные enrichment; scope `VERIFIED/CANDIDATE/THIRD_PARTY/OUT_OF_SCOPE`; пассивный запрет `OUT_OF_SCOPE` на Engine/Runner путях.
+
+Работы:
+- [ ] Проверить полный путь seed → passive collectors → normalization → attribution → graph.
+- [ ] Разделить existence confidence и attribution confidence.
+- [ ] Учитывать CDN/shared hosting/cloud/vendor dependencies без автоматического присвоения VERIFIED.
+- [ ] Добавить контролируемые правила pivot depth, stop-lists и исключений.
+- [ ] Проверить все passive entry points, CLI diagnostics и legacy paths на OUT_OF_SCOPE hard stop.
+- [ ] Подготовить операторский workflow ручного подтверждения активов и журналирования решений.
+- [ ] Автоматическое доказательство владения (DNS TXT/.well-known) проектировать отдельно; не включать без отдельного согласования.
+
+**Приёмка:** для тестовой организации виден граф с источниками и confidence; CANDIDATE/THIRD_PARTY доступны только для разрешённого passive enrichment; OUT_OF_SCOPE не попадает ни в один collector path; VERIFIED не присваивается автоматически.
+
+### Этап 04 — Активные зонды и доказательства
+**Статус: PARTIAL**
+
+Уже есть: bounded network scan, HTTP/TLS metadata probes, HEAD-only crawler, DNS brute opt-in, TCP service reachability и certificate observation. Активность требует явного opt-in и VERIFIED scope; для service требуется VERIFIED service и VERIFIED parent IP.
+
+Работы:
+- [x] Сохранить HEAD-only policy: без GET fallback, body, HTML, cookies, query values и raw page content.
+- [x] Проверять scope/exclusions непосредственно перед активным действием.
+- [x] Ограничивать service probe точным literal IP/port; новые service assets по умолчанию CANDIDATE.
+- [ ] Создать controlled-lab suite для HTTP/TLS, DNS, TCP, IPv4/IPv6, timeout, invalid certificate и redirects.
+- [ ] Унифицировать timeout/rate-limit/concurrency/egress policy по каждому активному адаптеру.
+- [ ] Проверить evidence retention: минимизация данных, hash, compression, TTL, redaction.
+- [ ] Провести отдельный review каждого нового активного адаптера и его scope tests.
+- [ ] Не включать UDP, intrusive checks, credentialed scans или aggressive crawling без отдельного проектного решения.
+
+**Приёмка:** каждый активный адаптер имеет scope/exclusion tests и controlled-lab integration tests; probes ограничены утверждённой целью и не скачивают запрещённое содержимое.
+
+### Этап 05 — Граф, temporal model и машина времени
+**Статус: PARTIAL**
+
+Уже есть: assets/edges, observation history, graph_edge_history/events, as-of graph endpoint и change events.
+
+Работы:
+- [ ] Ввести/завершить lifecycle events для asset: created, observed, disappeared, reappeared, retired.
+- [ ] Реконструировать состояние узла на заданный timestamp, а не фильтровать только по first_seen.
+- [ ] Добавить reconciliation отношений: если подтверждающее evidence исчезло/просрочено, записать inactive edge event.
+- [ ] Реализовать diff произвольных дат и курсорную пагинацию temporal events.
+- [ ] Обеспечить legacy backfill с явной пометкой ограниченной исторической точности.
+- [ ] Добавить тесты add/remove/re-add edge, asset disappearance/reappearance и as-of snapshots.
+
+**Приёмка:** запрос на дату возвращает корректное состояние assets и edges; diff двух дат воспроизводим и объясним через evidence/event IDs.
+
+### Этап 06 — Durable scheduler и worker reliability
+**Статус: PARTIAL; приоритет P0**
+
+Уже есть: SQLite task queue, атомарный claim, scan_run/scan_task, per-asset schedules, catch-up после рестарта, notification outbox с отдельными leases.
+
+Работы:
+- [ ] Добавить scan-task lease_until, heartbeat_at, attempts, max_attempts и run_after.
+- [ ] Реализовать атомарное reclaim expired leases и bounded retry.
+- [ ] Разделить transient и permanent errors; backoff с jitter/cap и dead-letter/exhausted state.
+- [ ] Гарантировать, что completed/cancelled tasks не выполняются повторно.
+- [ ] Согласовать отмену run, worker shutdown и рестарт процесса.
+- [ ] Добавить crash/restart/race tests: crash after claim, heartbeat timeout, duplicate workers, exhausted retries, cancel during work.
+- [ ] Отдельно мониторить здоровье scheduler/worker и возраст самой старой queued task.
+
+**Приёмка:** после искусственного worker crash задание восстанавливается в рамках retry policy; нет двойного исполнения; permanent failure не зацикливается; cancellation сохраняется. Notification outbox не считается заменой scan-task lease recovery.
+
+### Этап 07 — Findings lifecycle и Change Engine
+**Статус: PARTIAL**
+
+Уже есть: diff/change events, findings, evidence-linked observation IDs, ручные finding states.
+
+Работы:
+- [ ] Формализовать правила преобразования change events в findings, включая suppression/deduplication.
+- [ ] Разделить факты, предупреждения, гипотезы и диагностические ошибки источника.
+- [ ] Определить finding identity, recurrence, reopen, stale и expiry.
+- [ ] Сделать каждое finding traceable к asset, observations, source и rule version.
+- [ ] Добавить тесты false positive, duplicate event, disappeared evidence и повторного возникновения условия.
+- [ ] Не превращать недоступность источника в finding о состоянии цели.
+
+**Приёмка:** одно и то же условие не создаёт бесконечные дубликаты; новое evidence меняет finding детерминированно; оператор может проследить причину до первичного observation.
+
+### Этап 08 — Risk Engine
+**Статус: PARTIAL; приоритет P1**
+
+Уже есть: per-finding risk assessments, объяснение факторов, локальные NVD/EPSS/OSV snapshots, endpoint reassess. Отдельная организация-агрегация пока использует другой scoring path.
+
+Работы:
+- [ ] Утвердить одну модель per-finding score и одну модель organization score.
+- [ ] Убрать дублирование/расхождение `risk_engine` и `diff.risk`; зафиксировать aggregation/dedup rules.
+- [ ] Автоматически пересчитывать risk при новом/изменённом finding, сохраняя историю assessments.
+- [ ] Подключать CVSS/EPSS/KEV только при наличии source-backed observations; отсутствующие значения оставлять null.
+- [ ] Включить exposure, asset criticality и confidence с явным вкладом каждого фактора.
+- [ ] Разделить CONFIRMED/PROBABLE/POSSIBLE и не повышать версию-only hint до подтверждённой уязвимости.
+- [ ] Добавить calibration fixtures и monotonicity/boundary tests.
+
+**Приёмка:** score воспроизводим; каждый фактор объяснён и имеет provenance; missing data не подменяется нулём или выдуманным значением; организация агрегируется из канонических finding assessments.
+
+### Этап 09 — Baseline и аномалии
+**Статус: PARTIAL**
+
+Уже есть: organisation baseline timestamp, diff/change events и базовые static checks.
+
+Работы:
+- [ ] Реализовать baseline snapshots с версионированием и окном обучения.
+- [ ] Добавить robust statistics (median/MAD), rate-of-change и минимальные объёмы выборки.
+- [ ] Ввести explainable anomaly rules с порогами и confidence.
+- [ ] Отличать обычную динамику DNS/CT/hosting от нетипичного изменения.
+- [ ] Добавить replay tests на синтетических и обезличенных временных рядах.
+- [ ] Добавить UI обзора baseline и причины срабатывания.
+
+**Приёмка:** известные нормальные колебания не вызывают шум; искусственно внесённые аномалии обнаруживаются с понятным объяснением и ссылкой на данные.
+
+### Этап 10 — AI Analyst: grounded claims
+**Статус: PARTIAL; приоритет P1**
+
+Уже есть: локальная Ollama integration, read-only tools, organisation-scoped IDs, citation ID existence validation, untrusted evidence handling.
+
+Работы:
+- [ ] Перейти от answer-level citation list к структуре claim → evidence IDs.
+- [ ] Проверять существование, принадлежность организации, связь с asset и тип/достаточность evidence для каждого claim.
+- [ ] Маркировать неподтверждённые утверждения как hypothesis/unknown или исключать.
+- [ ] Применить один валидатор ко всем путям: AI Analyst, AI Advanced, AI.py / UnifiedOllamaAgent.
+- [ ] Расширить prompt-injection/adversarial tests на banners, DNS TXT, CT names, HTTP headers, source errors и user-provided text.
+- [ ] Проверить read-only границу: LLM не запускает сетевые действия и не изменяет scope/настройки.
+- [ ] Выполнить live Ollama smoke на операторском хосте с выбранной моделью; измерить latency/VRAM/RAM и качество на фиксированном наборе задач.
+- [ ] Добавить regression dataset для русскоязычных ответов и честного «данных недостаточно».
+
+**Приёмка:** каждый factual claim имеет валидные evidence IDs; факт/гипотеза явно разделены; adversarial evidence не меняет инструкции агента; локальная модель проходит operator-side smoke.
+
+### Этап 11 — Monitoring, availability и service health
+**Статус: PARTIAL**
+
+Уже есть: passive/active domain/IP cadence, VERIFIED-only TCP service/certificate cadence, durable schedule storage, schedule UI и outbox.
+
+Работы:
+- [ ] Завершить генерацию findings из cadence changes и подавление повторов.
+- [ ] Выделить availability time series отдельно от разведывательных observations.
+- [ ] Добавить p50/p95 latency, reachability, TLS failure, HTTP error rate и DNS anomaly.
+- [ ] Явно отделять факт «не удалось подключиться» от гипотезы о причине сбоя.
+- [ ] Добавить schedule health, missed-run visibility и per-asset last-success/last-failure.
+- [ ] Решить необходимость второй точки наблюдения только после измеримого требования и наличия безопасного ресурса.
+- [ ] UDP service cadence остаётся вне scope этой версии.
+
+**Приёмка:** доступность строится по временным рядам; временный сбой и длительная деградация различаются; причина не выдумывается по одному внешнему наблюдению.
+
+### Этап 12 — Уведомления и operator workflow
+**Статус: PARTIAL**
+
+Уже есть: durable outbox, idempotent alerts, Telegram/SMTP TLS/HTTPS webhook transports, retries и deterministic scheduled digest; конфигурация сейчас environment-only.
+
+Работы:
+- [ ] Сделать UI настройки каналов с секретами, скрытыми по умолчанию; секреты не возвращать в API и не хранить в Git.
+- [ ] Показать health/last attempt/last error и возможность безопасного тестового сообщения.
+- [ ] Определить quiet hours, severity filters, dedup windows и escalation policy.
+- [ ] Уточнить at-least-once semantics и защиту от повторных доставок.
+- [ ] Выполнить реальные доставки только после предоставления оператором тестовых credentials и явного разрешения.
+- [ ] Проверить недельный unattended soak с контролем очередей, retries и пропусков.
+
+**Приёмка:** оператор настраивает канал через локальный UI/API; тестовая доставка подтверждается внешней системой; недельный soak проходит без потери задач и неконтролируемого роста очереди. Без credentials этот пункт остаётся UNVERIFIED.
+
+### Этап 13 — Remediation lifecycle
+**Статус: PARTIAL; приоритет P2**
+
+Уже есть: ручные состояния finding (open/accepted/resolved/false_positive/baseline) и заметки.
+
+Работы:
+- [ ] Ввести remediation record: finding, owner, proposed action, status, timestamps, audit history.
+- [ ] Разделить accepted/false-positive и фактически исправленное состояние.
+- [ ] Добавить fixed-unverified → verification-pending → verified/failed/stale.
+- [ ] Связать проверку с конкретным scan run и свежими observations.
+- [ ] При повторном появлении условия reopen finding и связать его с прошлой remediation.
+- [ ] Не выполнять автоматические исправления на целевых системах; AEGIS только предлагает и проверяет внешнее состояние.
+
+**Приёмка:** finding нельзя считать verified-resolved только по ручной кнопке; успешная перепроверка имеет новые evidence IDs; неуспех возвращает finding в open.
+
+### Этап 14 — Frontend и UX
+**Статус: PARTIAL / требует отдельной инвентаризации**
+
+Работы:
+- [ ] Провести route-by-route inventory UI относительно backend API и концепции.
+- [ ] Довести основные operator workflows: onboarding, organization/seeds, inventory, scope/exclusions, graph, findings, schedules, AI, reports, settings.
+- [ ] Единообразно показывать loading/empty/error/stale/partial states.
+- [ ] Показывать provenance/confidence/scope рядом с результатами, не прятать ошибки источников.
+- [ ] Добавить keyboard navigation, semantic controls, contrast и WCAG-oriented accessibility checks.
+- [ ] E2E tests на критические user journeys и API contract tests.
+- [ ] Не начинать большой редизайн до фиксации backend contracts.
+
+**Приёмка:** критические пользовательские сценарии проходят E2E на чистом окружении; интерфейс не показывает неподтверждённые данные как факты; accessibility issues уровня blocker/critical устранены.
+
+### Этап 15 — Отчёты, экспорт и эксплуатационная наблюдаемость
+**Статус: PARTIAL**
+
+Уже есть: JSON/CSV/Markdown exports, structured source/task status foundations, SQLite backups/migration backup.
+
+Работы:
+- [ ] Проверить полноту/безопасность JSON/CSV/Markdown exports и организационную изоляцию.
+- [ ] Добавить HTML/PDF reports только после согласования шаблонов и проверяемых данных.
+- [ ] Добавить retention policy для observations/evidence/notifications/audit events.
+- [ ] Реализовать backup/restore drill на копии БД и документировать RPO/RTO.
+- [ ] Добавить structured logs, metrics для queue depth, task age, source health, schedule lag, outbox lag и probe latency.
+- [ ] Установить resource budgets: CPU/RAM/disk/network; проверить рост CT/OSV/NVD snapshots.
+- [ ] Провести load tests и migration compatibility tests.
+
+**Приёмка:** export воспроизводим и не раскрывает секреты; restore drill подтверждён; метрики позволяют обнаружить деградацию до потери данных; resource budgets измерены.
+
+### Этап 16 — Security, privacy, legal и release acceptance
+**Статус: NOT_STARTED / PARTIAL**
+
+Работы:
+- [ ] Threat model: локальный API, browser boundary, SQLite, secrets, LLM, evidence ingestion, plugins/tentacles.
+- [ ] Проверить auth boundary и loopback-only default; отдельно документировать безопасное remote access только если оно будет утверждено.
+- [ ] Проверить SSRF, DNS rebinding, redirect handling, IPv4/IPv6 parsing, path traversal, command injection и subprocess boundaries.
+- [ ] Проверить secret redaction, logs, exports, backups и deletion semantics.
+- [ ] Проверить ToS/licences всех источников и open-source tools; фиксировать дату проверки.
+- [ ] Провести security review с regression tests; никаких публичных/чужих целей без явной авторизации.
+- [ ] Release checklist: clean install, upgrade/restore, CI, controlled-lab probes, Ollama smoke (если включена), UI E2E, notification test (если настроен), soak test.
+- [ ] Выпустить версию только с release notes, known limitations и проверяемыми артефактами.
+
+**Приёмка:** security/privacy/legal review закрыт; release checklist выполнен; все непроверенные свойства явно вынесены в known limitations.
+
+### Этап 17 — Product validation и возможное расширение
+**Статус: BLOCKED до прохождения продуктового MVP и Gate**
+
+Работы:
+- [ ] Провести competitor/user validation из `competitors_analyse.txt`, раздел 7.
+- [ ] Принять решение: личный инструмент / open-source проект / продукт.
+- [ ] Только после решения обсуждать multi-tenant, team roles, hosted control plane, integrations, billing или commercial support.
+- [ ] Не превращать optional productization в обязательную часть локального ядра.
+
+**Приёмка:** документированное решение владельца проекта с обоснованием; новый scope добавляется отдельными этапами, а не скрыто в текущие фазы.
+
+## 3. Контрольные точки (Gates)
+
+- **Gate A — безопасная разведка:** после этапов 02–05. Пассивный граф воспроизводим, активные зонды работают только на разрешённой лабораторной/VERIFIED цели, шум и нагрузка измерены.
+- **Gate B — надёжное ядро:** после этапов 00–08. Clean install, миграции, scheduler recovery, graph/risk/findings имеют тестируемые контракты.
+- **Gate C — AI trust:** после этапа 10. Claim-level citations, read-only tools и adversarial tests проходят; live Ollama отдельно подтверждена на операторском хосте.
+- **Gate D — usable MVP:** после этапов 09–15. Monitoring, notifications, remediation, UI и reports проходят пользовательские сценарии.
+- **Gate E — release:** этап 16 полностью принят.
+- **Gate F — product direction:** этап 17 — отдельное решение владельца, не техническая предпосылка для локального релиза.
+
+## 4. Рекомендуемая декомпозиция задач для агентов
+
+Каждый этап разбивать на PR-sized задачи, обычно одна функциональная граница или один независимый набор контрактов на PR. Примерные параллельные потоки:
+
+1. **Core/data agent:** этапы 00–01, migrations, schema contracts. Не меняет runner или UI без отдельной задачи.
+2. **Collectors/scope agent:** этапы 02–04, один adapter/contract за задачу. Не ослабляет scope и не меняет общий scheduler.
+3. **Graph/risk agent:** этапы 05, 07–09. Координирует миграции с core/data agent.
+4. **Scheduler/reliability agent:** этап 06 и schedule portions этапа 11. Единственный владелец очереди/lease schema в рамках конкретного PR.
+5. **AI agent:** этап 10. Только read-only evidence tools; не меняет scope, scheduler или source execution.
+6. **Frontend agent:** этап 14 и operator-facing части 12/15. Работает по согласованным API contracts.
+7. **QA/release agent:** тестовая матрица, controlled-lab harness, этапы 00/16. Не заявляет live validation без фактического доступа.
+
+Параллелить можно независимые adapters, тесты и документацию. Нельзя одновременно поручать двум агентам изменение одной схемы SQLite, одного runner dispatch path или одного файла без предварительного согласования.
+
+## 5. Правила приёмки и отчётности
+
+- Работа считается завершённой после review diff, тестов и merged PR; открытый PR — `IN_REVIEW`, не `ACCEPTED`.
+- Для каждого PR указывать: scope задачи, файлы/контракты, безопасность, миграции, тесты, реальные ограничения и rollback/операторские действия.
+- Не писать «проверено», если выполнена только компиляция; отдельно называть unit, integration, E2E, live smoke и soak.
+- Не заменять реальные интеграционные проверки mock-тестами. Mock допустим для отказов/контрактов; реальную работу сети доказывает controlled-lab integration test.
+- Любой новый active adapter обязан иметь VERIFIED + exclusion checks на уровне runner непосредственно перед действием, asset-scoped target filtering и тесты отказа.
+- Новая функция не может расширять анти-скоуп из `concept.txt` без отдельного решения владельца.
+- Любое изменение схемы SQLite требует миграции, backup/restore considerations и тестов старой схемы.
+- Статус roadmap обновляется вместе с PR, но только по фактически принятым критериям.
+- Не закрывать этап ради процента; если критерий требует недоступного оператора/credentials/железа, оставить `IMPLEMENTED_UNVERIFIED` или `BLOCKED`.
+
+## 6. Зависимости и рекомендуемый порядок
+
+Критический путь: **00 → 01 → 02/03 → 04 → 05 → 06 → 07 → 08 → 10 → 11/12 → 13 → 14/15 → 16**.
+
+Этап 09 (baseline) можно вести параллельно с 07/08 после стабилизации temporal graph. UI этап 14 можно вести параллельно с backend после замораживания API contracts. Этап 17 не блокирует локальный продукт.
+
+Не фиксируем календарные сроки до измерения скорости команды/агентов и объёма реальных регрессий. Для оценки используем размер задачи, зависимости, риски миграций и подтверждённую пропускную способность, а не оптимистичное число недель.
+
+## 7. Вне scope
+
+Сохраняется `concept.txt → Анти-скоуп`: DDoS defense/attack attribution, client-side sensors, WAF/CDN control actions, proxy rotation, credential theft/dark-web collection, Internet-wide scanning, paid APIs as required dependency. Также не включать Docker, обязательную PostgreSQL/Redis, обязательное облачное хранилище, автоматические remediation actions и UDP service monitoring без отдельного решения.
 
 ---
 
-## PHASE 0 — Фундамент и проверка реальности (1–2 недели)
+## История редакций
 
-- [x] Репозиторий, `python -m aegis init` + конфиг, логирование
-- [x] CI smoke: чистая SQLite-установка и локальный API `/api/health` на `127.0.0.1` без Docker (PR #18); запуск на операторской машине отдельно
-- [ ] **Проверка LLM на вашем железе:** какая модель запускается, скорость, качество на тестовом finding
-- [ ] БД: `Organization`, `Seed`, `Asset`, `Observation`, `Edge`, `Finding`, `Task`, `SourceHealth`
-- [x] Durable SQLite task queue + per-domain schedule dispatcher; retry/backoff and lease recovery remain open
-- [x] **Scope-ядро:** статусы `VERIFIED/CANDIDATE/THIRD_PARTY/OUT_OF_SCOPE`, отказ запуска active-щупальца вне `VERIFIED`, журнал действий и пассивный запрет `OUT_OF_SCOPE` (PR #6/#17)
-- [ ] Реестр источников: лимиты, ToS/лицензия, health-check; **проверка, какие бесплатные источники реально работают сейчас**
-- [ ] Контракт `Tentacle` + пустой пример
-
-**Готово, когда:** свежая установка без Docker поднимает SQLite + API; `aegis check` показывает состояние Ollama и источников; попытка активной пробы по не-`VERIFIED` активу отклоняется. Локальная clean-install и Ollama smoke-проверка пока не выполнены.
-
----
-
-## PHASE 1 — Пассивная разведка (2–3 недели)
-
-- [ ] CT: crt.sh + кэш/ретраи
-- [ ] DNS: несколько резолверов, сравнение ответов, **начало собственной истории DNS**
-- [ ] RDAP (домен и IP), BGP/ASN (RIPEstat, Team Cymru, PeeringDB)
-- [ ] Shodan InternetDB (по IP), Wayback CDX, Common Crawl index
-- [ ] GitHub-поиск (упоминания хостов; секреты — маскировать)
-- [ ] Репутационные фиды (abuse.ch, DNSBL низкий объём)
-- [ ] Нормализация, дедуп, правило записи «наблюдение только при изменении + last_confirmed»
-- [ ] Атрибуция: `existence_confidence` и `attribution_confidence`; стоп-лист CDN/облаков; лимит глубины pivoting
-- [ ] Граф: `Domain → Subdomain → IP → ASN`, `Certificate`
-
-**Готово, когда:** по seed-домену получаем граф с уверенностями; повторный прогон не плодит дубликаты наблюдений; видно, какие источники дали что.
-
----
-
-## PHASE 2 — Активная разведка, минимально необходимая (3–4 недели)
-
-Принцип: **не писать то, что уже есть** в open-source. Обёртки и простые собственные зонды.
-
-- [ ] DNS-перебор (subfinder/dnsx + пермутации + wildcard-детект)
-- [ ] Порты: обёртка naabu/nmap, top-1000, rate-limit
-- [ ] TLS-зонд (цепочка, SAN, CA, сроки, протоколы)
-- [ ] HTTP-зонд (заголовки, редиректы, title, favicon-hash, методы)
-- [ ] Технологии (сигнатуры) → кандидаты CPE
-- [ ] Безопасные проверки: nuclei (безопасные категории), takeover-отпечатки, наличие чувствительных путей **без сохранения содержимого**
-- [ ] Почтовая политика (MX/SPF/DKIM/DMARC/MTA-STS)
-- [ ] Облачные кандидаты: проверка публичности корня без скачивания
-- [ ] Lookalike-домены (генерация + DNS + CT)
-- [x] HTTP/TLS metadata probes use HEAD-only; no body/title/favicon/cookies/query storage or GET fallback; CNAME targets require their own VERIFIED scope
-- [ ] Краулер metadata-only: same-origin sitemap/robots URLs, HEAD, status + allowlist headers; без GET/HTML/body/cookies/query values
-- [ ] Хранилище доказательств (сжатие, хэш, срок хранения)
-- [ ] Честный User-Agent, rate-limit на хост, фиксированный исходящий IP
-
-**Готово, когда:** по `VERIFIED` цели получаем порты/сервисы/TLS/HTTP с доказательствами; нагрузка на цель укладывается в заданные лимиты; чужие (CDN/third-party) хосты активно не трогаются.
-
----
-
-## PHASE 3 — Граф + история + diff (2 недели)
-
-- [ ] Корреляция между источниками, агрегация уверенности по классам источников
-- [ ] Жизненный цикл актива (`first_seen`, `last_seen`, `is_alive`, TTL)
-- [ ] Запросы «состояние на дату» и **diff двух дат**
-- [ ] «Машина времени» по активу (API)
-- [ ] Классификация изменений (новое/пропало/изменилось)
-
-**Готово, когда:** на тестовой цели через несколько дней видно осмысленный diff; можно ответить «что изменилось с понедельника».
-
-### 🚦 GATE A — «работает ли разведка на живых целях» (после Phase 3)
-
-Прогнать на 3–5 реальных доменах (собственные и с разрешением). Проверить:
-- нашлось ли что-то, чего вы не знали;
-- сколько ложных срабатываний/шума;
-- нагрузка на цель и на вас (время, железо).
-
-Решение: продолжать / упрощать (убрать шумные щупальца) / остановиться.
-
----
-
-## PHASE 4 — AI Analyst v1 (2–3 недели) — LLM в ядре, раньше остального
-
-- [ ] Подготовка структурированного входа (нормализованные поля, обрезка, экранирование недоверенных данных)
-- [ ] Дайджест за сутки/неделю
-- [ ] Объяснение finding (что/почему/что проверить)
-- [ ] **Валидатор цитат:** ID существуют, числа и даты совпадают
-- [ ] Чат поверх графа через **белый список read-only функций**
-- [ ] LLM в разведке: генерация кандидатов имён → очередь проверки DNS; классификация неизвестных HTTP-страниц как `llm_hypothesis`
-- [ ] Тесты на prompt-injection (страницы/баннеры с «инструкциями»)
-
-**Готово, когда:** дайджест по реальной цели читается без правок и все утверждения прослеживаются до наблюдений; модель не выполняет инструкции из данных; ответ «в данных нет» работает.
-
----
-
-## PHASE 5 — Расписание, мониторинг, доставка (2 недели)
-
-- [x] MVP cadence per domain asset: `critical` 1h / `high` 6h / `standard` 24h; passive CT/DNS/email-policy, explicit VERIFIED-only active HTTP/TLS/HEAD crawler.
-- [x] Passive IP cadence: PTR DNS, local ASN/RIR/GeoIP and public-feed correlation, filtered to the exact scheduled asset IDs (PR #21).
-- [x] Active IP cadence: VERIFIED-only network_scan with exact scheduled asset filtering (PR #28).
-- [x] Add TCP service and certificate cadence adapters with canonical `tcp://host:port` identities, exact parent-IP graph links, VERIFIED service + parent-IP checks at schedule creation and execution, SHA-256 certificate comparison, and explicit SNI derivation only from one VERIFIED domain (PR #39). UDP is not enabled.
-- [ ] Генерация findings из изменений (правила)
-- [ ] Алерты: Telegram, e-mail (свой SMTP), webhook
-- [ ] Минимальный интерфейс: статус, изменения за сутки, карточка актива, чат
-- [ ] Дайджест по расписанию
-
-**Готово, когда:** система работает неделю без вмешательства, присылает дайджест и алерты, не заваливая шумом.
-
-### 🚦 GATE B — «нужно ли это кому-то кроме меня» (после Phase 5, MVP готов)
-
-Выполнить план из `competitors_analyse.txt → раздел 7`. Решение: развивать как продукт / как инструмент для себя / переосмыслить.
-
----
-
-## PHASE 6 — Risk Engine на открытых данных (2 недели)
-
-- [ ] NVD (бесплатный ключ), KEV, EPSS, OSV
-- [ ] Классы доказательства `CONFIRMED / PROBABLE / POSSIBLE`
-- [ ] Критичность актива (экспозиция, админ-панель, роль)
-- [ ] Расчёт приоритета с **разложением причин**
-- [ ] Жизненный цикл finding
-
-**Готово, когда:** у каждого finding есть класс доказательства и объяснение приоритета; совпадение версии без проверки не уходит выше `HIGH`.
-
----
-
-## PHASE 7 — Baseline и аномалии (2 недели)
-
-- [ ] Базовый снимок после начального периода
-- [ ] Робастные статистики (медиана/MAD), скорость изменений
-- [ ] Правила отклонений («нетипично для организации»)
-- [ ] Обзор baseline в интерфейсе
-
-**Готово, когда:** «новый актив вне нормы» срабатывает на реальных примерах и не срабатывает на обычных колебаниях.
-
----
-
-## PHASE 8 — Мониторинг доступности (1–2 недели)
-
-- [ ] Пробы: TCP/TLS/HTTP/DNS по расписанию
-- [ ] Временные ряды, baseline по p50/p95
-- [ ] Классы: `REACHABILITY_LOSS`, `LATENCY_DEGRADATION`, `TLS_FAILURE`, `HTTP_ERROR_SPIKE`, `DNS_ANOMALY`
-- [ ] LLM формулирует гипотезы **с явным «чего мы не знаем»**
-- [ ] Вторая точка наблюдения (опционально, если появится бесплатный хост)
-
-**Готово, когда:** сбой цели фиксируется как факт, а не как «обнаружена DDoS»; нет заявлений о причинах, которые снаружи не доказать.
-
----
-
-## PHASE 9 — Верификация и жизненный цикл (1–2 недели)
-
-- [ ] Рабочий процесс: «исправлено» → целевая перепроверка
-- [ ] Состояния: `open / fixed-unverified / verified / failed / stale`
-- [ ] Журнал действий для аудита
-
-**Готово, когда:** закрытый порт/замена сертификата подтверждается автоматически; провал исправления открывает finding заново.
-
----
-
-## PHASE 10 — Отчёты и закалка (постоянно)
-
-- [ ] Экспорт отчётов (Markdown/HTML/PDF), executive summary
-- [ ] Резервные копии, retention доказательств, удаление данных организации
-- [ ] Наблюдаемость (метрики Prometheus, структурные логи)
-- [ ] Производительность, нагрузочные пределы
-- [ ] Юридическая сверка: ToS источников, лицензии тулзов, правила для чужих целей
-- [ ] Multi-tenant — только если GATE B скажет «да»
-
----
-
-## Сводка сроков
-
-| Этап | Оценка |
-|---|---|
-| Phase 0–3 (разведка + граф + история) | ≈ 2,5–4 месяца |
-| Phase 4–5 (LLM + мониторинг + доставка = MVP) | ≈ 1–1,5 месяца |
-| Phase 6–9 | ≈ 2–3 месяца |
-| Итого до полной версии | ≈ 6–9 месяцев при 10–15 ч/нед |
-
-Если нужен более быстрый путь к MVP: сделайте **минимальные версии** Phase 1–3 (только CT + DNS + HTTP/TLS + простой diff), затем сразу Phase 4–5, и только потом возвращайтесь за остальными щупальцами.
-
----
-
-## Что в roadmap сознательно нет
-
-DDoS-«защита» и классификация атак, клиентские сенсоры, интеграции с WAF/CDN для воздействия, ротация прокси, утечки учётных данных/даркнет, собственный Internet-wide сканер, платные подписки как зависимость.
-
-### Дополнение — OUT_OF_SCOPE passive filtering (2026-12-29)
-
-PR #17 merged: generic Engine rejects passive tentacles for OUT_OF_SCOPE assets; unified Runner excludes such assets from domain collection and inventory-wide IP/CPE/CVE/package enrichment. Regression tests and CI (Python tests, compileall, frontend build) passed. This closes the documented filtering gap, but Phase 0 and Phase 1 remain partial and the formal phase count remains 0/11.
-
-### Дополнение — clean-install CI smoke (2026-12-29)
-
-PR #18 merged. GitHub Actions now verifies a fresh temporary SQLite database, `python -m aegis init`, local API startup via `python -m aegis serve` bound to `127.0.0.1`, and `/api/health` without Docker. Python tests, compileall and frontend build passed. Operator-host Ollama and live-source checks remain open; Phase 0 is still partial.
-
-### Recovery documentation update (2026-12-29)
-
-Recovery Issue #5: 21/22 work items complete (95.5%); 8/8 repair acceptance checks complete. PR #19 reconciled architecture docs; PR #20 integrated AI.py passive domain monitoring; PR #21 added passive IP cadence with exact asset filtering; PR #25 added opt-in alerts and scheduled digests; PR #28 added VERIFIED-only active IP cadence and exact asset filtering; the evidence-backed subsystem review is recorded in GAP_ANALYSIS.md. Service/certificate cadence remains open; product roadmap remains 0/11 fully accepted phases.
-
-Recovery update: PR #20 merged AI.py's passive domain monitoring into the durable SQLite scheduler and disabled direct passive LLM collection. Asset-scoped DNS PTR enrichment is now limited to selected/linked IPs. This completes the domain integration portion only; Phase 5 remains partial until IP/service/certificate cadence, alert delivery and scheduled digests are implemented and validated.
-
-Recovery update: PR #21 merged passive IP monitoring. IP schedules now use PTR DNS and local snapshot/feed enrichment restricted to the scheduled IP. This does not close the combined scheduler work item: active IP, service and certificate cadence remain unimplemented.
-
-Recovery update: PR #25 added the durable opt-in notification outbox, Telegram/email/HTTPS-webhook transports, retries and scheduled deterministic digests. The notification checklist item is complete; product Phase 5 remains partial until active IP/service/certificate cadence, notification configuration UI and unattended validation are complete.
-
-Recovery gap analysis completed: see `docs/GAP_ANALYSIS_2026-12-29.md`. The report documents current and missing behavior for graph/time-travel, risk, AI citations, scheduler retries/leases and remediation verification. Analysis completion does not imply implementation completion.
-
-Recovery update: PR #28 added active IP cadence. It requires VERIFIED scope, uses network_scan and is filtered to the scheduled IP asset IDs. Service and certificate cadence remain open.
-
-
-Recovery update (PR #39): service and certificate cadence now use a real TCP/TLS probe, canonical service assets, VERIFIED service/IP parent gates, exact asset-scoped execution, certificate fingerprint comparison and a schedule UI. Python tests include real loopback TCP and TLS handshakes. No public target was probed. Phase 5 remains partial pending notification channel configuration and week-long unattended validation; product roadmap remains 0/11 fully accepted phases.
+- **v3 — 2026-12-29:** заменяет v2, расширяет 11 крупных фаз до 18 управляемых этапов (00–17), актуализирует recovery 22/22 и PR #39, фиксирует границы верификации и правила multi-agent работы.
+- **v2:** историческая версия; детали частично сохранены в Git history.
