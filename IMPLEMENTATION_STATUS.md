@@ -303,3 +303,7 @@ select every log without considering storage, bandwidth and operator terms.
   No test pass is claimed until an actual run completes.
 - AI Analyst/Ollama, model selection, prompts, configuration and AI call paths
   were not modified in this ingestion pass.
+
+### SQLite artefact cleanup (2026-12-29)
+
+The seven root-level files named like `<sqlite3.Connection object at ...>` were inspected before removal. Five non-empty files (172,032 bytes each) had the same Git blob SHA; the SQLite database was structurally valid and all 23 tables had zero rows, including assets, observations, findings and action logs. The other two files were zero-byte placeholders. No observations or other user records were present in these artefacts. They were removed from the tracked repository in a dedicated cleanup PR; the historical blobs remain recoverable through Git history.
