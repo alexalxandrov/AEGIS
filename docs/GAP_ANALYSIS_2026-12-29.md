@@ -75,10 +75,10 @@ No runtime behavior or stored data is changed by this document.
 
 ### Gaps
 
-1. Validation checks that cited IDs exist and belong to the organization; it does not prove that each factual claim in the answer is supported by its attached citation.
-2. The free-form final response from `UnifiedOllamaAgent.think_and_act` is not passed through the same post-generation citation validator.
-3. Citation lists are answer-level rather than a structured claim-to-evidence map. Unsupported sentences can remain beside valid citations.
-4. There is no automated check that a citation's evidence type is sufficient for the claim (for example, a passive hint versus a confirmed finding).
+1. Citation validation checks ID existence and organisation ownership, but does not establish semantic entailment, per-claim asset association or evidence-type sufficiency.
+2. The UnifiedOllamaAgent now uses a claim-level fail-closed citation guard (see the 2026-12-29 branch update below), but AI Analyst and AI Advanced still use answer-level citation lists.
+3. Claim structure is not yet shared across all AI response paths; unsupported sentences may still remain beside valid answer-level citations outside the Unified agent.
+4. There is no automated evidence sufficiency policy distinguishing, for example, a passive hint from a confirmed finding for a particular claim.
 
 ### Acceptance criteria
 
@@ -200,3 +200,13 @@ Remaining operational gaps:
 - No external or third-party target was probed during implementation.
 - UDP service monitoring, operator-host live validation and a week-long unattended soak remain outside this implementation. Scan worker lease/heartbeat/retry recovery remains a separate open gap.
 
+## 11. Unified Ollama Agent claim-level validation update (2026-12-29)
+
+Branch `aegis/ai-claim-evidence-validation` adds a narrow post-generation guard to `UnifiedOllamaAgent.think_and_act()`.
+
+- The final response must be structured JSON with independent claims and per-claim citation IDs.
+- Each claim is retained only when its text/kind are well-formed and at least one cited ID exists in the current organisation according to the shared citation validator. Unsupported claims and malformed free-form responses fail closed.
+- Tests verify organisation isolation, missing citations, invalid claim kinds, persistence of accepted citations and the real unified-agent finalization path.
+- CI run [#52636252562](https://github.com/alexalxandrov/AEGIS/actions/runs/52636252562) and tests run [#52636252565](https://github.com/alexalxandrov/AEGIS/actions/runs/52636252565) passed on commit `4de0cc8bfe42bb1104dbbbd04bf92387ca5acf39`.
+
+This does not close the AI gap: semantic claim/evidence matching, asset association and evidence-type sufficiency remain open, as does applying one claim-level validator to AI Analyst and AI Advanced.
