@@ -523,8 +523,15 @@ class UnifiedOllamaAgent:
             + "\n\nСамостоятельно используй подходящие инструменты. После получения результатов "
             "проанализируй их и ответь по-русски, отделяя факты от гипотез."
         )
+        system_prompt = SYSTEM_PROMPT
+        if not self.allow_passive_collection:
+            system_prompt += (
+                "\\n\\nРЕЖИМ DURABLE SCHEDULER: прямой пассивный сбор запрещён. "
+                "Не запрашивай collect_passive и не имитируй его вызов. "
+                "Пассивные задания создаются и выполняются только очередью AEGIS."
+            )
         messages: list[dict[str, Any]] = [
-            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
         ]
         calls_done = 0
@@ -676,7 +683,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--startup-timeout", type=int, default=STARTUP_TIMEOUT_DEFAULT,
                         help="Максимальное ожидание готовности Ollama: до 900 секунд.")
     parser.add_argument("--once", action="store_true",
-                        help="Выполнить один цикл вместо постоянного мониторинга.")
+                        help="Выполнить один проход диспетчеризации и один цикл AI-анализа.")
     parser.add_argument("--allow-active", action="store_true",
                         help="Разрешить активные сборщики только для VERIFIED активов.")
     parser.add_argument("--max-tool-calls", type=int, default=MAX_TOOL_CALLS,
