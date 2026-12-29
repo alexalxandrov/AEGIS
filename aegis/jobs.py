@@ -16,10 +16,12 @@ MONITORING_CADENCES = {
     "high": 21600,
     "standard": 86400,
 }
-MONITORING_PASSIVE_SOURCES = ["crt.sh", "dns", "email_policy"]
+MONITORING_PASSIVE_SOURCES = ["crt.sh", "dns", "email_policy", "sslbl_cert"]
 MONITORING_IP_PASSIVE_SOURCES = ["dns", "local_ip2asn", "local_rir_stats", "local_geoip", "public_feeds"]
 MONITORING_IP_ACTIVE_SOURCES = MONITORING_IP_PASSIVE_SOURCES + ["network_scan"]
 MONITORING_ACTIVE_SOURCES = MONITORING_PASSIVE_SOURCES + ["http_tls", "crawler"]
+MONITORING_SERVICE_ACTIVE_SOURCES = ["service_tcp"]
+MONITORING_CERT_PASSIVE_SOURCES = ["certificate_expiry", "sslbl_cert"]
 
 
 def _conn():
@@ -159,7 +161,7 @@ def create_monitoring_schedule(
     mode: str = "passive",
     now: float | None = None,
 ) -> dict:
-    """Create or update a durable schedule for one explicitly selected domain or IP asset."""
+    """Create or update a durable schedule for a supported, explicitly selected asset."""
     tier = str(cadence_tier or "").strip().lower()
     scan_mode = str(mode or "").strip().lower()
     if tier not in MONITORING_CADENCES:
@@ -173,8 +175,12 @@ def create_monitoring_schedule(
     if asset is None:
         raise ValueError("asset not found in organization")
     asset_kind = str(asset["kind"] or "").lower()
-    if asset_kind not in {"domain", "ip"}:
-        raise ValueError("per-asset monitoring currently supports domain and IP assets only")
+    if asset_kind not in {"domain", "ip", "service", "certificate_sha1"}:
+        raise ValueError("unsupported asset kind for per-asset monitoring")
+    if asset_kind == "service" and scan_mode != "active":
+        raise ValueError("service monitoring requires active mode")
+    if asset_kind == "certificate_sha1" and scan_mode != "passive":
+        raise ValueError("certificate monitoring supports passive mode only")
     if scan_mode == "active":
         try:
             scope.require_active(
@@ -183,15 +189,43 @@ def create_monitoring_schedule(
                 ai_decision="monitoring_schedule",
                 action="schedule_active",
             )
+            if asset_kind == "service":
+                parent = c.execute(
+                    """SELECT p.id FROM edge e
+                       JOIN asset p ON p.id=e.src
+                       WHERE e.dst=? AND e.rel='exposes_service'
+                         AND p.org_id=? AND p.kind='ip'
+                       ORDER BY e.id LIMIT 1""",
+                    (int(asset_id), int(org_id)),
+                ).fetchone()
+                if parent is None:
+                    raise scope.ScopeDenied("service asset has no parent IP edge")
+                scope.require_active(
+                    c,
+                    int(parent["id"]),
+                    ai_decision="monitoring_schedule",
+                    action="schedule_service_parent",
+                )
         except scope.ScopeDenied as exc:
             # Persist the denied scheduling attempt in the caller's audit log.
             c.commit()
             raise ValueError(f"active monitoring is not authorized: {exc}") from exc
+    elif asset_kind == "certificate_sha1":
+        try:
+            scope.require_not_out_of_scope(
+                c, int(asset_id), ai_decision="monitoring_schedule",
+                action="schedule_certificate_passive",
+            )
+        except scope.ScopeDenied as exc:
+            c.commit()
+            raise ValueError(f"certificate monitoring is not authorized: {exc}") from exc
 
     interval_seconds = MONITORING_CADENCES[tier]
     source_names = (
         MONITORING_ACTIVE_SOURCES if scan_mode == "active" and asset_kind == "domain"
         else MONITORING_IP_ACTIVE_SOURCES if scan_mode == "active" and asset_kind == "ip"
+        else MONITORING_SERVICE_ACTIVE_SOURCES if asset_kind == "service"
+        else MONITORING_CERT_PASSIVE_SOURCES if asset_kind == "certificate_sha1"
         else MONITORING_IP_PASSIVE_SOURCES if asset_kind == "ip"
         else MONITORING_PASSIVE_SOURCES
     )
@@ -291,7 +325,13 @@ def dispatch_due_schedules(
                 source_names = json.loads(row["sources_json"] or "[]")
             except (TypeError, ValueError):
                 source_names = []
-            if row["asset_kind"] not in {"domain", "ip"} or not source_names:
+            if (
+                row["asset_kind"] not in {"domain", "ip", "service", "certificate_sha1"}
+                or not source_names
+                or (row["asset_kind"] == "service" and row["mode"] != "active")
+                or (row["asset_kind"] == "certificate_sha1" and row["mode"] != "passive")
+                or str(row["asset_scope"] or "").upper() == scope.OUT_OF_SCOPE
+            ):
                 c.execute(
                     "UPDATE monitoring_schedule SET enabled=0,updated=? WHERE id=?",
                     (current, row["id"]),
@@ -578,7 +618,7 @@ def execute_run(run_id: int):
 
             # Active probes run only when explicitly selected by the operator.
             # runner.probe_org re-checks VERIFIED scope for every target.
-            active_sources = [name for name in ("http_tls", "network_scan", "dns_brute", "crawler") if name in srcs]
+            active_sources = [name for name in ("http_tls", "network_scan", "dns_brute", "crawler", "service_tcp", "certificate_expiry", "service_tcp") if name in srcs]
             if mode in ("active", "full") and active_sources:
                 for source_name in active_sources:
                     _task_status(c, run_id, source_name, "running")
@@ -628,6 +668,7 @@ def execute_run(run_id: int):
                         limit=limit,
                         real_sources=True,
                         enabled_sources={"sslbl_cert"},
+                        asset_ids=asset_ids,
                     )
                     stats["sslbl_cert"] = sslbl_stats
                     sslbl_errors = [
