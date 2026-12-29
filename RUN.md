@@ -233,6 +233,8 @@ asset observations, temporal graph и paginated certificate API:
 
 Crawler запускается только при явном выборе источника и после проверки `VERIFIED` scope. Он работает в режиме `HEAD-only`: URL обнаруживаются через same-origin sitemap, затем фиксируются HTTP status и ограниченный набор заголовков. HTML/body ресурсов, cookies, формы, авторизационные данные и query-параметры не скачиваются и не сохраняются. Если HEAD не поддерживается (например, 405), это записывается как результат; fallback на GET не выполняется. Redirect за пределы исходного origin не следует.
 
+Активные HTTP/TLS metadata-пробы используют только `HEAD`. HTML/body, title, favicon, cookies и query-параметры не читаются и не сохраняются; `405` фиксируется без fallback на `GET`, redirect автоматически не проходится. Проверка CNAME destination в Subtakeover допускается только когда конечный домен отдельно присутствует в inventory, имеет `VERIFIED` и не исключён.
+
 ## Постоянный мониторинг отдельных доменов
 
 API поддерживает SQLite-backed расписание для доменного актива. Cadence tiers:

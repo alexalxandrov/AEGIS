@@ -878,7 +878,7 @@ def create_app() -> FastAPI:
         return {"only_a": sorted(ids_a - ids_b), "only_b": sorted(ids_b - ids_a),
                 "both": sorted(ids_a & ids_b), "run_a": run_a, "run_b": run_b}
 
-    # Scan lifecycle. Ownership and scope labels are informational only.
+    # Scan lifecycle. Active/full jobs are operator-selected and runner-gated by VERIFIED scope/exclusions.
     @app.get("/api/orgs/{org_id}/scans")
     def list_scans(
         org_id: int, limit: int = Query(default=50, ge=1, le=250),

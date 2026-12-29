@@ -1,77 +1,79 @@
-import builtins
-import types
-import urllib.request
-import urllib.error
+from __future__ import annotations
+
 import pytest
 
+from aegis import scope
+from aegis.engine import AEGISEngine
 from aegis.tentacles.subtakeover import Subtakeover
 
 
-def _mock_urlopen_factory(return_code=200, raise_exc=None):
-    """Return a function that mimics urllib.request.urlopen.
-
-    If *raise_exc* is supplied, it is raised instead of returning a
-    response object.
-    """
-
-    class MockResponse:
-        def __init__(self, code):
-            self.code = code
-
-        def getcode(self):
-            return self.code
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, exc_type, exc_val, exc_tb):
-            return False
-
-    def mock_urlopen(req, timeout=None):  # pragma: no cover – simple wrapper
-        if raise_exc:
-            raise raise_exc
-        return MockResponse(return_code)
-
-    return mock_urlopen
+@pytest.fixture
+def scoped_engine(tmp_path):
+    engine = AEGISEngine(tmp_path / "subtakeover.sqlite3", org_name="Takeover tests")
+    root_id = engine.get_or_create_asset_id("example.com")
+    target_id = engine.get_or_create_asset_id("target.fake")
+    scope.set_scope(
+        engine.db, root_id, scope.VERIFIED,
+        ai_decision="test", method="operator",
+    )
+    scope.set_scope(
+        engine.db, target_id, scope.VERIFIED,
+        ai_decision="test", method="operator",
+    )
+    engine.db.commit()
+    yield engine
+    engine.db.close()
 
 
 @pytest.fixture
 def mock_dns(monkeypatch):
-    """Patch the DNS.resolve method to return a deterministic target."""
-    def _resolve(self, domain, rtype):  # noqa: D401
-        return {"values": ["target.fake"]}
+    monkeypatch.setattr(
+        "aegis.tentacles.subtakeover.DNS.resolve",
+        lambda self, domain, rtype: {"values": ["target.fake"]},
+    )
 
-    monkeypatch.setattr("aegis.tentacles.subtakeover.DNS.resolve", _resolve, raising=False)
 
+def test_takeover_https_404(monkeypatch, mock_dns, scoped_engine):
+    """A verified CNAME target with HTTPS 404 is classified as a candidate."""
+    calls = []
 
-def test_takeover_https_404(monkeypatch, mock_dns):
-    """HTTPS 404 should trigger a takeover flag."""
-    monkeypatch.setattr(urllib.request, "urlopen", _mock_urlopen_factory(return_code=404))
-    result = Subtakeover.check("example.com")
+    def status(url):
+        calls.append(url)
+        return 404 if url.startswith("https://") else 200
+
+    monkeypatch.setattr(Subtakeover, "_status", staticmethod(status))
+    result = Subtakeover(scoped_engine).check("example.com")
+
     assert result[0]["value"] is True
+    assert calls == ["https://target.fake", "http://target.fake"]
+    assert result[0]["evidence"][0]["method"] == "HEAD"
 
 
-def test_takeover_fallback_http(monkeypatch, mock_dns):
-    """HTTPS 200 but HTTP 404 should still trigger takeover."""
-    # First call (HTTPS) returns 200, second call (HTTP) returns 404
-    call_order = []
+def test_takeover_fallback_http(monkeypatch, mock_dns, scoped_engine):
+    """HTTPS 200 but HTTP 404 is still recorded as a candidate."""
+    calls = []
 
-    def side_effect(req, timeout=None):
-        url = req.full_url
-        call_order.append(url)
-        if url.startswith("https://"):
-            return _mock_urlopen_factory(return_code=200)(req)
-        return _mock_urlopen_factory(return_code=404)(req)
+    def status(url):
+        calls.append(url)
+        return 200 if url.startswith("https://") else 404
 
-    monkeypatch.setattr(urllib.request, "urlopen", side_effect)
-    result = Subtakeover.check("example.com")
-    assert result[0]["value"] is True, (result, call_order)
-    # Ensure the fallback was used
-    assert any(url.startswith("http://") for url in call_order)
+    monkeypatch.setattr(Subtakeover, "_status", staticmethod(status))
+    result = Subtakeover(scoped_engine).check("example.com")
+
+    assert result[0]["value"] is True
+    assert calls == ["https://target.fake", "http://target.fake"]
 
 
-def test_no_takeover(monkeypatch, mock_dns):
-    """Both HTTPS and HTTP 200 should result in no takeover."""
-    monkeypatch.setattr(urllib.request, "urlopen", _mock_urlopen_factory(return_code=200))
-    result = Subtakeover.check("example.com")
+def test_no_takeover(monkeypatch, mock_dns, scoped_engine):
+    """Both HTTPS and HTTP 200 result in no takeover candidate."""
+    calls = []
+
+    def status(url):
+        calls.append(url)
+        return 200
+
+    monkeypatch.setattr(Subtakeover, "_status", staticmethod(status))
+    result = Subtakeover(scoped_engine).check("example.com")
+
     assert result[0]["value"] is False
+    assert calls == ["https://target.fake", "http://target.fake"]

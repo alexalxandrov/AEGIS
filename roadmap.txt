@@ -77,6 +77,7 @@
 - [ ] Почтовая политика (MX/SPF/DKIM/DMARC/MTA-STS)
 - [ ] Облачные кандидаты: проверка публичности корня без скачивания
 - [ ] Lookalike-домены (генерация + DNS + CT)
+- [x] HTTP/TLS metadata probes use HEAD-only; no body/title/favicon/cookies/query storage or GET fallback; CNAME targets require their own VERIFIED scope
 - [ ] Краулер metadata-only: same-origin sitemap/robots URLs, HEAD, status + allowlist headers; без GET/HTML/body/cookies/query values
 - [ ] Хранилище доказательств (сжатие, хэш, срок хранения)
 - [ ] Честный User-Agent, rate-limit на хост, фиксированный исходящий IP
