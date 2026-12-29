@@ -384,7 +384,7 @@ The concept, README and run guide distinguish the current implementation from hi
 - PR #17: passive `OUT_OF_SCOPE` enforcement in generic Engine and unified Runner; regression tests and CI passed.
 - PR #18: fresh SQLite install and loopback API health smoke test in CI without Docker; Python tests, compileall and frontend build passed.
 - PR #19: concept/README/RUN/implementation status reconciled with SQLite/local-first/no-Docker architecture and current scheduler boundaries.
-- Recovery issue #5 now records 21/22 work items complete (95.5%) and 8/8 repair acceptance criteria complete. The remaining four work items are separate follow-up scope decisions/implementations, not hidden product-phase completions.
+- Recovery issue #5 now records 21/22 work items complete (95.5%) and 8/8 repair acceptance criteria complete. One item remains: service/certificate cadence pending a canonical verified-parent asset contract. Recovery counters do not imply product-phase completion.
 
 ## AI scheduler integration (2026-12-29)
 
