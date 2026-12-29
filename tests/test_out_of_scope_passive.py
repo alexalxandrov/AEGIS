@@ -226,6 +226,60 @@ def test_dns_history_skips_out_of_scope_root_and_inventory_names(tmp_path):
     assert result["skipped_out_of_scope_names"] == 0
 
 
+def test_cli_dns_blocks_target_marked_out_of_scope_before_resolver_call(tmp_path, capsys):
+    from types import SimpleNamespace
+
+    path = tmp_path / "cli-dns.sqlite3"
+    conn, org_id = _inventory(path)
+    try:
+        db.insert_asset(
+            conn, org_id, "domain", "blocked.example", scope=scope.OUT_OF_SCOPE
+        )
+        db.insert_asset(
+            conn, org_id, "domain", "allowed.example", scope=scope.CANDIDATE
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    with patch("aegis.cli.db.connect", side_effect=lambda: db.connect(path)), patch(
+        "aegis.tentacles.dns.resolve",
+        side_effect=AssertionError("OUT_OF_SCOPE must block direct CLI DNS"),
+    ) as resolver:
+        from aegis.cli import cmd_dns
+        cmd_dns(SimpleNamespace(name="blocked.example"))
+
+    resolver.assert_not_called()
+    assert "DNS lookup blocked" in capsys.readouterr().out
+
+
+def test_cli_dns_keeps_explicit_diagnostic_for_non_excluded_targets(tmp_path):
+    from types import SimpleNamespace
+
+    path = tmp_path / "cli-dns-allowed.sqlite3"
+    conn, org_id = _inventory(path)
+    try:
+        db.insert_asset(
+            conn, org_id, "domain", "allowed.example", scope=scope.CANDIDATE
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    with patch("aegis.cli.db.connect", side_effect=lambda: db.connect(path)), patch(
+        "aegis.tentacles.dns.resolve",
+        return_value={
+            "values": ["192.0.2.1"],
+            "agree": True,
+            "per_resolver": {},
+        },
+    ) as resolver:
+        from aegis.cli import cmd_dns
+        cmd_dns(SimpleNamespace(name="allowed.example"))
+
+    assert resolver.call_count == 4
+
+
 def test_certificate_intelligence_skips_out_of_scope_root_without_dns_or_ct(tmp_path):
     path = tmp_path / "certificate-intel.sqlite3"
     conn, org_id = _inventory(path)
