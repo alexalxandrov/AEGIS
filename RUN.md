@@ -256,7 +256,7 @@ Content-Type: application/json
 
 Просмотреть расписания организации: `GET /api/orgs/{org_id}/monitoring-schedules`. Удалить: `DELETE /api/assets/{asset_id}/monitoring-schedule`.
 
-Passive profile выполняет CT, DNS и email-policy сбор по выбранному домену, а не по всему inventory организации. Scheduler создаёт durable `scan_run`/queue job и сохраняет `next_run_at` в SQLite. API process dispatches due schedules; после перезапуска просроченные расписания подхватываются снова. Это канонический durable путь для расписаний отдельных активов. Совместимая команда `AI.py --interval` пока сохраняет отдельный операторский цикл по явно переданным/подтверждённым целям; она ещё не является адаптером к per-asset scheduler.
+Passive profile выполняет CT, DNS и email-policy сбор по выбранному домену. При asset-scoped run reverse-DNS PTR enrichment ограничен IP-адресами, явно выбранными или связанными с выбранным доменом через `resolves_to`; он не обходит весь IP inventory. Scheduler создаёт durable `scan_run`/queue job и сохраняет `next_run_at` в SQLite. API process dispatches due schedules; после перезапуска просроченные расписания подхватываются снова. `AI.py` теперь создаёт отсутствующие passive schedules для доменных целей и запускает тот же dispatcher/queue; прямой passive tool из LLM отключён. Существующие расписания и их enabled state не перезаписываются. `--interval` задаёт период AI-анализа, `--cadence-tier` — cadence только для новых доменных расписаний.
 
 Active profile включается только явно через `{"cadence_tier":"critical","mode":"active"}` и доступен при текущем `VERIFIED` scope. Он добавляет HTTP/TLS metadata и metadata-only HEAD crawler. Scope и exclusions повторно проверяются непосредственно перед активными запросами; если scope позже изменён, active часть будет заблокирована. Этот MVP расписания пока ограничен доменными активами. Уведомления Telegram/e-mail/webhook и scheduled digest ещё не реализованы.
 
@@ -328,19 +328,23 @@ snapshots. Public feed health checks используют те же cache/TTL/ba
 ## Единый AI-агент Ollama
 
 `AI.py` запускает объединённый runtime AEGIS/Ollama. Он ожидает настроенную
-модель до 15 минут, выполняет прогрев и затем начинает циклы пассивного сбора,
-анализа и мониторинга. Модель получает только фиксированные инструменты AEGIS;
-произвольные shell, Python, SQL и файловые операции ей не предоставляются.
+модель до 15 минут и выполняет прогрев. Пассивные задания создаются и выполняются
+через durable SQLite scheduler и общую очередь AEGIS; прямой passive collection
+tool из LLM отключён. `--interval` управляет периодом AI-анализа, а `--cadence-tier`
+задаёт частоту только для новых доменных расписаний. Текущая реализация scheduler
+пока не поддерживает IP/service/certificate cadence. Модель получает только
+фиксированные инструменты AEGIS; произвольные shell, Python, SQL и файловые
+операции ей не предоставляются.
 
 ~~~bash
 # Проверить параметры запуска
 python3 AI.py --help
 
-# Один цикл сбора и отчёта
+# Один проход диспетчеризации и один цикл AI-анализа
 python3 AI.py --target AUTHORIZED_DOMAIN --once
 
-# Постоянный мониторинг с интервалом 15 минут
-python3 AI.py --target AUTHORIZED_DOMAIN --interval 900
+# Постоянный AI-анализ каждые 15 минут; collection cadence — из расписания
+python3 AI.py --target AUTHORIZED_DOMAIN --cadence-tier high --interval 900
 
 # Активные инструменты — только при явном флаге и VERIFIED scope
 python3 AI.py --target AUTHORIZED_DOMAIN --allow-active
