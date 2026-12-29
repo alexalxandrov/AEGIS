@@ -53,3 +53,35 @@ def test_ip_asset_scoped_passive_enrichment_does_not_touch_other_inventory_ips()
         }
     finally:
         connection.close()
+
+
+def test_active_ip_runner_never_scans_unselected_verified_inventory():
+    connection = db.connect(":memory:")
+    try:
+        connection.execute(
+            "INSERT INTO organization(id,name,created) VALUES(1,'Active IP scope',1)"
+        )
+        selected_id, _ = db.insert_asset(
+            connection, 1, "ip", "192.0.2.10", scope.VERIFIED
+        )
+        db.insert_asset(
+            connection, 1, "ip", "192.0.2.11", scope.VERIFIED
+        )
+        connection.commit()
+        seen = []
+
+        def fake_scan(value):
+            seen.append(value)
+            return {"open_ports": [], "services": []}
+
+        with patch("aegis.runner.tentacles.network_scan.run_network_scan", side_effect=fake_scan):
+            runner.run_org(
+                connection,
+                "Active IP scope",
+                allow_active=True,
+                enabled_sources={"network_scan"},
+                asset_ids=[selected_id],
+            )
+        assert seen == ["192.0.2.10"]
+    finally:
+        connection.close()
