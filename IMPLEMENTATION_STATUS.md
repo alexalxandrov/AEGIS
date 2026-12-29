@@ -377,7 +377,7 @@ This validates the reproducible fresh SQLite + local API startup path in CI. It 
 
 ## Architecture documentation reconciliation (2026-12-29)
 
-The concept, README and run guide distinguish the current implementation from historical architecture proposals: SQLite/local-first/no Docker; `VERIFIED` for active work; `OUT_OF_SCOPE` excluded from all collection; durable per-domain scheduling through `aegis.jobs`. PR #20/#21 routed AI.py passive domain/IP monitoring through the durable dispatcher; PR #25 added opt-in alert delivery and scheduled digests; PR #28 added VERIFIED-only active IP cadence with exact asset filtering. Service/certificate cadence remains open pending a canonical parent-asset contract.
+The concept, README and run guide distinguish the current implementation from historical architecture proposals: SQLite/local-first/no Docker; `VERIFIED` for active work; `OUT_OF_SCOPE` excluded from all collection; durable per-domain scheduling through `aegis.jobs`. PR #20/#21 routed AI.py passive domain/IP monitoring through the durable dispatcher; PR #25 added opt-in alert delivery and scheduled digests; PR #28 added VERIFIED-only active IP cadence with exact asset filtering; PR #38 extended that profile with passive IP enrichment sources. Service/certificate cadence remains open pending a canonical parent-asset contract.
 
 ## Recovery checklist update (2026-12-29)
 
@@ -437,7 +437,7 @@ PR #28 added explicit active IP cadence through `network_scan`.
 
 - Active schedules for IPs require `VERIFIED` scope at creation and re-check scope immediately before execution.
 - The active IP runner now filters to the exact IP IDs in `asset_ids`. A domain-scoped run can no longer fan out into unrelated organisation IP inventory.
-- Passive remains the default; active IP schedule uses only `network_scan`.
+- Passive remains the default; active IP schedule includes passive IP enrichment plus `network_scan`, still restricted to the exact scheduled IP IDs.
 - Regression tests cover scope authorization, durable schedule dispatch and exact runner target filtering.
 - Service and certificate schedules remain unsupported pending a canonical service/certificate-to-verified-parent execution contract.
 
