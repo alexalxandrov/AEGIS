@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import tempfile
+import threading
 from pathlib import Path
 from unittest.mock import patch
 
@@ -297,4 +299,110 @@ def test_verified_ip_active_schedule_is_scope_gated_and_uses_network_scan():
         )
         assert payload["asset_ids"] == [verified_id]
     finally:
+        conn.close()
+
+
+
+def test_service_and_certificate_schedules_require_verified_service_and_ip_parent():
+    conn, _, _ = _memory_inventory()
+    try:
+        ip_id, _ = db.insert_asset(conn, 1, "ip", "127.0.0.1", scope.VERIFIED)
+        service_id, _ = db.insert_asset(
+            conn, 1, "service", "tcp://127.0.0.1:443", scope.CANDIDATE
+        )
+        conn.execute(
+            "INSERT INTO edge(src,dst,rel,confidence) VALUES(?,?,?,1.0)",
+            (ip_id, service_id, "exposes_service"),
+        )
+        conn.commit()
+
+        with pytest.raises(ValueError, match="not authorized"):
+            jobs.create_monitoring_schedule(
+                conn, 1, service_id, cadence_tier="high", mode="active", now=6000
+            )
+
+        scope.set_scope(
+            conn, service_id, scope.VERIFIED,
+            ai_decision="service_schedule_test", method="operator",
+        )
+        conn.commit()
+        service_schedule = jobs.create_monitoring_schedule(
+            conn, 1, service_id, cadence_tier="high", mode="active", now=6001
+        )
+        assert json.loads(service_schedule["sources_json"]) == ["service_probe"]
+
+        certificate_id, _ = db.insert_asset(
+            conn, 1, "certificate", "a" * 64, scope.CANDIDATE
+        )
+        conn.execute(
+            "INSERT INTO edge(src,dst,rel,confidence) VALUES(?,?,?,1.0)",
+            (service_id, certificate_id, "presents_tls_certificate"),
+        )
+        conn.commit()
+        certificate_schedule = jobs.create_monitoring_schedule(
+            conn, 1, certificate_id, cadence_tier="critical", mode="active", now=6002
+        )
+        assert json.loads(certificate_schedule["sources_json"]) == ["service_probe"]
+
+        with patch("aegis.jobs.start_run_async"):
+            run_ids = jobs.dispatch_due_schedules(conn, now=6003)
+        assert len(run_ids) == 2
+        for run_id in run_ids:
+            run = jobs.get_run(conn, run_id)
+            assert run["mode"] == "active"
+            assert run["sources"] == ["service_probe"]
+    finally:
+        conn.close()
+
+
+def test_service_monitor_executes_real_tcp_check_against_local_listener():
+    conn, _, _ = _memory_inventory()
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    port = listener.getsockname()[1]
+    accepted = threading.Event()
+
+    def serve_once():
+        try:
+            connection, _ = listener.accept()
+            with connection:
+                accepted.set()
+        finally:
+            listener.close()
+
+    worker = threading.Thread(target=serve_once, daemon=True)
+    worker.start()
+    try:
+        ip_id, _ = db.insert_asset(conn, 1, "ip", "127.0.0.1", scope.VERIFIED)
+        service_id, _ = db.insert_asset(
+            conn, 1, "service", f"tcp://127.0.0.1:{port}", scope.VERIFIED
+        )
+        conn.execute(
+            "INSERT INTO edge(src,dst,rel,confidence) VALUES(?,?,?,1.0)",
+            (ip_id, service_id, "exposes_service"),
+        )
+        conn.commit()
+
+        result = runner.run_org(
+            conn,
+            "Monitoring test",
+            allow_active=True,
+            enabled_sources={"service_probe"},
+            asset_ids=[service_id],
+        )
+        assert accepted.wait(2)
+        assert result["services_checked"] == 1
+        assert result["source_errors"] == []
+        observation = conn.execute(
+            """SELECT value FROM observation
+               WHERE asset_id=? AND source='service_monitor' AND key='probe'
+               ORDER BY id DESC LIMIT 1""",
+            (service_id,),
+        ).fetchone()
+        assert observation is not None
+        assert json.loads(observation["value"])["reachable"] is True
+    finally:
+        listener.close()
+        worker.join(timeout=2)
         conn.close()
