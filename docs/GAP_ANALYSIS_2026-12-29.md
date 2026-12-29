@@ -217,7 +217,7 @@ The earlier section 4 describes the pre-implementation state. A dedicated implem
 
 - The recovery policy retries transient exceptions that escape the worker. Source adapters whose errors are caught and returned in `source_errors` continue to yield a partial run; source-level retry is deferred until each adapter has a reliable transient/permanent error contract and idempotency review.
 - Graceful shutdown coordination for in-flight scan threads is not yet complete.
-- Scheduler/worker health metrics and oldest queued-task age are not yet exposed.
+- Read-only `GET /api/worker-health` and the Monitoring UI now expose scheduler status, active in-process workers, queue depth/due count, expired leases and oldest queued-task age. Full graceful shutdown coordination for in-flight scan threads remains open.
 - CI tests are not an unattended soak test. Operator-host validation and a week-long run remain unverified.
 
 The branch must pass CI at its final head, receive review and merge before any Roadmap checkbox or stage status is treated as accepted.
