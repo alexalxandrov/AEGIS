@@ -147,6 +147,27 @@ class AEGISEngine:
             raise ValueError("Tentacle target cannot be empty")
 
         tentacle_cls = self._get_tentacle(name)
+        kind = self._kind(target)
+        existing_asset = self.db.execute(
+            """SELECT id,scope FROM asset
+               WHERE org_id=? AND kind=?
+                 AND lower(rtrim(value,'.'))=lower(rtrim(? ,'.'))
+               LIMIT 1""",
+            (self.org_id, kind, target),
+        ).fetchone()
+        if existing_asset and str(existing_asset["scope"] or "").upper() == scope.OUT_OF_SCOPE:
+            try:
+                scope.require_not_out_of_scope(
+                    self.db,
+                    int(existing_asset["id"]),
+                    ai_decision="neural_engine",
+                    action=f"tentacle:{name}",
+                )
+            except scope.ScopeDenied as exc:
+                self.db.commit()
+                log.warning("Blocked passive collector %s: %s", name, exc)
+                return False
+
         asset_id = self.get_or_create_asset_id(target)
         # Keep the operator-supplied seed in inventory even if collection fails.
         self.db.commit()
@@ -155,6 +176,19 @@ class AEGISEngine:
             or bool(getattr(tentacle_cls, "requires_scope", False))
             or bool(getattr(tentacle_cls, "active", False))
         )
+
+        if not is_active:
+            try:
+                target = scope.require_not_out_of_scope(
+                    self.db,
+                    asset_id,
+                    ai_decision="neural_engine",
+                    action=f"tentacle:{name}",
+                )
+            except scope.ScopeDenied as exc:
+                self.db.commit()
+                log.warning("Blocked passive collector %s: %s", name, exc)
+                return False
 
         if is_active:
             try:
