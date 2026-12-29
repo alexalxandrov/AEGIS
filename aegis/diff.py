@@ -68,6 +68,22 @@ def static_checks(c, org_id):
     for r in c.execute(
         """SELECT a.id,a.value,o.id observation_id,o.value v
            FROM asset a JOIN observation o ON o.asset_id=a.id
+           WHERE a.org_id=? AND a.kind='service'
+             AND o.source='service_tcp' AND o.key='connectivity'
+             AND o.id=(SELECT MAX(id) FROM observation
+                       WHERE asset_id=a.id AND source='service_tcp' AND key='connectivity')""",
+        (org_id,),
+    ):
+        status = _j(r["v"])
+        if isinstance(status, dict) and status.get("reachable") is False:
+            out.append({
+                "asset_id": r["id"], "kind": "SERVICE_UNREACHABLE", "severity": "medium",
+                "text": f"service {r['value']}: TCP endpoint is not reachable",
+                "obs": [r["observation_id"]],
+            })
+    for r in c.execute(
+        """SELECT a.id,a.value,o.id observation_id,o.value v
+           FROM asset a JOIN observation o ON o.asset_id=a.id
            WHERE a.org_id=? AND a.kind='certificate_sha1'
              AND o.source='certificate' AND o.key='expiry_status'
              AND o.id=(SELECT MAX(id) FROM observation
