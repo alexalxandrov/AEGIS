@@ -568,6 +568,7 @@ def run_org(
     allow_active: bool = False,
     real_sources: bool = False,
     enabled_sources: set[str] | None = None,
+    asset_ids: list[int] | None = None,
 ):
     """Collect data for assets belonging to *org_name*. Active probes are opt-in.
 
@@ -596,9 +597,24 @@ def run_org(
         _insert_asset(conn, org_id, seed_row["kind"], seed_row["value"], seed_scope)
     # Passive enrichment iterates over the complete persisted inventory.
     # The legacy limit parameter is reserved for operator-selected active work.
-    assets = cur.execute(
-        "SELECT id, kind, value, scope FROM asset WHERE org_id=? ORDER BY id", (org_id,)
-    ).fetchall()
+    if asset_ids is None:
+        assets = cur.execute(
+            "SELECT id, kind, value, scope FROM asset WHERE org_id=? ORDER BY id",
+            (org_id,),
+        ).fetchall()
+    else:
+        selected_asset_ids = sorted({
+            int(value) for value in asset_ids
+            if isinstance(value, int) and not isinstance(value, bool) and value > 0
+        })
+        if not selected_asset_ids:
+            assets = []
+        else:
+            placeholders = ",".join("?" for _ in selected_asset_ids)
+            assets = cur.execute(
+                f"SELECT id,kind,value,scope FROM asset WHERE org_id=? AND id IN ({placeholders}) ORDER BY id",
+                [org_id, *selected_asset_ids],
+            ).fetchall()
     total_stats: Dict[str, Any] = {"obs_new": 0, "assets_new": 0, "source_errors": []}
     for asset_row in assets:
         asset_id, kind, value, asset_scope = asset_row["id"], asset_row["kind"], asset_row["value"], asset_row["scope"]
@@ -1458,6 +1474,7 @@ def probe_org(
     log: Callable | None = None,
     real_sources: bool = False,
     enabled_sources: set[str] | None = None,
+    asset_ids: list[int] | None = None,
 ):
     """Run passive collectors across inventory and active collectors only for VERIFIED assets.
 
@@ -1481,4 +1498,5 @@ def probe_org(
         allow_active=True,
         real_sources=real_sources,
         enabled_sources=enabled_sources,
+        asset_ids=asset_ids,
     )
