@@ -363,3 +363,14 @@ PR #17 was merged as `e2e0fa25fe576eec6a2214a22c4ab5cd9eb99473`.
 - GitHub Actions passed Python tests, Python compileall and frontend production build.
 
 This closes the previously documented passive `OUT_OF_SCOPE` filtering gap in the audited Engine/Runner paths. It does not close any roadmap phase: clean install, operator-host Ollama smoke tests, controlled-lab validation and other phase-level acceptance criteria remain outstanding.
+
+## Phase 0 clean-install smoke gate (2026-12-29)
+
+PR #18 was merged as `65fbac803813d43edb364fb56300ea4261dbef43`.
+
+- Added a CI integration test that creates a fresh temporary SQLite data directory, runs `python -m aegis init`, starts `python -m aegis serve` with `AEGIS_HOST=127.0.0.1`, and verifies the local `/api/health` endpoint and core tables.
+- The test runs without Docker and without contacting operator-supplied targets or Ollama.
+- GitHub Actions passed Python tests (including the new subprocess/API smoke test), Python compileall and frontend production build.
+- Corrected stale API/CLI text that incorrectly described scope enforcement as disabled/deferred.
+
+This validates the reproducible fresh SQLite + local API startup path in CI. It does not replace the operator-host Ollama/model smoke test, live source diagnostics, or clean install on the actual target machine; Phase 0 remains partial.
