@@ -360,6 +360,25 @@ class ScanSourceSelectionTests(unittest.TestCase):
         self.assertIsNone(finished["heartbeat_at"])
         self.assertIsNone(finished["lease_token"])
 
+    def test_expired_lease_cannot_be_completed_even_with_matching_token(self):
+        task_id = db.enqueue(self.connection, "scan", {"target": "loopback"})
+        claimed = db.claim(self.connection, kind="scan", lease_seconds=60)
+        token = claimed["lease_token"]
+        self.connection.execute(
+            "UPDATE task SET lease_until=? WHERE id=?",
+            (time.time() - 1, task_id),
+        )
+        self.connection.commit()
+
+        self.assertFalse(
+            db.finish(self.connection, task_id, lease_token=token)
+        )
+        current = self.connection.execute(
+            "SELECT status,lease_token FROM task WHERE id=?", (task_id,)
+        ).fetchone()
+        self.assertEqual(current["status"], "running")
+        self.assertEqual(current["lease_token"], token)
+
     def test_expired_scan_lease_is_reclaimed_with_bounded_backoff(self):
         run_id = self.connection.execute(
             "INSERT INTO scan_run(org_id,mode,status,created) VALUES(1,'passive','running',1)"
