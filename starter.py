@@ -185,6 +185,14 @@ def main(
     # worker, runner, diff, finding and cancellation code used by API scans.
     jobs.execute_run(run_id)
 
+    # The foreground CLI has no scheduler thread; drain the opt-in outbox
+    # after the durable scan worker commits its alert records.
+    try:
+        from aegis import notifications
+        notifications.dispatch_outbox(limit=10)
+    except Exception:
+        logger.exception("Could not dispatch CLI scan notifications")
+
     report_conn = db.connect(db_path)
     try:
         scan_run = jobs.get_run(report_conn, run_id)
