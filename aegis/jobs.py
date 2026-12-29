@@ -57,7 +57,7 @@ def _schedule_worker_retry(c, task_id: int, run_id: int, lease_token: str, error
         return False
     c.execute(
         """UPDATE scan_run SET status='queued',stage='queued',started=NULL,finished=NULL,
-           error=NULL,message=? WHERE id=? AND status='running'""",
+           progress_done=0,stats_json='{}',error=NULL,message=? WHERE id=? AND status='running'""",
         (f"transient worker error; retry in {delay:.1f}s", int(run_id)),
     )
     c.execute(
@@ -196,7 +196,8 @@ def recover_expired_tasks(
                 if changed:
                     c.execute(
                         """UPDATE scan_run SET status='queued',stage='queued',started=NULL,
-                           finished=NULL,error=NULL,message=? WHERE id=?""",
+                           finished=NULL,progress_done=0,stats_json='{}',error=NULL,message=?
+                           WHERE id=?""",
                         (f"worker lease expired; retry in {delay:.1f}s", run_id),
                     )
                     c.execute(
@@ -254,7 +255,15 @@ def mark_stale_on_boot(c=None):
         c = _conn()
     current = time.time()
     try:
-        recover_expired_tasks(c, now=current, force=True)
+        # Drain in batches: startup must not leave a tail of stale leases when
+        # more than one batch of workers was active at shutdown.
+        while True:
+            recovered = recover_expired_tasks(
+                c, now=current, limit=250, force=True
+            )
+            processed = sum(len(recovered[key]) for key in ("requeued", "exhausted", "cancelled"))
+            if processed < 250:
+                break
         c.execute(
             """UPDATE task SET status='failed',error='interrupted on restart',finished=?,
                lease_until=NULL,heartbeat_at=NULL,lease_token=NULL
@@ -1026,6 +1035,10 @@ def execute_run(run_id: int):
                 return
             c.commit()
         except InterruptedError:
+            if not db.lease_is_current(c, int(payload_row["id"]), lease_token):
+                c.rollback()
+                log.warning("stale_scan_worker_cancel_ignored run_id=%s task_id=%s", run_id, payload_row["id"])
+                return
             cancelled_at = time.time()
             c.execute(
                 """UPDATE scan_run SET status='cancelled', stage='cancelled', finished=?,
@@ -1065,7 +1078,9 @@ def execute_run(run_id: int):
                 """UPDATE scan_run SET status='failed', stage='failed', finished=?, error=?, stats_json=? WHERE id=?""",
                 (time.time(), f"{type(e).__name__}: {e}", json.dumps({**stats, "trace": traceback.format_exc()[-800:]}), run_id),
             )
-            db.finish(c, payload_row["id"], str(e), lease_token=lease_token)
+            if not db.finish(c, payload_row["id"], str(e), lease_token=lease_token):
+                c.rollback()
+                return
             c.commit()
     except _LeaseLost as e:
         c.rollback()
@@ -1097,10 +1112,13 @@ def execute_run(run_id: int):
                 (time.time(), run_id),
             )
             if payload_row:
-                db.finish(
+                if not db.finish(
                     c, payload_row["id"], str(e),
                     lease_token=lease_token,
-                )
+                ):
+                    c.rollback()
+                    return
+                c.commit()
             else:
                 c.commit()
         except Exception:
