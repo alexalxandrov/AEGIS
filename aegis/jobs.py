@@ -168,9 +168,12 @@ def recover_expired_tasks(
                 if run_id:
                     c.execute(
                         """UPDATE scan_run SET status='cancelled',stage='cancelled',
-                           finished=COALESCE(finished,?),message='cancelled during worker recovery'
+                           finished=COALESCE(finished,?),progress_done=(
+                             SELECT COUNT(*) FROM scan_task
+                             WHERE run_id=? AND status IN ('done','failed','skipped','partial','cancelled')
+                           ),message='cancelled during worker recovery'
                            WHERE id=? AND status IN ('queued','running')""",
-                        (current, run_id),
+                        (current, run_id, run_id),
                     )
                     c.execute(
                         """UPDATE scan_task SET status='cancelled',
