@@ -774,7 +774,9 @@ def _enrich_geoip(conn: sqlite3.Connection, org_id: int, ip_values: Iterable[str
             evidence_ref=item.get("attribution_url") or "https://db-ip.com/",
         )
         country = str(item.get("country_code") or "").strip().upper()
-        if country:
+        if country and not _existing_asset_is_out_of_scope(
+            conn, org_id, "geo_country", country
+        ):
             country_id = _asset(conn, org_id, "geo_country", country)
             store.edge(
                 conn, ip_id, country_id, "geolocated_in_country",

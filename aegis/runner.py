@@ -654,6 +654,12 @@ def run_org(
             (org_id,),
         ).fetchall()
     }
+    if asset_ids is not None:
+        selected_scope_ids = {
+            int(value) for value in asset_ids
+            if isinstance(value, int) and not isinstance(value, bool) and value > 0
+        }
+        out_of_scope_ids.intersection_update(selected_scope_ids)
     total_stats: Dict[str, Any] = {
         "obs_new": 0, "assets_new": 0, "source_errors": [],
         "out_of_scope_skipped": len(out_of_scope_ids),
