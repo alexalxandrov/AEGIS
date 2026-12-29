@@ -417,6 +417,8 @@ def _run_source_checks(
     It returns a stats dict with ``obs_new`` and ``assets_new`` counts.
     """
     stats: Dict[str, Any] = {"obs_new": 0, "assets_new": 0, "source_errors": []}
+    asset_org = conn.execute("SELECT org_id FROM asset WHERE id=?", (int(asset_id),)).fetchone()
+    asset_org_id = int(asset_org["org_id"]) if asset_org and asset_org["org_id"] is not None else 0
 
     def source_failed(source_name: str, error: Exception, message: str) -> None:
         stats["source_errors"].append({
@@ -526,6 +528,8 @@ def _run_source_checks(
             for k, v in web_items:
                 if _observe(conn, asset_id, "web", k, v):
                     stats["obs_new"] += 1
+                if str(k).lower() in {"tls", "tls_443"}:
+                    _record_certificate_asset(conn, asset_org_id, asset_id, v, stats)
         except Exception as e:
             source_failed("http_tls", e, f"Web probe failed for {value}")
     # -- Brute‑force DNS lookup ---------------------------------------------
@@ -681,6 +685,8 @@ def _run_source_checks(
                 stats["obs_new"] += 1
             if tls is not None and _observe(conn, asset_id, "web", "tls", tls):
                 stats["obs_new"] += 1
+            if tls is not None:
+                _record_certificate_asset(conn, asset_org_id, asset_id, tls, stats)
             http80 = web_tentacle.probe_http(value)
             if http80 is not None and _observe(conn, asset_id, "web", "http_80", http80):
                 stats["obs_new"] += 1
