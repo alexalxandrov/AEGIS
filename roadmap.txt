@@ -27,7 +27,7 @@
 
 Устаревшие требования Docker/Postgres из исторической версии Phase 0 заменены на согласованную архитектуру SQLite/local-first/no Docker. Удалённые quota-bound сервисы (RDAP/RIPEstat/WHOIS/archive APIs и аналоги) не считаются обязательными пробелами реализации: актуальная стратегия использует проверяемые локальные snapshots и доступные открытые feeds.
 
-**Отдельный recovery-план в GitHub Issue #5:** 17/22 рабочих пунктов закрыты (77.3%); 7/8 критериев ремонтной серии выполнены (87.5%). Эти проценты относятся только к recovery-плану, а не к готовности всего продукта.
+**Отдельный recovery-план в GitHub Issue #5:** 18/22 рабочих пунктов закрыты (81.8%); 8/8 критериев ремонтной серии выполнены (100%). Эти проценты относятся только к recovery-плану, а не к готовности всего продукта.
 
 Последние слитые repair PR #6–#12 прошли CI: Python 3.11/3.12, compileall и frontend build. Это не заменяет clean-install, Ollama и real-network smoke validation на операторской машине.
 
@@ -41,7 +41,7 @@
 - [ ] **Проверка LLM на вашем железе:** какая модель запускается, скорость, качество на тестовом finding
 - [ ] БД: `Organization`, `Seed`, `Asset`, `Observation`, `Edge`, `Finding`, `Task`, `SourceHealth`
 - [x] Durable SQLite task queue + per-domain schedule dispatcher; retry/backoff and lease recovery remain open
-- [ ] **Scope-ядро:** статусы `VERIFIED/CANDIDATE/THIRD_PARTY/OUT_OF_SCOPE`, отказ запуска active-щупальца вне `VERIFIED`, журнал действий
+- [x] **Scope-ядро:** статусы `VERIFIED/CANDIDATE/THIRD_PARTY/OUT_OF_SCOPE`, отказ запуска active-щупальца вне `VERIFIED`, журнал действий и пассивный запрет `OUT_OF_SCOPE` (PR #6/#17)
 - [ ] Реестр источников: лимиты, ToS/лицензия, health-check; **проверка, какие бесплатные источники реально работают сейчас**
 - [ ] Контракт `Tentacle` + пустой пример
 
@@ -219,3 +219,7 @@ PR #17 merged: generic Engine rejects passive tentacles for OUT_OF_SCOPE assets;
 ### Дополнение — clean-install CI smoke (2026-12-29)
 
 PR #18 merged. GitHub Actions now verifies a fresh temporary SQLite database, `python -m aegis init`, local API startup via `python -m aegis serve` bound to `127.0.0.1`, and `/api/health` without Docker. Python tests, compileall and frontend build passed. Operator-host Ollama and live-source checks remain open; Phase 0 is still partial.
+
+### Recovery documentation update (2026-12-29)
+
+Recovery Issue #5: 18/22 work items complete (81.8%); 8/8 repair acceptance checks complete. PR #19 reconciled concept/README/RUN with the current SQLite/local-first/no-Docker runtime. The separate AI.py-to-scheduler integration, notifications/digests and remaining gap-analysis work are still open; product roadmap remains 0/11 fully accepted phases.
