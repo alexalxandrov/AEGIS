@@ -288,10 +288,7 @@ def mark_stale_on_boot(c=None):
     try:
         # TestClient/app lifespan may be restarted inside one Python process.
         # Never reclaim a lease while its in-process worker thread is still alive.
-        with _lock:
-            live_run_ids = [
-                int(run_id) for run_id, thread in _threads.items() if thread.is_alive()
-            ]
+        live_run_ids = _live_worker_run_ids()
         # Drain in batches: startup must not leave a tail of stale leases when
         # more than one batch of workers was active at shutdown.
         while True:
@@ -642,11 +639,20 @@ def dispatch_due_schedules(
     return scheduled_run_ids
 
 
+def _live_worker_run_ids() -> list[int]:
+    with _lock:
+        return sorted(
+            int(run_id) for run_id, thread in _threads.items() if thread.is_alive()
+        )
+
+
 def _scheduler_loop(poll_seconds: float) -> None:
     global _scheduler_last_success_at, _scheduler_last_error, _scheduler_last_error_at
     while not _scheduler_stop.wait(poll_seconds):
         try:
-            recover_expired_tasks()
+            # Never reclaim an expired lease while its local worker thread is
+            # still alive; fencing protects writes, but not duplicate I/O.
+            recover_expired_tasks(exclude_run_ids=_live_worker_run_ids())
             dispatch_due_schedules()
             kick_queued()
             from . import notifications
