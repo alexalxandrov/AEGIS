@@ -337,6 +337,17 @@ Known boundaries: only domain assets are supported; the global `AI.py` cycle is 
 See `roadmap.txt → Фиксация прогресса на 2026-12-29` for the per-phase breakdown.
 
 
-### Active entry-point and HTTP metadata audit (PR #14 in progress)
+### Merged into main — active entry-point and HTTP metadata audit
 
-The audit covered Engine-registered active tentacles, runner/API/CLI/orchestrator jobs, the unified Ollama agent, starter Certificate Intelligence and the legacy HTTP helpers. The standard wrappers require VERIFIED scope and exclusions. Additional hardening in PR #14 makes legacy `active=True` metadata trigger the engine gate, removes page-body reads from active HTTP helpers (HEAD-only, no redirect following, no GET fallback), and requires CNAME destinations to have independent VERIFIED scope before Subtakeover sends HTTP probes. Regression tests cover those boundaries. Mark this audit complete only after PR #14 CI is green and merged. Passive OUT_OF_SCOPE filtering remains a separate open issue.
+PR #14 was merged as `020199befc06392d749b496694fecfac0aeb802f`.
+
+The audit covered Engine-registered active tentacles, runner/API/CLI/orchestrator jobs, the unified Ollama agent, starter Certificate Intelligence and legacy HTTP helpers.
+
+- Engine gates `mode="active"`, `requires_scope=True` and legacy `active=True` classes through `scope.require_active`.
+- Runner checks every selected domain and network-scan IP immediately before active work; API jobs, CLI commands and the AI agent use those Engine/Runner gates.
+- Starter Certificate Intelligence checks both domain and destination IP scope/exclusions before TLS; crawler is active and VERIFIED-gated.
+- Subtakeover now requires every CNAME destination to exist as a separate domain asset, be VERIFIED and pass exclusions before HTTP checks.
+- Legacy HTTP/TLS helpers and webscan now use HEAD only, do not read resource bodies, do not follow redirects automatically, do not fall back to GET, and exclude cookies/query values from stored metadata.
+- Regression tests cover the legacy active flag, body non-access, cookie/query filtering and independently verified CNAME targets. Python 3.11/3.12, compileall and frontend build passed.
+
+Passive enrichment filtering for OUT_OF_SCOPE assets remains a separate open issue; completing this active-probe audit does not close that item.
