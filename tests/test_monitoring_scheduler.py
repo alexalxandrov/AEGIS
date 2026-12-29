@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import socket
@@ -493,16 +494,51 @@ kYMmRO8p3QHCVnC5EZyQdNo=
         worker = threading.Thread(target=serve_tls, daemon=True)
         worker.start()
         try:
-            from aegis.tentacles.tls import probe_service
-            result = probe_service(
-                "127.0.0.1", port, server_name="localhost",
-                timeout=3, force_tls=True,
+            conn, _, _ = _memory_inventory()
+            ip_id, _ = db.insert_asset(conn, 1, "ip", "127.0.0.1", scope.VERIFIED)
+            domain_id, _ = db.insert_asset(conn, 1, "domain", "localhost", scope.VERIFIED)
+            service_id, _ = db.insert_asset(
+                conn, 1, "service", f"tcp://127.0.0.1:{port}", scope.VERIFIED
+            )
+            fingerprint = hashlib.sha256(
+                ssl.PEM_cert_to_DER_cert(certificate_pem)
+            ).hexdigest()
+            certificate_id, _ = db.insert_asset(
+                conn, 1, "certificate", fingerprint, scope.CANDIDATE
+            )
+            conn.execute(
+                "INSERT INTO edge(src,dst,rel,confidence) VALUES(?,?,?,1.0)",
+                (ip_id, service_id, "exposes_service"),
+            )
+            conn.execute(
+                "INSERT INTO edge(src,dst,rel,confidence) VALUES(?,?,?,1.0)",
+                (domain_id, ip_id, "resolves_to"),
+            )
+            conn.execute(
+                "INSERT INTO edge(src,dst,rel,confidence) VALUES(?,?,?,1.0)",
+                (service_id, certificate_id, "presents_tls_certificate"),
+            )
+            conn.commit()
+
+            result = runner.run_org(
+                conn, "Monitoring test", allow_active=True,
+                enabled_sources={"service_probe"}, asset_ids=[certificate_id],
             )
             worker.join(timeout=6)
-            assert result["reachable"] is True
-            assert result["tls"]["valid"] is False
-            assert len(result["tls"]["sha256_fingerprint"]) == 64
+            assert result["certificates_checked"] == 1
+            assert result["source_errors"] == []
             assert seen_sni == ["localhost", "localhost"]
+            observation = conn.execute(
+                """SELECT value FROM observation
+                   WHERE asset_id=? AND source='service_monitor'
+                     AND key='certificate_check' ORDER BY id DESC LIMIT 1""",
+                (certificate_id,),
+            ).fetchone()
+            assert observation is not None
+            payload = json.loads(observation["value"])
+            assert payload["certificate_match"] is True
+            assert payload["observed_sha256"] == fingerprint
+            conn.close()
         finally:
             listener.close()
             worker.join(timeout=2)
