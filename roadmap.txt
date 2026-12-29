@@ -159,7 +159,8 @@ Roadmap v3 разбивает прежние 11 крупных фаз на 18 н
 Работы:
 - [x] Утвердить одну модель per-finding score и одну модель organization score с документированным правилом агрегации.
 - [ ] Удалить/изолировать legacy `diff.risk` helper и завершить дедупликацию старых scoring paths; публичный organization risk endpoint уже переведён на canonical Risk Engine.
-- [ ] Автоматически пересчитывать risk при новом/изменённом finding, сохраняя историю assessments.
+- [x] Сохранять initial risk assessment при создании нового evidence-backed finding в той же транзакции.
+- [ ] Пересчитывать risk при изменении уже существующего finding (severity/evidence/rule version) и сохранять новую историю assessments.
 - [ ] Подключать CVSS/EPSS/KEV только при наличии source-backed observations; отсутствующие значения оставлять null.
 - [ ] Включить exposure, asset criticality и confidence с явным вкладом каждого фактора.
 - [ ] Разделить CONFIRMED/PROBABLE/POSSIBLE и не повышать версию-only hint до подтверждённой уязвимости.
