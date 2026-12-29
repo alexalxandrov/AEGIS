@@ -139,7 +139,7 @@ def test_tls_probe_creates_passively_schedulable_certificate_asset():
             "valid": True,
         }
         with (
-            patch("aegis.runner.web_tentacle.probe_https", return_value=tls),
+            patch("aegis.runner.web_tentacle.probe_https", return_value={"http": {"status": 200}, "tls": tls}),
             patch("aegis.runner.web_tentacle.probe_http", return_value={"status": 301, "location": "https://cert.example"}),
         ):
             stats = runner.run_org(
@@ -209,28 +209,28 @@ def test_certificate_schedule_uses_only_selected_fingerprint_and_records_expiry(
                 enabled_sources={"certificate_expiry", "sslbl_cert"},
                 asset_ids=[selected_id],
             )
-        feed.assert_called_once()
-        assert feed.call_args.args[0] == [selected_fingerprint]
-        assert stats["certificate_expiry_checked"] == 1
-        # The global feed cache must not be reused for a fingerprint that
-        # was not included in the earlier per-certificate request.
-        runner.run_org(
-            connection,
-            "Service certificate tests",
-            real_sources=True,
-            enabled_sources={"certificate_expiry", "sslbl_cert"},
-            asset_ids=[other_id],
-        )
-        assert feed.call_count == 2
-        assert feed.call_args.args[0] == [other_fingerprint]
-        runner.run_org(
-            connection,
-            "Service certificate tests",
-            real_sources=True,
-            enabled_sources={"certificate_expiry", "sslbl_cert"},
-            asset_ids=[other_id],
-        )
-        assert feed.call_count == 2
+            feed.assert_called_once()
+            assert feed.call_args.args[0] == [selected_fingerprint]
+            assert stats["certificate_expiry_checked"] == 1
+            # The global feed cache must not be reused for a fingerprint that
+            # was not included in the earlier per-certificate request.
+            runner.run_org(
+                connection,
+                "Service certificate tests",
+                real_sources=True,
+                enabled_sources={"certificate_expiry", "sslbl_cert"},
+                asset_ids=[other_id],
+            )
+            assert feed.call_count == 2
+            assert feed.call_args.args[0] == [other_fingerprint]
+            runner.run_org(
+                connection,
+                "Service certificate tests",
+                real_sources=True,
+                enabled_sources={"certificate_expiry", "sslbl_cert"},
+                asset_ids=[other_id],
+            )
+            assert feed.call_count == 2
         expiry = connection.execute(
             """SELECT id,value FROM observation WHERE asset_id=?
                AND source='certificate' AND key='expiry_status' ORDER BY id DESC LIMIT 1""",
