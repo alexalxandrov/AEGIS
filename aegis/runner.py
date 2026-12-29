@@ -859,7 +859,9 @@ def run_org(
                             continue
                     except (TypeError, ValueError):
                         continue
-                    service_value = f"tcp://{host}:{port}"
+                    address = ipaddress.ip_address(host)
+                    service_host = f"[{address}]" if address.version == 6 else str(address)
+                    service_value = f"tcp://{service_host}:{port}"
                     service_id, created = _insert_asset(
                         conn, org_id, "service", service_value, scope.CANDIDATE
                     )
