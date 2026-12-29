@@ -22,6 +22,16 @@ BASE_RETRY_SECONDS = 30.0
 MAX_RETRY_SECONDS = 24 * 3600.0
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _open_https_request(request, timeout: float):
+    opener = urllib.request.build_opener(_NoRedirect)
+    return opener.open(request, timeout=timeout)
+
+
 def _recipients(value: str) -> list[str]:
     return sorted({item.strip() for item in value.replace(";", ",").split(",") if item.strip()})
 
@@ -190,7 +200,7 @@ def _deliver(channel: str, payload: dict[str, Any], timeout: float = 10.0) -> No
             headers={"Content-Type": "application/json"},
             method="POST",
         )
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with _open_https_request(request, timeout=timeout) as response:
             result = json.loads(response.read().decode("utf-8"))
         if not isinstance(result, dict) or not result.get("ok"):
             raise RuntimeError("Telegram API rejected the message")
