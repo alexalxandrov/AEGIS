@@ -101,6 +101,73 @@ def test_candidate_and_third_party_domains_remain_passively_enrichable():
         conn.close()
 
 
+def test_bgp_correlation_skips_out_of_scope_ip_and_asn_assets(tmp_path):
+    import ipaddress
+
+    from aegis.tentacles import bgp_ris
+
+    main_path = tmp_path / "bgp-main.sqlite3"
+    bgp_path = tmp_path / "bgp-cache.sqlite3"
+    conn, org_id = _inventory(main_path)
+    try:
+        allowed_id, _ = db.insert_asset(
+            conn, org_id, "ip", "8.8.8.8", scope=scope.THIRD_PARTY
+        )
+        blocked_id, _ = db.insert_asset(
+            conn, org_id, "ip", "1.1.1.1", scope=scope.OUT_OF_SCOPE
+        )
+        blocked_asn_id, _ = db.insert_asset(
+            conn, org_id, "asn", "AS13335", scope=scope.OUT_OF_SCOPE
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    cache = bgp_ris._connect(bgp_path)
+    try:
+        for prefix, asn in (("8.8.8.0/24", 15169), ("1.1.1.0/24", 13335)):
+            network = ipaddress.ip_network(prefix)
+            cache.execute(
+                """INSERT INTO bgp_ris_route(
+                       collector,peer_ip,prefix,family,prefix_len,start_int,end_int,
+                       origin_asn,as_path,event_time,archive_url
+                   ) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    "rrc00", "192.0.2.1", prefix, network.version,
+                    network.prefixlen,
+                    str(int(network.network_address)).zfill(39),
+                    str(int(network.broadcast_address)).zfill(39),
+                    asn, str(asn), 1.0, "https://example.test/archive",
+                ),
+            )
+        cache.commit()
+    finally:
+        cache.close()
+
+    result = bgp_ris.correlate_assets(
+        org_name="Out of scope tests",
+        main_db_path=main_path,
+        path=bgp_path,
+    )
+    conn = db.connect(main_path)
+    try:
+        assert result["ip_assets_checked"] == 1
+        assert conn.execute(
+            "SELECT COUNT(*) FROM observation WHERE asset_id=? AND source='bgp_ris'",
+            (allowed_id,),
+        ).fetchone()[0] == 1
+        assert conn.execute(
+            "SELECT COUNT(*) FROM observation WHERE asset_id=? AND source='bgp_ris'",
+            (blocked_id,),
+        ).fetchone()[0] == 0
+        assert conn.execute(
+            "SELECT COUNT(*) FROM edge WHERE src=? AND dst=?",
+            (blocked_id, blocked_asn_id),
+        ).fetchone()[0] == 0
+    finally:
+        conn.close()
+
+
 def test_sslbl_skips_out_of_scope_certificate_fingerprint(tmp_path):
     path = tmp_path / "sslbl-out-of-scope.sqlite3"
     conn, org_id = _inventory(path)
