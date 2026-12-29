@@ -108,6 +108,17 @@ def _under_root(name: str, root: str) -> bool:
     return normalized == root or normalized.endswith("." + root)
 
 
+def _asset_is_out_of_scope(
+    conn: sqlite3.Connection, org_id: int, kind: str, value: str
+) -> bool:
+    row = conn.execute(
+        """SELECT 1 FROM asset WHERE org_id=? AND kind=? AND lower(value)=lower(?)
+           AND upper(coalesce(scope,'CANDIDATE'))='OUT_OF_SCOPE' LIMIT 1""",
+        (org_id, kind, str(value).strip()),
+    ).fetchone()
+    return row is not None
+
+
 def _out_of_scope_domains(conn: sqlite3.Connection, org_id: int) -> set[str]:
     rows = conn.execute(
         """SELECT value FROM asset
@@ -295,10 +306,11 @@ def _apply_result(
                         conn, org_id, "domain", qname, scope="CANDIDATE"
                     )
                     target = conn.execute(
-                        "SELECT id FROM asset WHERE org_id=? AND kind=? AND value=?",
+                        """SELECT id,scope FROM asset
+                           WHERE org_id=? AND kind=? AND value=?""",
                         (org_id, asset_kind, target_value),
                     ).fetchone()
-                    if target:
+                    if target and str(target["scope"] or "").upper() != "OUT_OF_SCOPE":
                         from ..graph import Graph
                         Graph(conn).remove_edge(
                             source_id, int(target["id"]), relationship,
@@ -362,6 +374,10 @@ def _apply_result(
                 asset_kind, relationship = mapping
                 target_value = _linked_value(rrtype, value)
                 if not target_value:
+                    continue
+                if _asset_is_out_of_scope(
+                    conn, org_id, asset_kind, target_value
+                ):
                     continue
                 target_id, _ = db.insert_asset(
                     conn, org_id, asset_kind, target_value, scope="THIRD_PARTY"
