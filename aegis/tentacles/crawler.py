@@ -8,7 +8,7 @@ from urllib.robotparser import RobotFileParser
 from typing import Any
 
 import httpx
-from bs4 import BeautifulSoup
+import xml.etree.ElementTree as ET
 
 from .. import config
 from .base import BaseTentacle, SourceHealth
@@ -116,11 +116,11 @@ class CrawlerTentacle(BaseTentacle):
                     sitemap_response = client.get(safe_sitemap)
                     if sitemap_response.status_code >= 400:
                         continue
-                    sitemap_soup = BeautifulSoup(
-                        sitemap_response.text[:2_000_000], "xml"
-                    )
-                    for loc in sitemap_soup.find_all("loc"):
-                        candidate = same_origin_url(loc.get_text(strip=True))
+                    sitemap_root = ET.fromstring(sitemap_response.text[:2_000_000])
+                    for loc in sitemap_root.iter():
+                        if loc.tag.rsplit("}", 1)[-1].lower() != "loc":
+                            continue
+                        candidate = same_origin_url(loc.text or "")
                         if candidate and robots.can_fetch(user_agent, candidate):
                             enqueue(candidate, 0)
             except Exception:
