@@ -479,6 +479,8 @@ Stage 06 implementation work is in review on a dedicated branch; this does **not
 - Startup recovery reclaims in-flight scan work from the prior process in batches of at most 250. Runtime scheduler ticks also reclaim expired leases. `kick_queued()` starts only scans whose persisted `run_after` is due.
 - Source-task rows record their attempt/lease state. Retry clears run progress and prior transient stats so the next run has an honest progress view.
 - Read-only `GET /api/worker-health` and the Monitoring UI expose scheduler running/stopping state, last successful tick/error type, active in-process workers, queued/due/running scans, expired leases and oldest queued-task age.
+- `stop_scheduler()` closes worker dispatch before stopping the scheduler, then gives in-flight scan threads a bounded drain window (30 seconds by default). It never force-cancels a scan; if the deadline expires, the task/run lease is left intact and the incomplete drain is logged.
+- API startup starts the scheduler (re-opening dispatch) before resuming queued scans. Startup recovery and runtime lease reaping exclude scan IDs whose local worker threads are still alive, preventing duplicate I/O during same-process lifespan restarts. After a real process exit, those threads are gone and expired leases are recovered normally.
 - Retry classification is deliberately conservative: timeouts, connection/OS failures and SQLite busy/locked/temporary operational errors are transient; unknown worker exceptions fail closed.
 
 ### Regression coverage added
@@ -489,12 +491,15 @@ Stage 06 implementation work is in review on a dedicated branch; this does **not
 - Recovery of more than one startup batch.
 - Two independent workers contending for the same scan task; exactly one claim succeeds.
 - Completed/cancelled task replay is rejected; queued tasks respect `run_after`.
+- Shutdown closes dispatch and boundedly drains workers; new scans are rejected during shutdown.
+- A controlled blocked scan retains its original running status and lease when the drain deadline expires, then completes normally when released.
+- Same-process startup does not reclaim a lease while the owning worker thread is still alive.
 
 ### Validation boundary and remaining work
 
-- GitHub Actions passed Python compilation, the full Python test suite and frontend production build on code commit `a80f2f6a2c590debea8443f693a419dbc6e9fa7f` (CI run [#52634696389](https://github.com/alexalxandrov/AEGIS/actions/runs/52634696389); separate tests run [#52634696458](https://github.com/alexalxandrov/AEGIS/actions/runs/52634696458)).
+- GitHub Actions passed Python compilation, the full Python test suite and frontend production build on code commit `c7fa5a146f20c8c7213b95582d86ae68f660e594` (CI run [#52635412719](https://github.com/alexalxandrov/AEGIS/actions/runs/52635412719); separate tests run [#52635412626](https://github.com/alexalxandrov/AEGIS/actions/runs/52635412626)).
 - Source-level errors that `runner` catches and returns as `source_errors` still produce partial results; they are not automatically retried by this worker-level policy. Retrying individual adapters needs source-specific transient/permanent classification and idempotency review.
-- Read-only `GET /api/worker-health` and the Monitoring UI expose scheduler running/stopping state, last successful tick/error type, active in-process workers, queued/due/running scans, expired leases and oldest queued-task age. Full graceful shutdown coordination for in-flight scan threads remains open.
-- No operator-host, live-target or week-long unattended soak test is claimed. No public or third-party target was probed.
+- Source adapters whose errors are caught by Runner and returned as `source_errors` still yield a partial scan; adapter-level automatic retry remains deferred until each adapter has a source-specific transient/permanent error contract and idempotency review.
+- The bounded shutdown policy is covered by controlled tests, but no operator-host validation or week-long unattended scheduler/notification soak is claimed. No public or third-party target was probed.
 
 Roadmap stage 06 remains `PARTIAL` until the remaining lifecycle/health work, review, final CI and operational acceptance criteria are completed.
