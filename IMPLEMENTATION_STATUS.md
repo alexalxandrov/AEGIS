@@ -365,3 +365,8 @@ This follow-up turns the scope contract's `OUT_OF_SCOPE = nothing` into a target
 - Added `examples/tentacle_example.py` outside the Engine's auto-discovered package, plus `docs/TENTACLE_CONTRACT.md`.
 - Added a no-network engine integration test. CI passed on head `c63c9b1efcc324089068a3f207f1a60d349a9067`: Python 3.11, Python 3.12, compileall and frontend production build.
 - PR #16 remains open; these changes have not been merged into `main`. Local clean-install and Ollama-host verification remain outstanding.
+
+
+### Scope transition audit (PR #16; CI green, merge pending)
+
+`scope.set_scope()` now records successful state transitions in the shared `action_log` as well as `scope_decision`, using the caller's SQLite connection and transaction. A regression test verifies that rolling back the caller transaction rolls back the asset state, scope decision and audit event together. CI passed on head `5bee556a5dbfacf9153fed3bee7599dbeb7f93d3` in Python 3.11 and 3.12; compileall and frontend build also passed. PR #16 remains open and unmerged.
