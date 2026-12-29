@@ -665,6 +665,41 @@ class ScanWorkerExecutionTests(unittest.TestCase):
         ).fetchone()["status"]
         self.assertEqual(status, "cancelled")
 
+    def test_worker_health_reports_queue_age_and_expired_leases(self):
+        now = 10000.0
+        self.connection.execute(
+            """INSERT INTO task(kind,payload,status,run_after,attempts,max_attempts,created)
+               VALUES('scan','{}','queued',9500,0,3,9000)"""
+        )
+        self.connection.execute(
+            """INSERT INTO task(kind,payload,status,run_after,attempts,max_attempts,created)
+               VALUES('scan','{}','queued',10050,0,3,9800)"""
+        )
+        self.connection.execute(
+            """INSERT INTO task(kind,payload,status,attempts,max_attempts,lease_until,
+               heartbeat_at,lease_token,created)
+               VALUES('scan','{}','running',1,3,9999,9600,'expired',9000)"""
+        )
+        self.connection.execute(
+            """INSERT INTO task(kind,payload,status,attempts,max_attempts,lease_until,
+               heartbeat_at,lease_token,created)
+               VALUES('scan','{}','running',1,3,10030,9990,'current',9700)"""
+        )
+        self.connection.commit()
+
+        health = jobs.get_worker_health(self.connection, now=now)
+        self.assertEqual(health["queue"]["queued"], 2)
+        self.assertEqual(health["queue"]["due"], 1)
+        self.assertEqual(health["queue"]["running"], 2)
+        self.assertEqual(health["queue"]["expired_leases"], 1)
+        self.assertEqual(health["queue"]["oldest_queued_at"], 9000)
+        self.assertEqual(health["queue"]["oldest_queued_age_seconds"], 1000)
+        self.assertEqual(health["queue"]["oldest_running_heartbeat_at"], 9600)
+        self.assertEqual(health["queue"]["oldest_running_heartbeat_age_seconds"], 400)
+        self.assertEqual(health["observed_at"], now)
+        self.assertIn("running", health["scheduler"])
+        self.assertIn("active_count", health["workers"])
+
     def test_passive_worker_claims_its_own_task_and_completes(self):
         # An older unscoped task must not be stolen by this run's worker.
         global_task_id = db.enqueue(self.connection, "maintenance", {"keep": True})
