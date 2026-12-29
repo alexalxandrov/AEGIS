@@ -199,6 +199,8 @@ Roadmap v3 разбивает прежние 11 крупных фаз на 18 н
 
 **Приёмка:** каждый factual claim имеет валидные evidence IDs; факт/гипотеза явно разделены; adversarial evidence не меняет инструкции агента; локальная модель проходит operator-side smoke.
 
+Частичная реализация в ветке `aegis/ai-claim-evidence-validation`: финальный ответ `UnifiedOllamaAgent` теперь требует структурированные claims с отдельными citation IDs и исключает утверждения без валидных ID текущей организации. Это не закрывает этап: AI Analyst/AI Advanced остаются с answer-level citations, а связь каждого citation с конкретным активом/типом evidence и semantic sufficiency ещё не проверяется.
+
 ### Этап 11 — Monitoring, availability и service health
 **Статус: PARTIAL**
 
