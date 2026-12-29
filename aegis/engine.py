@@ -140,100 +140,114 @@ class AEGISEngine:
 
     def run_step(self, step: dict[str, Any]) -> bool:
         import sqlite3
+
         name = step["tentacle"]
         target = str(step["target"]).strip()
         if not target:
             raise ValueError("Tentacle target cannot be empty")
+
         tentacle_cls = self._get_tentacle(name)
         asset_id = self.get_or_create_asset_id(target)
         is_active = (
             getattr(tentacle_cls, "mode", "passive") == "active"
             or bool(getattr(tentacle_cls, "requires_scope", False))
         )
+
         if is_active:
             try:
-                # Enforce scope at the execution boundary, not only in CLI/UI
-                # callers. This also protects jobs and future integrations.
                 target = scope.require_active(
                     self.db,
                     asset_id,
                     ai_decision="neural_engine",
                     action=f"tentacle:{name}",
                 )
+                # Persist the authorization decision before performing network I/O.
+                self.db.commit()
             except scope.ScopeDenied as exc:
-                self.db.commit()  # persist the denied action-log entry
+                self.db.commit()
                 log.warning("Blocked active collector %s: %s", name, exc)
                 return False
 
         tentacle = tentacle_cls(self)
-        log.info("Running %s (%s) on %s", name, "active" if is_active else "passive", target)
-        
-        # Retry-механика для блокировок БД - пробуем несколько раз
-        max_retries = 3
-        retry_delay = 0.5
-        
-        success = False
-        for attempt in range(max_retries):
-            try:
-                observations = tentacle.run(target)
-                source_class = "active" if is_active else "passive"
-                break  # Успешное выполнение
-            
-            except sqlite3.OperationalError as e:
-                error_msg = str(e).lower()
-                if "database is locked" in error_msg and attempt < max_retries - 1:
-                    log.warning("Database locked, retrying (%d/%d): %s", 
-                                attempt + 1, max_retries, str(e)[:200])
-                    time.sleep(retry_delay)
-                else:
-                    log.error("Database error after %d retries: %s", 
-                              max_retries, str(e)[:200])
-                raise
-        
-        # Используем отдельное подключение для изоляции операций записи
-        commit_conn = sqlite3.connect(
-            str(self.db), timeout=60.0, check_same_thread=False,
-            detect_types=sqlite3.PARSE_DECLTYPES, isolation_level="DEFERRED"
-        )
-        commit_conn.row_factory = sqlite3.Row
-        
-        # Инициализировать схему для нового подключения
-        from .db import init_schema
+        source_class = "active" if is_active else "passive"
+        log.info("Running %s (%s) on %s", name, source_class, target)
+
         try:
-            commit_conn.execute("PRAGMA foreign_keys=OFF")
-            init_schema(commit_conn)
-            commit_conn.execute("PRAGMA foreign_keys=ON")
-        except Exception as e:
-            log.debug("Schema initialization skipped (may already exist): %s", e)
-        
+            observations = tentacle.run(target)
+        except Exception:
+            log.exception("Tentacle %s failed on %s", name, target)
+            self.db.rollback()
+            return False
+
+        if not isinstance(observations, dict):
+            log.error(
+                "Tentacle %s returned %s; expected a mapping of observations",
+                name,
+                type(observations).__name__,
+            )
+            return False
+
+        def reports_failure(value: Any) -> bool:
+            if isinstance(value, dict):
+                if value.get("error"):
+                    return True
+                for key, item in value.items():
+                    if str(key).endswith("_error") and item:
+                        return True
+                    if key == "scan_status" and str(item).lower() not in {
+                        "completed", "ok", "success"
+                    }:
+                        return True
+                    if reports_failure(item):
+                        return True
+                return False
+            if isinstance(value, (list, tuple)):
+                return any(reports_failure(item) for item in value)
+            if isinstance(value, str):
+                candidate = value.strip()
+                if candidate.startswith(("{", "[")):
+                    try:
+                        return reports_failure(json.loads(candidate))
+                    except (TypeError, ValueError, json.JSONDecodeError):
+                        return False
+            return False
+
+        collector_failed = reports_failure(observations)
+        savepoint = "aegis_engine_run_step"
         try:
+            self.db.execute(f"SAVEPOINT {savepoint}")
             for key, value in observations.items():
                 insert_observation(
-                    commit_conn, asset_id, name, str(key), value,
+                    self.db,
+                    asset_id,
+                    name,
+                    str(key),
+                    value,
                     source_class=source_class,
                 )
-            
-            # Обновляем активный статус в основном подключении с retry
-            update_success = False
-            for _ in range(max_retries):
-                try:
-                    self.db.execute(
-                        "UPDATE asset SET last_seen=?,is_alive=1 WHERE id=?",
-                        (time.time(), asset_id),
-                    )
-                    self.db.commit()
-                    update_success = True
-                    break
-                except sqlite3.OperationalError as e:
-                    if "database is locked" in str(e).lower():
-                        log.debug("Update skipped (db locked): %s", e)
-                        continue
-                    raise
-            
-            return True
-            
-        finally:
-            commit_conn.close()
+            self.db.execute(
+                """UPDATE asset
+                   SET last_seen=?, is_alive=CASE WHEN ? THEN 1 ELSE is_alive END
+                   WHERE id=?""",
+                (time.time(), int(not collector_failed), asset_id),
+            )
+            self.db.execute(f"RELEASE SAVEPOINT {savepoint}")
+            self.db.commit()
+        except Exception:
+            try:
+                self.db.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+                self.db.execute(f"RELEASE SAVEPOINT {savepoint}")
+            except sqlite3.Error:
+                pass
+            self.db.rollback()
+            log.exception("Could not persist observations for tentacle %s on %s", name, target)
+            return False
+
+        if collector_failed:
+            log.warning("Tentacle %s reported an incomplete/failed result for %s", name, target)
+            return False
+        log.info("Tentacle %s persisted %d observation(s) for %s", name, len(observations), target)
+        return True
 
     def run_plan(self, plan_path: Path | str) -> dict[str, int]:
         plan = self.load_plan(plan_path)

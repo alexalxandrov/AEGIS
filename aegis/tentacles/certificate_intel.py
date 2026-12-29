@@ -25,7 +25,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes
 from cryptography.x509.oid import AuthorityInformationAccessOID, NameOID
 
-from .. import config, db, store
+from .. import config, db, scope, store
 from . import ct_mirror, dns_history
 
 
@@ -1000,6 +1000,7 @@ def collect(
             "tls_expiring_30_days": 0,
             "dns_errors": [],
             "tls_errors": [],
+            "tls_scope_denied": [],
             "related_domains": len(related_domains),
             "related_ips": 0,
             "asn_edges_added": 0,
@@ -1036,6 +1037,29 @@ def collect(
                     endpoint_ips.add(ip_value)
                     ip_id = _asset(conn, org_id, "ip", ip_value)
                     store.edge(conn, domain_id, ip_id, "resolves_to", confidence=0.95)
+                    # Both the hostname and the destination IP must be individually
+                    # VERIFIED. This prevents a verified domain from implicitly
+                    # authorizing probes against shared/CDN/third-party addresses.
+                    try:
+                        scope.require_active(
+                            conn,
+                            domain_id,
+                            ai_decision="certificate_intel",
+                            action="tls_probe_domain",
+                        )
+                        scope.require_active(
+                            conn,
+                            ip_id,
+                            ai_decision="certificate_intel",
+                            action="tls_probe_ip",
+                        )
+                    except scope.ScopeDenied as exc:
+                        summary["tls_scope_denied"].append({
+                            "domain": domain,
+                            "endpoint_ip": ip_value,
+                            "reason": str(exc)[:240],
+                        })
+                        continue
                     try:
                         details = probe_fn(
                             ip_value, domain, int(port), float(timeout)
@@ -1202,7 +1226,7 @@ def collect(
             "SELECT COUNT(*) FROM certificate_ct_inventory WHERE org_id=?",
             (org_id,),
         ).fetchone()[0])
-        if summary["dns_errors"] or summary["tls_errors"] or summary["sslbl_errors"]:
+        if summary["dns_errors"] or summary["tls_errors"] or summary["tls_scope_denied"] or summary["sslbl_errors"]:
             summary["status"] = "partial"
         return summary
     finally:

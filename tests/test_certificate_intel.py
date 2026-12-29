@@ -403,3 +403,53 @@ def test_tls_quality_findings_are_deduplicated_and_carry_evidence(tmp_path):
         ).fetchone()[0] == first
     finally:
         conn.close()
+
+def test_tls_probe_requires_verified_domain_and_ip_scope(tmp_path):
+    path = tmp_path / "scope-intel.sqlite3"
+    conn = db.connect(path)
+    try:
+        conn.execute(
+            "INSERT INTO organization(name,created) VALUES('TLS Scope Test',1)"
+        )
+        org_id = conn.execute(
+            "SELECT id FROM organization WHERE name='TLS Scope Test'"
+        ).fetchone()["id"]
+        db.insert_asset(conn, org_id, "domain", "scope.example", scope="CANDIDATE")
+        conn.commit()
+    finally:
+        conn.close()
+
+    calls = []
+
+    def fake_resolver(domain, timeout=8.0):
+        return {"addresses": ["1.1.1.1"], "errors": []}
+
+    def fake_probe(ip, domain, port, timeout):
+        calls.append((ip, domain, port))
+        return {"verified": True, "san_domains": [], "san_ips": []}
+
+    result = certificate_intel.collect(
+        ["scope.example"],
+        org_name="TLS Scope Test",
+        path=path,
+        include_ct=False,
+        check_tls=True,
+        check_sslbl=False,
+        check_ptr=False,
+        resolver_fn=fake_resolver,
+        probe_fn=fake_probe,
+    )
+
+    assert calls == []
+    assert result["tls_endpoints_checked"] == 0
+    assert result["tls_scope_denied"]
+    assert result["status"] == "partial"
+
+    conn = db.connect(path)
+    try:
+        audit = conn.execute(
+            "SELECT action,target,allowed FROM action_log ORDER BY id"
+        ).fetchall()
+        assert any(row["action"] == "tls_probe_domain" and row["allowed"] == 0 for row in audit)
+    finally:
+        conn.close()

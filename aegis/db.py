@@ -272,7 +272,7 @@ def migrate(conn: sqlite3.Connection) -> None:
     _add_columns(conn, "asset", {
         "existence_conf": "REAL NOT NULL DEFAULT 0", "attribution_conf": "REAL NOT NULL DEFAULT 0",
         "first_seen": "REAL", "last_seen": "REAL", "is_alive": "INTEGER NOT NULL DEFAULT 1",
-        "verified_at": "REAL", "verified_method": "TEXT",
+        "verified_by": "TEXT", "verified_at": "REAL", "verified_method": "TEXT",
     })
     _add_columns(conn, "observation", {
         "source_class": "TEXT", "confidence": "REAL NOT NULL DEFAULT 0.5",
@@ -475,35 +475,37 @@ def insert_observation(
     *, source_class: str | None = None, confidence: float = 0.5,
     evidence_ref: str | None = None, ttl: float | None = None,
 ) -> bool:
-    """Append only changes; identical polls refresh last_confirmed."""
+    """Append only changes; identical polls refresh last_confirmed.
+
+    Database errors intentionally propagate to the caller. Returning a success
+    value after a failed SQLite write would break AEGIS evidence integrity.
+    """
     serialized = value if isinstance(value, str) else json.dumps(
         value, sort_keys=True, ensure_ascii=False, default=str
     )
     digest = hashlib.sha256(serialized.encode("utf-8")).hexdigest()
     now = time.time()
-    try:
-        previous = conn.execute(
-            """SELECT id,evidence_hash,value FROM observation
-               WHERE asset_id=? AND source=? AND key=? ORDER BY id DESC LIMIT 1""",
-            (asset_id, source, key),
-        ).fetchone()
-        if previous and (
-            previous["evidence_hash"] == digest
-            or (previous["evidence_hash"] is None and previous["value"] == serialized)
-        ):
-            conn.execute("UPDATE observation SET last_confirmed=? WHERE id=?", (now, previous["id"]))
-            return False
+    previous = conn.execute(
+        """SELECT id,evidence_hash,value FROM observation
+           WHERE asset_id=? AND source=? AND key=? ORDER BY id DESC LIMIT 1""",
+        (asset_id, source, key),
+    ).fetchone()
+    if previous and (
+        previous["evidence_hash"] == digest
+        or (previous["evidence_hash"] is None and previous["value"] == serialized)
+    ):
         conn.execute(
-            """INSERT INTO observation
-               (asset_id,source,source_class,key,value,confidence,evidence_ref,evidence_hash,
-                first_seen,last_confirmed,ttl) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
-            (asset_id, source, source_class, key, serialized, confidence,
-             evidence_ref, digest, now, now, ttl),
+            "UPDATE observation SET last_confirmed=? WHERE id=?",
+            (now, previous["id"]),
         )
-    except sqlite3.OperationalError as e:
-        # БД заблокирована - функция игнорирует ошибку и возвращает True
-        log.debug("insert_observation skipped (db locked): %s", e)
-        return True
+        return False
+    conn.execute(
+        """INSERT INTO observation
+           (asset_id,source,source_class,key,value,confidence,evidence_ref,evidence_hash,
+            first_seen,last_confirmed,ttl) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+        (asset_id, source, source_class, key, serialized, confidence,
+         evidence_ref, digest, now, now, ttl),
+    )
     return True
 
 

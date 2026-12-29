@@ -508,11 +508,13 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=422, detail="Invalid scope state")
         try:
             scope.set_scope(
-                connection, asset_id, new_scope, ai_decision=payload.ai_decision or "neural_ui",
+                connection, asset_id, new_scope, ai_decision="operator_api",
                 method=payload.method or "ui", note=payload.note.strip(),
             )
             connection.commit()
         except scope.ScopeDenied as exc:
+            # Preserve the denied scope-change audit event in this connection.
+            connection.commit()
             raise HTTPException(status_code=422, detail=str(exc))
         return _row(connection.execute(
             "SELECT * FROM asset WHERE id=?", (asset["id"],)
