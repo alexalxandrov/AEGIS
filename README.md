@@ -54,7 +54,7 @@ CLI и API используют единый durable pipeline `jobs → runner`:
 
 ## Единый AI-агент на Ollama
 
-`AI.py` и AI Analyst используют один runtime Ollama. При запуске агент ожидает доступности настроенной модели до 15 минут и прогревает её. Пассивный сбор `AI.py` выполняется через durable SQLite scheduler (`scan_run/scan_task`), а не прямыми вызовами сборщиков из LLM. `--interval` задаёт период AI-анализа; `--cadence-tier` задаёт cadence только для новых доменных/IP расписаний. Существующие расписания, включая отключённые, не перезаписываются. Scheduler supports passive domain/IP cadence and active cadence for VERIFIED IP assets through network_scan; service and certificate cadence remain open.
+`AI.py` и AI Analyst используют один runtime Ollama. При запуске агент ожидает доступности настроенной модели до 15 минут и прогревает её. Пассивный сбор `AI.py` выполняется через durable SQLite scheduler (`scan_run/scan_task`), а не прямыми вызовами сборщиков из LLM. `--interval` задаёт период AI-анализа; `--cadence-tier` задаёт cadence только для новых доменных/IP расписаний. Существующие расписания, включая отключённые, не перезаписываются. Scheduler supports passive domain/IP/certificate cadence and active cadence for VERIFIED domain, IP and service assets; service probes also require a VERIFIED parent IP.
 
 ~~~bash
 python3 AI.py --help
@@ -62,14 +62,14 @@ python3 AI.py --target example.org --once
 python3 AI.py --target example.org --cadence-tier high --interval 900
 ~~~
 
-Цели должны быть явно переданы оператором либо заранее иметь `VERIFIED` scope в локальной базе. Для доменной или IP-цели агент создаёт passive schedule, если его ещё нет; `--cadence-tier` влияет только на новые расписания. Ранее отключённые расписания не включаются автоматически. Для IP используются PTR DNS, локальные ASN/RIR/GeoIP snapshots и public-feed correlation; активное IP-сканирование через расписание пока не поддерживается. Прямой passive tool из LLM отключён: сбор идёт через очередь. `--allow-active` добавляет отдельный активный инструмент, который всё равно требует `VERIFIED` scope и exclusions; он не меняет passive schedule.
+Цели должны быть явно переданы оператором либо заранее иметь `VERIFIED` scope в локальной базе. Для доменной или IP-цели агент создаёт passive schedule, если его ещё нет; `--cadence-tier` влияет только на новые расписания. Ранее отключённые расписания не включаются автоматически. Для IP используются PTR DNS, локальные ASN/RIR/GeoIP snapshots и public-feed correlation; active IP schedule через network_scan требует `VERIFIED`. Service/certificate schedules создаются через API после появления соответствующих asset records. Прямой passive tool из LLM отключён: сбор идёт через очередь. `--allow-active` добавляет отдельный активный инструмент, который всё равно требует `VERIFIED` scope и exclusions; он не меняет passive schedule.
 
 Параметры Ollama остаются в существующих переменных `OLLAMA_URL` и `AEGIS_MODEL`; файл конфигурации и адрес подключения не изменяются скриптом агента. При удалённом Ollama endpoint агент только подключается к нему и не запускает там процессы.
 All active HTTP metadata probes (including the legacy HTTP/TLS helpers) use HEAD-only requests. They do not read or persist page bodies, title text, favicon content, cookies or query strings; a 405 is recorded without GET fallback. Redirects are not followed automatically.
 
 ## Persistent per-asset monitoring
 
-The API can persist a monitoring schedule for one domain or IP asset. Cadence tiers are `critical` (1 hour), `high` (6 hours) and `standard` (24 hours). Passive domain monitoring uses CT, DNS and email-policy metadata. Passive IP monitoring uses PTR DNS, local IP-to-ASN/RIR/GeoIP snapshots and locally matched public reputation feeds.
+The API can persist a monitoring schedule for a domain, IP, service or certificate asset. Cadence tiers are `critical` (1 hour), `high` (6 hours) and `standard` (24 hours). Passive domain monitoring uses CT, DNS, email-policy metadata and SSLBL correlation. Passive IP monitoring uses PTR DNS, local IP-to-ASN/RIR/GeoIP snapshots and locally matched public reputation feeds. Certificate assets are created from stored TLS fingerprints and use local expiry evaluation plus passive SSLBL correlation.
 
 ~~~http
 POST /api/assets/{asset_id}/monitoring-schedule
@@ -80,7 +80,7 @@ Content-Type: application/json
 
 List schedules with `GET /api/orgs/{org_id}/monitoring-schedules`; remove one with `DELETE /api/assets/{asset_id}/monitoring-schedule`. Each due schedule creates a durable, asset-scoped `scan_run` and queue task in SQLite. The API process dispatches due jobs; overdue schedules are picked up after API restart. This durable per-asset scheduler is the canonical scheduled-scan path. `AI.py` bootstraps missing passive schedules for explicit domain/IP targets and uses the same dispatcher and queue; its `--interval` controls AI analysis cadence, not scan cadence. Existing schedules are preserved.
 
-Active monitoring is explicit opt-in (`mode: "active"`) and can only be scheduled for an asset already marked `VERIFIED`. It adds HTTP/TLS metadata checks and the metadata-only HEAD crawler. The runner checks scope again at execution time; a later scope downgrade or exclusion blocks active probes. Passive schedules support domain and IP assets; active schedules support domain and VERIFIED IP assets. Service/certificate schedules remain unsupported. Optional Telegram/e-mail/HTTPS-webhook alerts and scheduled digests use a durable SQLite outbox; delivery is disabled until an operator configures the corresponding environment variables. See RUN.md.
+Active monitoring is explicit opt-in (`mode: "active"`) and can only be scheduled for an asset already marked `VERIFIED`. Domain checks add HTTP/TLS metadata and the metadata-only HEAD crawler; IP checks use the existing network_scan collector. Service assets are discovered as `CANDIDATE` children of an IP and require separate `VERIFIED` approval; service schedules also require the parent IP to remain `VERIFIED` and perform one TCP connect to the exact IP:port without sending application data. Certificate schedules are passive only. The runner rechecks scope and exclusions immediately before active probes. Optional Telegram/e-mail/HTTPS-webhook alerts and scheduled digests use a durable SQLite outbox; delivery is disabled until an operator configures the corresponding environment variables. See RUN.md.
 
 ## Certificate intelligence
 
