@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import tempfile
+import threading
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -699,6 +700,78 @@ class ScanWorkerExecutionTests(unittest.TestCase):
         self.assertEqual(health["observed_at"], now)
         self.assertIn("running", health["scheduler"])
         self.assertIn("active_count", health["workers"])
+
+    def test_startup_does_not_reclaim_a_live_in_process_worker(self):
+        run_id = self.connection.execute(
+            "INSERT INTO scan_run(org_id,mode,status,created) VALUES(1,'passive','running',1)"
+        ).lastrowid
+        self.connection.execute(
+            "INSERT INTO scan_task(run_id,source,status) VALUES(?, 'dns', 'running')",
+            (run_id,),
+        )
+        task_id = self.connection.execute(
+            """INSERT INTO task(kind,payload,status,run_id,attempts,max_attempts,
+               lease_until,heartbeat_at,lease_token,created)
+               VALUES('scan','{}','running',?,1,3,1,1,'still-live',1)""",
+            (run_id,),
+        ).lastrowid
+        self.connection.commit()
+
+        class LiveThread:
+            def is_alive(self):
+                return True
+
+        with patch.dict(jobs._threads, {run_id: LiveThread()}):
+            jobs.mark_stale_on_boot(self.connection)
+
+        task = self.connection.execute(
+            "SELECT status,lease_token FROM task WHERE id=?", (task_id,)
+        ).fetchone()
+        run = self.connection.execute(
+            "SELECT status FROM scan_run WHERE id=?", (run_id,)
+        ).fetchone()
+        self.assertEqual(task["status"], "running")
+        self.assertEqual(task["lease_token"], "still-live")
+        self.assertEqual(run["status"], "running")
+
+    def test_shutdown_stops_new_dispatch_and_boundedly_drains_workers(self):
+        started = threading.Event()
+        release = threading.Event()
+
+        def blocked_scan(_run_id):
+            started.set()
+            release.wait(2.0)
+
+        worker = None
+        try:
+            with jobs._lock:
+                jobs._workers_accepting = True
+            with patch("aegis.jobs.execute_run", side_effect=blocked_scan):
+                self.assertTrue(jobs.start_run_async(910001))
+                self.assertTrue(started.wait(1.0))
+                with jobs._lock:
+                    worker = jobs._threads[910001]
+
+                before = time.monotonic()
+                jobs.stop_scheduler(timeout=0.1)
+                elapsed = time.monotonic() - before
+
+                self.assertLess(elapsed, 0.75)
+                with jobs._lock:
+                    self.assertFalse(jobs._workers_accepting)
+                self.assertFalse(jobs.start_run_async(910002))
+                self.assertTrue(worker.is_alive())
+                release.set()
+                worker.join(2.0)
+                self.assertFalse(worker.is_alive())
+        finally:
+            release.set()
+            if worker is not None:
+                worker.join(2.0)
+            with jobs._lock:
+                jobs._workers_accepting = True
+                jobs._threads.pop(910001, None)
+                jobs._cancel.pop(910001, None)
 
     def test_passive_worker_claims_its_own_task_and_completes(self):
         # An older unscoped task must not be stolen by this run's worker.
