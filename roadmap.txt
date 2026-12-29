@@ -37,6 +37,7 @@
 ## PHASE 0 — Фундамент и проверка реальности (1–2 недели)
 
 - [x] Репозиторий, `python -m aegis init` + конфиг, логирование
+- [x] CI smoke: чистая SQLite-установка и локальный API `/api/health` на `127.0.0.1` без Docker (PR #18); запуск на операторской машине отдельно
 - [ ] **Проверка LLM на вашем железе:** какая модель запускается, скорость, качество на тестовом finding
 - [ ] БД: `Organization`, `Seed`, `Asset`, `Observation`, `Edge`, `Finding`, `Task`, `SourceHealth`
 - [x] Durable SQLite task queue + per-domain schedule dispatcher; retry/backoff and lease recovery remain open
@@ -214,3 +215,7 @@ DDoS-«защита» и классификация атак, клиентски
 ### Дополнение — OUT_OF_SCOPE passive filtering (2026-12-29)
 
 PR #17 merged: generic Engine rejects passive tentacles for OUT_OF_SCOPE assets; unified Runner excludes such assets from domain collection and inventory-wide IP/CPE/CVE/package enrichment. Regression tests and CI (Python tests, compileall, frontend build) passed. This closes the documented filtering gap, but Phase 0 and Phase 1 remain partial and the formal phase count remains 0/11.
+
+### Дополнение — clean-install CI smoke (2026-12-29)
+
+PR #18 merged. GitHub Actions now verifies a fresh temporary SQLite database, `python -m aegis init`, local API startup via `python -m aegis serve` bound to `127.0.0.1`, and `/api/health` without Docker. Python tests, compileall and frontend build passed. Operator-host Ollama and live-source checks remain open; Phase 0 is still partial.
