@@ -97,6 +97,41 @@ def test_due_schedule_atomically_creates_one_asset_scoped_durable_scan():
         conn.close()
 
 
+def test_due_schedule_waits_for_previous_scan_to_finish_before_dispatching_again():
+    conn, asset_id, _ = _memory_inventory()
+    try:
+        schedule = jobs.create_monitoring_schedule(
+            conn, 1, asset_id, cadence_tier="critical", mode="passive", now=3000
+        )
+        with patch("aegis.jobs.start_run_async"):
+            first = jobs.dispatch_due_schedules(conn, now=3001)
+        assert len(first) == 1
+
+        conn.execute(
+            "UPDATE scan_run SET status='running' WHERE id=?", (first[0],)
+        )
+        conn.execute(
+            "UPDATE monitoring_schedule SET next_run_at=? WHERE id=?",
+            (3002, schedule["id"]),
+        )
+        conn.commit()
+
+        with patch("aegis.jobs.start_run_async") as start:
+            assert jobs.dispatch_due_schedules(conn, now=3003) == []
+            start.assert_not_called()
+
+        conn.execute(
+            "UPDATE scan_run SET status='done' WHERE id=?", (first[0],)
+        )
+        conn.commit()
+        with patch("aegis.jobs.start_run_async") as start:
+            second = jobs.dispatch_due_schedules(conn, now=3004)
+        assert len(second) == 1
+        assert second[0] != first[0]
+    finally:
+        conn.close()
+
+
 def test_runner_asset_filter_does_not_collect_other_inventory_targets():
     conn, first_id, second_id = _memory_inventory()
     calls = []
