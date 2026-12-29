@@ -503,8 +503,14 @@ def refresh(
         for source in entries:
             # Passive services use fixed public fixtures; active collectors
             # only inspect local dependencies/binaries and never probe targets.
-            ok, note = check_source(source, timeout=timeout)
-            _save_health(conn, source["name"], ok, note, time.time())
+            # Isolate unexpected adapter errors so one provider cannot prevent
+            # health results for the remaining sources from being persisted.
+            try:
+                ok, note = check_source(source, timeout=timeout)
+            except Exception as exc:
+                ok = False
+                note = f"{type(exc).__name__}: {str(exc)[:180]}"
+            _save_health(conn, source["name"], bool(ok), str(note)[:500], time.time())
         conn.commit()
     return list_sources(conn)
 
