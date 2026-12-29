@@ -86,7 +86,7 @@ def _run_dict(r):
 def create_run(
     c, org_id, mode="passive", source_names=None, limit=300,
     brute=False, wayback=False, hours=48, asset_ids=None,
-    monitoring_schedule_id=None,
+    monitoring_schedule_id=None, commit=True,
 ):
     if mode not in ("passive", "active", "full"):
         raise ValueError("mode must be passive|active|full")
@@ -124,6 +124,8 @@ def create_run(
     if monitoring_schedule_id is not None:
         payload["monitoring_schedule_id"] = int(monitoring_schedule_id)
     db.enqueue(c, "scan", payload, run_id=run_id, commit=False)
+    if commit:
+        c.commit()
     return run_id
 
 
@@ -259,6 +261,13 @@ def dispatch_due_schedules(
                FROM monitoring_schedule s
                JOIN asset a ON a.id=s.asset_id AND a.org_id=s.org_id
                WHERE s.enabled=1 AND s.next_run_at<=?
+                 AND (
+                     s.last_run_id IS NULL
+                     OR NOT EXISTS (
+                         SELECT 1 FROM scan_run r
+                         WHERE r.id=s.last_run_id AND r.status IN ('queued','running')
+                     )
+                 )
                ORDER BY s.next_run_at,s.id LIMIT ?""",
             (current, max(1, min(int(limit), 250))),
         ).fetchall()
@@ -284,6 +293,7 @@ def dispatch_due_schedules(
                 hours=max(1.0, float(row["interval_seconds"]) / 3600.0),
                 asset_ids=[int(row["asset_id"])],
                 monitoring_schedule_id=int(row["id"]),
+                commit=False,
             )
             next_run = current + max(3600, int(row["interval_seconds"]))
             c.execute(
