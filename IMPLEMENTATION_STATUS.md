@@ -375,3 +375,8 @@ This follow-up turns the scope contract's `OUT_OF_SCOPE = nothing` into a target
 ### Fresh-install CI smoke check (PR #16; CI green, local validation pending)
 
 Added `tests/test_clean_install_smoke.py`. In a fresh temporary `AEGIS_DATA` directory the test runs `python -m aegis init`, validates the created SQLite database, checks the required core tables and `PRAGMA integrity_check`, and confirms the default bind host is `127.0.0.1`. It sets an unreachable local Ollama URL but does not call the Ollama API, and uses no Docker. GitHub Actions passed on head `a626589ec486107f37440b1982c0e337e21198da`: Python 3.11 CI and full test suite, Python 3.12 full test suite, compileall and frontend build. This is CI evidence only; a clean install and Ollama lifecycle on the operator's Linux host remain outstanding.
+
+
+### Source registry health consistency (PR #16; CI green, merge pending)
+
+`aegis check` previously wrote only `source_health`, leaving `source_registry.available`, `last_ok` and `last_error` stale for the API. CLI now uses the same `sources.refresh(network=True)` path as the API, so registry and latest health columns are updated together. `sources.refresh()` also isolates unexpected per-source adapter exceptions and continues checking remaining sources. A regression test checks healthy, failed and exception-raising sources and confirms synchronized `source_registry`/`source_health` state. CI passed on head `0eafa54c1f51ae498b1fdbe843990d683adb1c9e`: Python 3.11 and 3.12 full test suites, compileall and frontend build. Live source availability and current publisher policies still require a check from the operator's environment.
