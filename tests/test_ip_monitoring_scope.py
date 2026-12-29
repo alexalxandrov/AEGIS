@@ -74,7 +74,7 @@ def test_active_ip_runner_never_scans_unselected_verified_inventory():
             seen.append(value)
             return {"open_ports": [], "services": []}
 
-        with patch("aegis.runner.tentacles.network_scan.run_network_scan", side_effect=fake_scan):
+        with patch("aegis.tentacles.network_scan.run_network_scan", side_effect=fake_scan):
             runner.run_org(
                 connection,
                 "Active IP scope",
