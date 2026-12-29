@@ -3,6 +3,7 @@ from __future__ import annotations
 import tempfile
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from contextlib import ExitStack
 from unittest.mock import patch
@@ -573,6 +574,63 @@ class ScanWorkerExecutionTests(unittest.TestCase):
             stack.enter_context(patch("aegis.jobs.diff.compute", return_value=[]))
             stack.enter_context(patch("aegis.jobs.diff.save", return_value=[]))
             jobs.execute_run(run_id)
+
+    def test_two_workers_cannot_claim_the_same_scan_task(self):
+        task_id = db.enqueue(
+            self.connection, "scan", {"target": "loopback"}, max_attempts=2
+        )
+
+        def claim_from_independent_connection():
+            connection = db.connect(self.path)
+            try:
+                connection.execute("BEGIN IMMEDIATE")
+                row = db.claim(
+                    connection, kind="scan", lease_seconds=60
+                )
+                connection.commit()
+                return row
+            finally:
+                connection.close()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(
+                lambda _index: claim_from_independent_connection(), range(2)
+            ))
+
+        claimed = [result for result in results if result is not None]
+        self.assertEqual(len(claimed), 1)
+        self.assertEqual(claimed[0]["id"], task_id)
+        persisted = self.connection.execute(
+            "SELECT status,attempts,lease_token FROM task WHERE id=?",
+            (task_id,),
+        ).fetchone()
+        self.assertEqual(persisted["status"], "running")
+        self.assertEqual(persisted["attempts"], 1)
+        self.assertEqual(persisted["lease_token"], claimed[0]["lease_token"])
+
+    def test_completed_and_cancelled_tasks_are_not_claimed_again(self):
+        completed_id = db.enqueue(self.connection, "scan", {"target": "loopback"})
+        completed = db.claim(self.connection, kind="scan")
+        self.assertEqual(completed["id"], completed_id)
+        self.assertTrue(
+            db.finish(
+                self.connection, completed_id,
+                lease_token=completed["lease_token"],
+            )
+        )
+        self.assertIsNone(db.claim(self.connection, kind="scan"))
+
+        cancelled_id = db.enqueue(self.connection, "scan", {"target": "loopback"})
+        self.connection.execute(
+            "UPDATE task SET status='cancelled',finished=? WHERE id=?",
+            (time.time(), cancelled_id),
+        )
+        self.connection.commit()
+        self.assertIsNone(db.claim(self.connection, kind="scan"))
+        status = self.connection.execute(
+            "SELECT status FROM task WHERE id=?", (cancelled_id,)
+        ).fetchone()["status"]
+        self.assertEqual(status, "cancelled")
 
     def test_passive_worker_claims_its_own_task_and_completes(self):
         # An older unscoped task must not be stolen by this run's worker.
