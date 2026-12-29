@@ -54,7 +54,7 @@ CLI и API используют единый durable pipeline `jobs → runner`:
 
 ## Единый AI-агент на Ollama
 
-`AI.py` и AI Analyst используют один runtime Ollama. При запуске агент ожидает доступности настроенной модели до 15 минут и прогревает её. Пассивный сбор `AI.py` выполняется через durable SQLite scheduler (`scan_run/scan_task`), а не прямыми вызовами сборщиков из LLM. `--interval` задаёт период AI-анализа; `--cadence-tier` задаёт cadence только для новых доменных/IP расписаний. Существующие расписания, включая отключённые, не перезаписываются. Текущий scheduler поддерживает passive cadence для доменов и IP; active IP, service и certificate cadence остаются открытыми задачами.
+`AI.py` и AI Analyst используют один runtime Ollama. При запуске агент ожидает доступности настроенной модели до 15 минут и прогревает её. Пассивный сбор `AI.py` выполняется через durable SQLite scheduler (`scan_run/scan_task`), а не прямыми вызовами сборщиков из LLM. `--interval` задаёт период AI-анализа; `--cadence-tier` задаёт cadence только для новых доменных/IP расписаний. Существующие расписания, включая отключённые, не перезаписываются. Scheduler supports passive domain/IP cadence and active cadence for VERIFIED IP assets through network_scan; service and certificate cadence remain open.
 
 ~~~bash
 python3 AI.py --help
@@ -80,7 +80,7 @@ Content-Type: application/json
 
 List schedules with `GET /api/orgs/{org_id}/monitoring-schedules`; remove one with `DELETE /api/assets/{asset_id}/monitoring-schedule`. Each due schedule creates a durable, asset-scoped `scan_run` and queue task in SQLite. The API process dispatches due jobs; overdue schedules are picked up after API restart. This durable per-asset scheduler is the canonical scheduled-scan path. `AI.py` bootstraps missing passive schedules for explicit domain/IP targets and uses the same dispatcher and queue; its `--interval` controls AI analysis cadence, not scan cadence. Existing schedules are preserved.
 
-Active monitoring is explicit opt-in (`mode: "active"`) and can only be scheduled for an asset already marked `VERIFIED`. It adds HTTP/TLS metadata checks and the metadata-only HEAD crawler. The runner checks scope again at execution time; a later scope downgrade or exclusion blocks active probes. Passive schedules currently support domain and IP assets; active schedules remain domain-only. Optional Telegram/e-mail/HTTPS-webhook alerts and scheduled digests use a durable SQLite outbox; delivery is disabled until an operator configures the corresponding environment variables. See RUN.md.
+Active monitoring is explicit opt-in (`mode: "active"`) and can only be scheduled for an asset already marked `VERIFIED`. It adds HTTP/TLS metadata checks and the metadata-only HEAD crawler. The runner checks scope again at execution time; a later scope downgrade or exclusion blocks active probes. Passive schedules support domain and IP assets; active schedules support domain and VERIFIED IP assets. Service/certificate schedules remain unsupported. Optional Telegram/e-mail/HTTPS-webhook alerts and scheduled digests use a durable SQLite outbox; delivery is disabled until an operator configures the corresponding environment variables. See RUN.md.
 
 ## Certificate intelligence
 
