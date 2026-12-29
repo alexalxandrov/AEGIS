@@ -756,15 +756,11 @@ def create_app() -> FastAPI:
     @app.get("/api/orgs/{org_id}/risk")
     def org_risk(org_id: int, connection=Depends(get_db)):
         _org_or_404(connection, org_id)
-        score, top = diff.risk(connection, org_id)
-        by_severity = {
-            row["severity"]: row["n"] for row in connection.execute(
-                """SELECT f.severity,COUNT(*) n FROM finding f JOIN asset a ON a.id=f.asset_id
-                   WHERE a.org_id=? AND f.state='open' GROUP BY f.severity""",
-                (org_id,),
-            )
-        }
-        open_count = sum(by_severity.values())
+        overview = risk_engine.org_overview(connection, org_id)
+        score = overview["score"]
+        top = overview["top_assets"]
+        by_severity = overview["open_by_severity"]
+        open_count = overview["open_findings"]
         assessment_rows = connection.execute(
             """SELECT ra.id,ra.asset_id,ra.finding_id,ra.score,ra.level,ra.rationale,
                       ra.factors_json,ra.created,a.value asset_value,f.severity,f.kind
@@ -788,9 +784,10 @@ def create_app() -> FastAPI:
                 item["factors"] = []
             assessments.append(item)
         return {
-            "score": score, "level": _run_level(score), "open_findings": open_count,
+            "score": score, "level": overview["level"], "open_findings": open_count,
             "by_severity": by_severity,
             "factors": [{"asset": value, "score": value_score} for value, value_score in top[:10]],
+            "scoring_model": overview["scoring_model"],
             "assessments": assessments,
         }
 
