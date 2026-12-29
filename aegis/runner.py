@@ -1683,7 +1683,17 @@ def run_org(
                 ):
                     try:
                         cached_payload = json.loads(cached_feed["value"] or "{}")
-                        if isinstance(cached_payload, dict) and isinstance(cached_payload.get("matches"), list):
+                        requested_fingerprints = {
+                            item["fingerprint"] for item in latest_by_asset.values()
+                        }
+                        cached_fingerprints = set(
+                            cached_payload.get("checked_fingerprints") or []
+                        ) if isinstance(cached_payload, dict) else set()
+                        if (
+                            isinstance(cached_payload, dict)
+                            and isinstance(cached_payload.get("matches"), list)
+                            and requested_fingerprints.issubset(cached_fingerprints)
+                        ):
                             report = cached_payload
                             total_stats["sslbl_cert_cached"] = total_stats.get("sslbl_cert_cached", 0) + 1
                     except (TypeError, json.JSONDecodeError):
@@ -1712,6 +1722,9 @@ def run_org(
                     feed_status = report.get("feed") or {}
                     stable_report = {
                         "matches": report.get("matches") or [],
+                        "checked_fingerprints": sorted({
+                            item["fingerprint"] for item in latest_by_asset.values()
+                        }),
                         "feed": {
                             "source": feed_status.get("source") or "sslbl_certificate_sha1",
                             "name": feed_status.get("name") or "abuse.ch SSLBL certificate blacklist",
