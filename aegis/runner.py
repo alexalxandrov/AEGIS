@@ -1236,11 +1236,32 @@ def run_org(
     # IPs are sent to public resolvers; private, loopback, link-local,
     # documentation and other special-purpose ranges are excluded.
     if real_sources and _source_enabled(enabled_sources, "dns"):
-        ptr_rows = conn.execute(
-            """SELECT id,value FROM asset
-               WHERE org_id=? AND kind='ip' AND UPPER(COALESCE(scope,'CANDIDATE')) <> 'OUT_OF_SCOPE' ORDER BY id""",
-            (org_id,),
-        ).fetchall()
+        if asset_ids is None:
+            ptr_rows = conn.execute(
+                """SELECT id,value FROM asset
+                   WHERE org_id=? AND kind='ip'
+                     AND UPPER(COALESCE(scope,'CANDIDATE')) <> 'OUT_OF_SCOPE'
+                   ORDER BY id""",
+                (org_id,),
+            ).fetchall()
+        elif selected_asset_ids:
+            placeholders = ",".join("?" for _ in selected_asset_ids)
+            ptr_rows = conn.execute(
+                f"""SELECT DISTINCT ip.id,ip.value FROM asset ip
+                    WHERE ip.org_id=? AND ip.kind='ip'
+                      AND UPPER(COALESCE(ip.scope,'CANDIDATE')) <> 'OUT_OF_SCOPE'
+                      AND (
+                          ip.id IN ({placeholders})
+                          OR ip.id IN (
+                              SELECT e.dst FROM edge e
+                              WHERE e.src IN ({placeholders}) AND e.rel='resolves_to'
+                          )
+                      )
+                    ORDER BY ip.id""",
+                [org_id, *selected_asset_ids, *selected_asset_ids],
+            ).fetchall()
+        else:
+            ptr_rows = []
         for ip_row in ptr_rows:
             try:
                 address = ipaddress.ip_address(str(ip_row["value"]))
