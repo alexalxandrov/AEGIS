@@ -356,3 +356,12 @@ The separate passive `OUT_OF_SCOPE` hard-filter is implemented in PR #16 (CI gre
 ### Passive OUT_OF_SCOPE hard filter (PR #16; CI green, merge pending)
 
 This follow-up turns the scope contract's `OUT_OF_SCOPE = nothing` into a target-level invariant across passive collection. Engine checks direct passive tentacle calls; Runner filters domain, IP, CPE, CVE and package inventories before local/public-feed enrichment and prevents graph links to excluded destinations; DNS history and Certificate Intelligence filter roots, inventory names, endpoints and graph nodes; BGP RIS correlation skips excluded IP/ASN assets; the standalone CLI DNS command blocks explicitly excluded names. `CANDIDATE` and `THIRD_PARTY` remain eligible for passive enrichment. Regression tests cover both blocked targets and preserved candidate/third-party behavior. GitHub Actions passed on head 7506171a367ee5f9c346ccc29d60e2b9e4b291d3: Python CI, Python 3.12 test workflow, compileall and frontend production build. PR #16 is still open and has not been merged; the main branch remains unchanged.
+
+
+### Tentacle contract unification (PR #16; CI green, merge pending)
+
+- `aegis.tentacles.base.BaseTentacle` is the single canonical interface: `run(target)` returns an observation mapping for Engine persistence.
+- Historical import `aegis.tentacle.Tentacle` now aliases `BaseTentacle`; the conflicting `run(conn, asset)` shape is removed.
+- Added `examples/tentacle_example.py` outside the Engine's auto-discovered package, plus `docs/TENTACLE_CONTRACT.md`.
+- Added a no-network engine integration test. CI passed on head `c63c9b1efcc324089068a3f207f1a60d349a9067`: Python 3.11, Python 3.12, compileall and frontend production build.
+- PR #16 remains open; these changes have not been merged into `main`. Local clean-install and Ollama-host verification remain outstanding.
