@@ -45,7 +45,7 @@ PR #16 реализует единое исключение `OUT_OF_SCOPE` в pa
 - [ ] **Scope-ядро:** статусы `VERIFIED/CANDIDATE/THIRD_PARTY/OUT_OF_SCOPE`, отказ запуска active-щупальца вне `VERIFIED`, журнал действий
 - [ ] `OUT_OF_SCOPE` hard filter для passive и active target-level collection: Engine, Runner, DNS history, Certificate Intelligence, BGP RIS и CLI DNS; `CANDIDATE`/`THIRD_PARTY` остаются passive-enrichable (реализовано в PR #16, CI green; ожидает merge в `main`)
 - [ ] Реестр источников: лимиты, ToS/лицензия, health-check; **проверка, какие бесплатные источники реально работают сейчас**
-- [ ] Контракт `Tentacle` + пустой пример
+- [ ] Контракт `Tentacle` + пустой пример (реализовано в PR #16: единый `BaseTentacle`, no-op example, тесты; CI green; ожидает merge в `main`)
 
 **Готово, когда:** свежая установка без Docker поднимает SQLite + API; `aegis check` показывает состояние Ollama и источников; попытка активной пробы по не-`VERIFIED` активу отклоняется. Локальная clean-install и Ollama smoke-проверка пока не выполнены.
 
