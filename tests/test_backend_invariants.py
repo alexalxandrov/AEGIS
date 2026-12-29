@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from contextlib import ExitStack
@@ -261,7 +262,7 @@ class ScanSourceSelectionTests(unittest.TestCase):
             jobs.create_run(self.connection, 1, mode="passive", brute=True)
 
 
-    def test_restart_recovery_preserves_queued_runs_and_interrupts_running(self):
+    def test_restart_recovery_requeues_running_scan_with_remaining_attempts(self):
         queued_run = self.connection.execute(
             "INSERT INTO scan_run(org_id,mode,status,created) VALUES(1,'passive','queued',1)"
         ).lastrowid
@@ -280,31 +281,175 @@ class ScanSourceSelectionTests(unittest.TestCase):
             "INSERT INTO task(kind,payload,status,run_id,created) VALUES('scan','{}','queued',?,1)",
             (queued_run,),
         )
-        self.connection.execute(
-            "INSERT INTO task(kind,payload,status,run_id,created) VALUES('scan','{}','running',?,1)",
+        running_task_id = self.connection.execute(
+            """INSERT INTO task(kind,payload,status,run_id,created,attempts,max_attempts,
+               lease_until,heartbeat_at,lease_token)
+               VALUES('scan','{}','running',?,1,1,3,10,10,'expired-worker')""",
             (running_run,),
-        )
+        ).lastrowid
+        self.connection.commit()
+
         jobs.mark_stale_on_boot(self.connection)
+
         queued = self.connection.execute(
             "SELECT status FROM scan_run WHERE id=?", (queued_run,)
         ).fetchone()["status"]
-        interrupted = self.connection.execute(
+        recovered = self.connection.execute(
             "SELECT status FROM scan_run WHERE id=?", (running_run,)
         ).fetchone()["status"]
+        task = self.connection.execute(
+            """SELECT status,attempts,max_attempts,run_after,lease_until,
+                      heartbeat_at,lease_token FROM task WHERE id=?""",
+            (running_task_id,),
+        ).fetchone()
+        source_task = self.connection.execute(
+            "SELECT status,lease_until,lease_token FROM scan_task WHERE run_id=?",
+            (running_run,),
+        ).fetchone()
+
         self.assertEqual(queued, "queued")
-        self.assertEqual(interrupted, "interrupted")
-        self.assertEqual(
-            self.connection.execute(
-                "SELECT status FROM scan_task WHERE run_id=?", (queued_run,)
-            ).fetchone()["status"],
-            "queued",
+        self.assertEqual(recovered, "queued")
+        self.assertEqual(task["status"], "queued")
+        self.assertEqual(task["attempts"], 1)
+        self.assertEqual(task["max_attempts"], 3)
+        self.assertGreater(task["run_after"], time.time())
+        self.assertIsNone(task["lease_until"])
+        self.assertIsNone(task["heartbeat_at"])
+        self.assertIsNone(task["lease_token"])
+        self.assertEqual(source_task["status"], "queued")
+        self.assertIsNone(source_task["lease_until"])
+        self.assertIsNone(source_task["lease_token"])
+
+    def test_task_claim_heartbeat_and_completion_are_fenced_by_token(self):
+        task_id = db.enqueue(self.connection, "scan", {"target": "loopback"})
+        now = time.time()
+        claimed = db.claim(
+            self.connection, kind="scan", now=now, lease_seconds=60
         )
-        self.assertEqual(
-            self.connection.execute(
-                "SELECT status FROM scan_task WHERE run_id=?", (running_run,)
-            ).fetchone()["status"],
-            "failed",
+        self.assertIsNotNone(claimed)
+        token = claimed["lease_token"]
+        self.assertTrue(token)
+        self.assertEqual(claimed["attempts"], 1)
+        self.assertEqual(claimed["lease_until"], now + 60)
+
+        self.assertFalse(
+            db.heartbeat_task(self.connection, task_id, "wrong-token", now=now + 10)
         )
+        self.assertTrue(
+            db.heartbeat_task(self.connection, task_id, token, now=now + 10)
+        )
+        self.assertTrue(
+            db.lease_is_current(self.connection, task_id, token, now=now + 10)
+        )
+        self.assertFalse(
+            db.lease_is_current(self.connection, task_id, token, now=now + 131)
+        )
+        self.assertFalse(
+            db.finish(self.connection, task_id, lease_token="wrong-token")
+        )
+        self.assertTrue(
+            db.finish(self.connection, task_id, lease_token=token)
+        )
+        finished = self.connection.execute(
+            """SELECT status,lease_until,heartbeat_at,lease_token
+               FROM task WHERE id=?""",
+            (task_id,),
+        ).fetchone()
+        self.assertEqual(finished["status"], "done")
+        self.assertIsNone(finished["lease_until"])
+        self.assertIsNone(finished["heartbeat_at"])
+        self.assertIsNone(finished["lease_token"])
+
+    def test_expired_scan_lease_is_reclaimed_with_bounded_backoff(self):
+        run_id = self.connection.execute(
+            "INSERT INTO scan_run(org_id,mode,status,created) VALUES(1,'passive','running',1)"
+        ).lastrowid
+        self.connection.execute(
+            "INSERT INTO scan_task(run_id,source,status) VALUES(?, 'dns', 'running')",
+            (run_id,),
+        )
+        task_id = self.connection.execute(
+            """INSERT INTO task(kind,payload,status,run_id,run_after,attempts,max_attempts,
+               lease_until,heartbeat_at,lease_token,created)
+               VALUES('scan','{}','running',?,0,1,2,99,90,'expired',1)""",
+            (run_id,),
+        ).lastrowid
+        self.connection.commit()
+
+        recovered = jobs.recover_expired_tasks(self.connection, now=100)
+        task = self.connection.execute(
+            "SELECT status,run_after,attempts,lease_token FROM task WHERE id=?",
+            (task_id,),
+        ).fetchone()
+        run = self.connection.execute(
+            "SELECT status FROM scan_run WHERE id=?", (run_id,)
+        ).fetchone()
+        source = self.connection.execute(
+            "SELECT status,run_after,lease_token FROM scan_task WHERE run_id=?",
+            (run_id,),
+        ).fetchone()
+
+        self.assertEqual(recovered["requeued"], [task_id])
+        self.assertEqual(task["status"], "queued")
+        self.assertGreaterEqual(task["run_after"], 124)
+        self.assertLessEqual(task["run_after"], 136)
+        self.assertEqual(task["attempts"], 1)
+        self.assertIsNone(task["lease_token"])
+        self.assertEqual(run["status"], "queued")
+        self.assertEqual(source["status"], "queued")
+        self.assertEqual(source["run_after"], task["run_after"])
+        self.assertIsNone(source["lease_token"])
+
+    def test_expired_scan_lease_fails_after_retry_budget_is_exhausted(self):
+        run_id = self.connection.execute(
+            "INSERT INTO scan_run(org_id,mode,status,created) VALUES(1,'passive','running',1)"
+        ).lastrowid
+        self.connection.execute(
+            "INSERT INTO scan_task(run_id,source,status) VALUES(?, 'dns', 'running')",
+            (run_id,),
+        )
+        task_id = self.connection.execute(
+            """INSERT INTO task(kind,payload,status,run_id,attempts,max_attempts,
+               lease_until,lease_token,created)
+               VALUES('scan','{}','running',?,3,3,99,'expired',1)""",
+            (run_id,),
+        ).lastrowid
+        self.connection.commit()
+
+        recovered = jobs.recover_expired_tasks(self.connection, now=100)
+        task_status = self.connection.execute(
+            "SELECT status FROM task WHERE id=?", (task_id,)
+        ).fetchone()["status"]
+        run_status = self.connection.execute(
+            "SELECT status FROM scan_run WHERE id=?", (run_id,)
+        ).fetchone()["status"]
+        source_status = self.connection.execute(
+            "SELECT status FROM scan_task WHERE run_id=?", (run_id,)
+        ).fetchone()["status"]
+
+        self.assertEqual(recovered["exhausted"], [task_id])
+        self.assertEqual(task_status, "failed")
+        self.assertEqual(run_status, "failed")
+        self.assertEqual(source_status, "failed")
+
+    def test_kick_queued_respects_persisted_retry_backoff(self):
+        run_id = self.connection.execute(
+            "INSERT INTO scan_run(org_id,mode,status,created) VALUES(1,'passive','queued',1)"
+        ).lastrowid
+        task_id = db.enqueue(
+            self.connection, "scan", {}, run_id=run_id, run_after=time.time() + 600
+        )
+        with patch("aegis.jobs.start_run_async") as start:
+            jobs.kick_queued(self.connection)
+            start.assert_not_called()
+
+        self.connection.execute(
+            "UPDATE task SET run_after=? WHERE id=?", (time.time() - 1, task_id)
+        )
+        self.connection.commit()
+        with patch("aegis.jobs.start_run_async") as start:
+            jobs.kick_queued(self.connection)
+            start.assert_called_once_with(run_id)
 
 
 class ScanWorkerExecutionTests(unittest.TestCase):
