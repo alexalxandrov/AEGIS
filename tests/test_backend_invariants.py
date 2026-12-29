@@ -497,6 +497,39 @@ class ScanSourceSelectionTests(unittest.TestCase):
             251,
         )
 
+    def test_expired_worker_cannot_reschedule_its_own_task(self):
+        run_id = self.connection.execute(
+            "INSERT INTO scan_run(org_id,mode,status,created) VALUES(1,'passive','running',1)"
+        ).lastrowid
+        self.connection.execute(
+            "INSERT INTO scan_task(run_id,source,status) VALUES(?, 'dns', 'running')",
+            (run_id,),
+        )
+        task_id = db.enqueue(
+            self.connection, "scan", {}, run_id=run_id,
+            run_after=time.time() - 500,
+        )
+        self.connection.commit()
+        stale_now = time.time() - 121
+        claimed = db.claim(
+            self.connection, run_id=run_id, kind="scan",
+            strict_run_id=True, now=stale_now, lease_seconds=120,
+        )
+        self.assertEqual(claimed["id"], task_id)
+
+        scheduled = jobs._schedule_worker_retry(
+            self.connection, task_id, run_id, claimed["lease_token"],
+            TimeoutError("late response"),
+        )
+        self.assertFalse(scheduled)
+        current = self.connection.execute(
+            "SELECT status,lease_until,lease_token FROM task WHERE id=?",
+            (task_id,),
+        ).fetchone()
+        self.assertEqual(current["status"], "running")
+        self.assertLess(current["lease_until"], time.time())
+        self.assertEqual(current["lease_token"], claimed["lease_token"])
+
     def test_expired_scan_lease_fails_after_retry_budget_is_exhausted(self):
         run_id = self.connection.execute(
             "INSERT INTO scan_run(org_id,mode,status,created) VALUES(1,'passive','running',1)"
