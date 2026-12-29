@@ -87,7 +87,9 @@ def refresh_asset_confidence(
            FROM observation WHERE asset_id=? AND evidence_class IS NOT NULL""",
         (asset_id,),
     ).fetchall()
-    existence, attribution = aggregate_asset_confidence(rows, now=now)
+    existence, attribution = aggregate_asset_confidence(
+        (dict(row) for row in rows), now=now
+    )
     conn.execute(
         "UPDATE asset SET existence_conf=?,attribution_conf=? WHERE id=?",
         (existence, attribution, asset_id),
