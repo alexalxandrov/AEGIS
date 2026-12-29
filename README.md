@@ -78,7 +78,7 @@ Content-Type: application/json
 {"cadence_tier":"high","mode":"passive"}
 ~~~
 
-List schedules with `GET /api/orgs/{org_id}/monitoring-schedules`; remove one with `DELETE /api/assets/{asset_id}/monitoring-schedule`. Each due schedule creates a durable, asset-scoped `scan_run` and queue task in SQLite. The API process dispatches due jobs; overdue schedules are picked up after API restart. This durable per-asset scheduler is the canonical scheduled-scan path. The legacy-compatible `AI.py` command still offers an operator-requested interval loop for its explicitly supplied/verified targets; it is not yet a scheduler adapter and does not replace persisted per-asset schedules.
+List schedules with `GET /api/orgs/{org_id}/monitoring-schedules`; remove one with `DELETE /api/assets/{asset_id}/monitoring-schedule`. Each due schedule creates a durable, asset-scoped `scan_run` and queue task in SQLite. The API process dispatches due jobs; overdue schedules are picked up after API restart. This durable per-asset scheduler is the canonical scheduled-scan path. `AI.py` bootstraps missing passive schedules for explicit domain/IP targets and uses the same dispatcher and queue; its `--interval` controls AI analysis cadence, not scan cadence. Existing schedules are preserved.
 
 Active monitoring is explicit opt-in (`mode: "active"`) and can only be scheduled for an asset already marked `VERIFIED`. It adds HTTP/TLS metadata checks and the metadata-only HEAD crawler. The runner checks scope again at execution time; a later scope downgrade or exclusion blocks active probes. Passive schedules currently support domain and IP assets; active schedules remain domain-only. It does not yet send Telegram/e-mail/webhook alerts or scheduled digests.
 
