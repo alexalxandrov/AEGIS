@@ -597,7 +597,9 @@ def execute_run(run_id: int):
                     for source_name in srcs:
                         if source_name in ("http_tls", "nuclei", "naabu", "httpx", "dns_brute", "crawler", "network_scan"):
                             continue
-                        if source_name in skipped_sources:
+                        if source_name == "certificate_expiry" and not st.get("certificate_expiry_checked"):
+                            _task_status(c, run_id, source_name, "skipped", "no stored certificate expiry metadata")
+                        elif source_name in skipped_sources:
                             _task_status(c, run_id, source_name, "skipped", "no matching CPE assets")
                         elif source_name == "sslbl_cert" and st.get("sslbl_cert_skipped"):
                             _task_status(c, run_id, source_name, "skipped", "no stored TLS certificate fingerprints")
