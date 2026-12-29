@@ -231,6 +231,13 @@ asset observations, temporal graph и paginated certificate API:
 
 ## Сканирование
 
+`starter.py` и API используют один execution path: `jobs.create_run()` создаёт устойчивую запись сканирования, а `jobs.execute_run()` вызывает `runner.run_org()`, рассчитывает diff и сохраняет findings/change events. CLI исполняет job синхронно в foreground; API использует тот же job worker в фоне.
+
+Обычный `python starter.py example.com --no-llm` добавляет seed и запускает полный local-first пассивный профиль по всему инвентарю выбранной организации, а не только по переданным аргументам. Выбор источников централизован в `aegis.jobs.default_sources()`.
+
+`--active` переключает профиль на active и добавляет HTTP/TLS и network-scan. Это не подтверждает scope: каждый домен и IP проверяются runner непосредственно перед активной операцией. Обнаруженные DNS IP остаются `THIRD_PARTY`, пока оператор отдельно не подтвердит их как `VERIFIED`; exclusions всегда имеют приоритет.
+
+
 ~~~bash
 python starter.py example.com --no-llm
 python starter.py example.com --active --no-llm

@@ -1,3 +1,24 @@
+## Recovery update (2026-12-29)
+
+### Merged into main — data integrity and scope repair
+
+PR #6 was merged as `1509b0452fdb88ef675aab126d28c085613db71e`.
+
+- Engine observations now persist through the original SQLite connection; the erroneous `sqlite3.connect(str(self.db))` path was removed.
+- SQLite observation-write errors propagate instead of being silently represented as success.
+- Scope action logging uses the caller-owned connection and transaction.
+- Certificate Intelligence checks both domain and destination-IP `VERIFIED` scope and exclusions immediately before TLS probing.
+- `ScopeUpdate` API no longer reads a nonexistent request field; denied scope changes are committed to the audit log.
+- Legacy database migration safely adds `verified_by` before normalizing that legacy column.
+- Legacy TLS fingerprint uses SHA-256 of the complete DER certificate.
+- GitHub Actions Python tests (Python 3.11 and 3.12) and frontend build passed for the merged repair PR.
+
+The suspicious root-level SQLite files named like `<sqlite3.Connection object at ...>` remain quarantined in the repository pending data inspection. Do not delete the non-empty files until their database contents have been checked and any unique observations have been recovered.
+
+### Current work — starter/runner parity
+
+The starter/runner unification is being prepared separately: CLI scan creation will use the same source profile, durable `scan_run/scan_task` records, worker, runner, diff and findings path as API scans. This work is not concept-complete until its CI and scope tests pass.
+
 ## Backend and agent work status (2026-12-02)
 
 ## Unified Ollama agent and active scope status (2026-12-02)

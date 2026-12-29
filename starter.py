@@ -21,7 +21,7 @@ from pathlib import Path
 from tempfile import mkstemp
 from typing import Any
 
-from aegis import config, db, sources
+from aegis import config, db, jobs, sources
 from aegis.engine import AEGISEngine
 from aegis.tentacles import (
     ActiveDNSBruteTentacle,
@@ -99,13 +99,14 @@ def main(
     organization: str = "Local",
     debug: bool = False,
 ) -> dict[str, Any]:
-    """Run passive discovery; optionally run active collectors for every supplied target."""
+    """Run the same durable local-first scan pipeline used by the API."""
     target_list = [targets] if isinstance(targets, str) else list(targets)
     target_list = [str(value).strip() for value in target_list if str(value).strip()]
     if not target_list:
         raise ValueError("At least one target is required")
+    if not organization or not organization.strip():
+        raise ValueError("Organization name cannot be empty")
 
-    # Always make the execution path observable; --debug enables per-module detail.
     log_level = logging.DEBUG if debug else logging.INFO
     logging.basicConfig(
         level=log_level,
@@ -114,82 +115,147 @@ def main(
         force=True,
     )
     logging.getLogger().setLevel(log_level)
-    log.info(
-        "starter_run_start targets=%d active=%s llm=%s organization=%s debug=%s",
-        len(target_list), active, not no_llm, organization, debug,
-    )
 
     started = time.monotonic()
     db_path = _data_path()
-    log.debug("database_open path=%s", db_path)
+    mode = "active" if active else "passive"
+    source_profile = jobs.default_sources(mode)
+    log.info(
+        "starter_run_start targets=%d mode=%s sources=%d llm=%s organization=%s debug=%s",
+        len(target_list), mode, len(source_profile), not no_llm, organization, debug,
+    )
+
     engine = AEGISEngine(db_path=db_path, org_name=organization)
-    stats: dict[str, Any] = {
-        "organization": organization,
-        "targets": {},
-        "passive_succeeded": 0,
-        "active_succeeded": 0,
-        "active_denied_or_failed": 0,
-    }
+    target_summary: dict[str, Any] = {}
+    run_id: int | None = None
+    org_id = engine.org_id
     try:
         for target in target_list:
             target_started = time.monotonic()
-            log.info("target_start target=%s", target)
             asset_id = engine.get_or_create_asset_id(target)
             current = engine.db.execute(
                 "SELECT kind,scope FROM asset WHERE id=?", (asset_id,)
             ).fetchone()
+            if current is None:
+                raise RuntimeError(f"Starter failed to materialize target {target!r}")
             engine.db.execute(
                 """INSERT INTO seed(org_id,kind,value,verified,created)
                    VALUES(?,?,?,?,?) ON CONFLICT(org_id,kind,value)
                    DO UPDATE SET verified=MAX(seed.verified,excluded.verified)""",
                 (
-                    engine.org_id, current["kind"], target,
-                    int(current["scope"] == "VERIFIED"), time.time(),
+                    engine.org_id,
+                    current["kind"],
+                    target,
+                    int(current["scope"] == "VERIFIED"),
+                    time.time(),
                 ),
             )
-            engine.db.commit()
-            target_stats = {"asset_id": asset_id, "scope": current["scope"], "passive": [], "active": []}
-            for tentacle_cls in PASSIVE_TENTACLES:
-                source_started = time.monotonic()
-                log.debug("tentacle_start target=%s name=%s mode=passive", target, tentacle_cls.name)
-                ok = engine.run_step({"tentacle": tentacle_cls.name, "target": target})
-                elapsed = time.monotonic() - source_started
-                target_stats["passive"].append({"name": tentacle_cls.name, "ok": ok})
-                stats["passive_succeeded"] += int(ok)
-                log.info("tentacle_finished target=%s name=%s mode=passive ok=%s elapsed=%.3fs", target, tentacle_cls.name, ok, elapsed)
-            if active:
-                for tentacle_cls in ACTIVE_TENTACLES:
-                    source_started = time.monotonic()
-                    log.debug("tentacle_start target=%s name=%s mode=active", target, tentacle_cls.name)
-                    ok = engine.run_step({"tentacle": tentacle_cls.name, "target": target})
-                    elapsed = time.monotonic() - source_started
-                    target_stats["active"].append({"name": tentacle_cls.name, "ok": ok})
-                    log.info("tentacle_finished target=%s name=%s mode=active ok=%s elapsed=%.3fs", target, tentacle_cls.name, ok, elapsed)
-                    if ok:
-                        stats["active_succeeded"] += 1
-                    else:
-                        stats["active_denied_or_failed"] += 1
-            stats["targets"][target] = target_stats
-            log.info("target_finished target=%s scope=%s elapsed=%.3fs", target, current["scope"], time.monotonic() - target_started)
-
-        log.info("collection_finished passive_ok=%d active_ok=%d active_denied_or_failed=%d", stats["passive_succeeded"], stats["active_succeeded"], stats["active_denied_or_failed"])
-        print(json.dumps(stats, ensure_ascii=False, indent=2))
-        if not no_llm:
-            from aegis.ai_analyst import ask
-            print("\nAI Analyst:")
-            ai_started = time.monotonic()
-            log.info("ai_analysis_start org_id=%s", engine.org_id)
-            analysis = ask(
-                engine.db, engine.org_id,
-                "Отдельно суммируй findings, observations и change events. Не называй одиночное observation изменением, если нет соответствующего change event. Пустое observed_value прямо называй пустым; evidence_sha256_metadata — только хеш доказательства, не значение наблюдения. Каждое утверждение должно иметь ссылки на реальные ID.",
+            target_summary[target] = {
+                "asset_id": asset_id,
+                "kind": current["kind"],
+                "scope": current["scope"],
+            }
+            log.info(
+                "target_registered target=%s asset_id=%d scope=%s elapsed=%.3fs",
+                target, asset_id, current["scope"], time.monotonic() - target_started,
             )
-            log.info("ai_analysis_finished elapsed=%.3fs model=%s citations=%d insufficient=%s error=%s", time.monotonic() - ai_started, analysis.get("model"), len(analysis.get("cites", [])), analysis.get("insufficient"), analysis.get("error"))
-            print(analysis.get("answer", "Анализ не получен."))
-            print("Citations:", json.dumps(analysis.get("cites", []), ensure_ascii=False))
-        log.info("starter_run_finished elapsed=%.3fs", time.monotonic() - started)
-        return stats
+
+        engine.db.commit()
+        run_id = jobs.create_run(
+            engine.db,
+            engine.org_id,
+            mode=mode,
+            source_names=source_profile,
+            limit=300,
+            brute=False,
+            wayback=False,
+        )
+        engine.db.commit()
+        log.info(
+            "scan_run_created run_id=%d mode=%s source_profile=%s",
+            run_id, mode, ",".join(source_profile),
+        )
     finally:
         engine.db.close()
+
+    if run_id is None:
+        raise RuntimeError("Starter could not create a scan run")
+
+    # CLI executes synchronously in the foreground, sharing the same durable
+    # worker, runner, diff, finding and cancellation code used by API scans.
+    jobs.execute_run(run_id)
+
+    report_conn = db.connect(db_path)
+    try:
+        scan_run = jobs.get_run(report_conn, run_id)
+        if scan_run is None:
+            raise RuntimeError(f"Scan run {run_id} disappeared from the database")
+        scan_stats = scan_run.get("stats") or {}
+        runner_stats = scan_stats.get("runner") or {}
+        probe_stats = scan_stats.get("probe") or {}
+        result: dict[str, Any] = {
+            "organization": organization,
+            "org_id": org_id,
+            "mode": mode,
+            "targets": target_summary,
+            "sources": source_profile,
+            "scan_run_id": run_id,
+            "scan_run": scan_run,
+            "summary": {
+                "status": scan_run.get("status"),
+                "stage": scan_run.get("stage"),
+                "progress_done": scan_run.get("progress_done"),
+                "progress_total": scan_run.get("progress_total"),
+                "observations_new": (
+                    int(runner_stats.get("obs_new", 0))
+                    + int(probe_stats.get("obs_new", 0))
+                ),
+                "assets_new": (
+                    int(runner_stats.get("assets_new", 0))
+                    + int(probe_stats.get("assets_new", 0))
+                ),
+                "findings_new": int(scan_stats.get("findings_new", 0)),
+                "active_scope_denied": int(runner_stats.get("active_scope_denied", 0))
+                + int(probe_stats.get("active_scope_denied", 0)),
+                "errors": scan_stats.get("errors") or [],
+                "source_tasks": scan_run.get("tasks") or [],
+            },
+            "duration_seconds": round(time.monotonic() - started, 3),
+        }
+        log.info(
+            "starter_run_finished run_id=%d status=%s observations_new=%d assets_new=%d findings_new=%d elapsed=%.3fs",
+            run_id,
+            result["summary"]["status"],
+            result["summary"]["observations_new"],
+            result["summary"]["assets_new"],
+            result["summary"]["findings_new"],
+            result["duration_seconds"],
+        )
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+
+        if not no_llm:
+            from aegis.ai_analyst import ask
+            ai_started = time.monotonic()
+            log.info("ai_analysis_start org_id=%s run_id=%s", org_id, run_id)
+            analysis = ask(
+                report_conn,
+                org_id,
+                "Отдельно суммируй findings, observations и change events. Не называй одиночное observation изменением, если нет соответствующего change event. Пустое observed_value прямо называй пустым; evidence_sha256_metadata — только хеш доказательства, не значение наблюдения. Каждое утверждение должно иметь ссылки на реальные ID.",
+            )
+            log.info(
+                "ai_analysis_finished elapsed=%.3fs model=%s citations=%d insufficient=%s error=%s",
+                time.monotonic() - ai_started,
+                analysis.get("model"),
+                len(analysis.get("cites", [])),
+                analysis.get("insufficient"),
+                analysis.get("error"),
+            )
+            print("\nAI Analyst:")
+            print(analysis.get("answer", "Анализ не получен."))
+            print("Citations:", json.dumps(analysis.get("cites", []), ensure_ascii=False))
+        return result
+    finally:
+        report_conn.close()
 
 
 def doctor(*, network: bool = True) -> dict[str, Any]:
