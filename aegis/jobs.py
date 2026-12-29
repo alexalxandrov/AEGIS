@@ -6,6 +6,7 @@ from . import db, runner, diff, sources, scope
 _lock = threading.Lock()
 _threads: dict[int, threading.Thread] = {}
 _cancel: dict[int, bool] = {}
+_workers_accepting = True
 _scheduler_lock = threading.Lock()
 _scheduler_stop = threading.Event()
 _scheduler_thread: threading.Thread | None = None
@@ -144,7 +145,8 @@ def _conn():
 
 
 def recover_expired_tasks(
-    c=None, *, now: float | None = None, limit: int = 25, force: bool = False
+    c=None, *, now: float | None = None, limit: int = 25, force: bool = False,
+    exclude_run_ids: list[int] | tuple[int, ...] | set[int] | None = None,
 ) -> dict:
     """Reclaim expired scan-worker leases with bounded retry and persisted backoff.
 
@@ -166,6 +168,11 @@ def recover_expired_tasks(
             c.execute("BEGIN IMMEDIATE")
         where = "t.kind='scan' AND t.status='running'"
         params: list[Any] = []
+        excluded = sorted({int(value) for value in (exclude_run_ids or [])})
+        if excluded:
+            placeholders = ",".join("?" for _ in excluded)
+            where += f" AND t.run_id NOT IN ({placeholders})"
+            params.extend(excluded)
         if not force:
             where += " AND t.lease_until IS NOT NULL AND t.lease_until<=?"
             params.append(current)
@@ -273,17 +280,24 @@ def recover_expired_tasks(
 
 
 def mark_stale_on_boot(c=None):
-    """Recover crashed scan workers; fail unrelated in-flight queue work closed."""
+    """Recover prior-process scans without fencing workers still alive in this process."""
     own = c is None
     if own:
         c = _conn()
     current = time.time()
     try:
+        # TestClient/app lifespan may be restarted inside one Python process.
+        # Never reclaim a lease while its in-process worker thread is still alive.
+        with _lock:
+            live_run_ids = [
+                int(run_id) for run_id, thread in _threads.items() if thread.is_alive()
+            ]
         # Drain in batches: startup must not leave a tail of stale leases when
         # more than one batch of workers was active at shutdown.
         while True:
             recovered = recover_expired_tasks(
-                c, now=current, limit=250, force=True
+                c, now=current, limit=250, force=True,
+                exclude_run_ids=live_run_ids,
             )
             processed = sum(len(recovered[key]) for key in ("requeued", "exhausted", "cancelled"))
             if processed < 250:
@@ -730,6 +744,9 @@ def start_scheduler(poll_seconds: float = 15.0) -> bool:
     with _scheduler_lock:
         if _scheduler_thread is not None and _scheduler_thread.is_alive():
             return False
+        with _lock:
+            global _workers_accepting
+            _workers_accepting = True
         _scheduler_stop.clear()
         _scheduler_poll_seconds = interval
         _scheduler_last_error = None
@@ -745,20 +762,51 @@ def start_scheduler(poll_seconds: float = 15.0) -> bool:
         return True
 
 
-def stop_scheduler(timeout: float = 5.0) -> None:
-    """Stop the scheduler thread during application shutdown."""
-    global _scheduler_thread
+def stop_scheduler(timeout: float = 30.0) -> None:
+    """Stop dispatching new scans and give current workers a bounded drain window.
+
+    Workers are not forcibly cancelled. If the timeout expires, their durable
+    leases remain intact so a subsequent process can recover them after expiry.
+    """
+    global _scheduler_thread, _workers_accepting
+    deadline = time.monotonic() + max(0.1, float(timeout))
     with _scheduler_lock:
+        with _lock:
+            _workers_accepting = False
         thread = _scheduler_thread
-        if thread is None:
-            return
         _scheduler_stop.set()
-    if thread is not threading.current_thread():
-        thread.join(max(0.1, float(timeout)))
+
+    if thread is not None and thread is not threading.current_thread():
+        thread.join(max(0.0, deadline - time.monotonic()))
+
+    with _lock:
+        active = [
+            (run_id, worker)
+            for run_id, worker in _threads.items()
+            if worker is not threading.current_thread() and worker.is_alive()
+        ]
+    for _run_id, worker in active:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        worker.join(remaining)
+
     with _scheduler_lock:
-        if _scheduler_thread is thread and not thread.is_alive():
+        if _scheduler_thread is thread and (thread is None or not thread.is_alive()):
             _scheduler_thread = None
             log.info("monitoring_scheduler_stopped")
+
+    with _lock:
+        remaining_runs = sorted(
+            run_id for run_id, worker in _threads.items() if worker.is_alive()
+        )
+    if remaining_runs:
+        log.warning(
+            "scan_worker_shutdown_drain_incomplete active_runs=%s leases_preserved=true",
+            remaining_runs,
+        )
+    else:
+        log.info("scan_worker_shutdown_drain_complete")
 
 def request_cancel(c, run_id):
     r = c.execute("SELECT status FROM scan_run WHERE id=?", (run_id,)).fetchone()
@@ -1242,11 +1290,14 @@ def execute_run(run_id: int):
         c.close()
 
 
-def start_run_async(run_id: int):
+def start_run_async(run_id: int) -> bool:
     with _lock:
+        if not _workers_accepting:
+            log.info("scan_worker_dispatch_rejected_shutdown run_id=%s", run_id)
+            return False
         t = _threads.get(run_id)
         if t and t.is_alive():
-            return
+            return False
 
         def _wrap():
             try:
@@ -1259,6 +1310,7 @@ def start_run_async(run_id: int):
         th = threading.Thread(target=_wrap, name=f"aegis-scan-{run_id}", daemon=True)
         _threads[run_id] = th
         th.start()
+        return True
 
 
 def kick_queued(c=None):
