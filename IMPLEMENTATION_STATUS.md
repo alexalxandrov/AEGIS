@@ -465,3 +465,35 @@ Recovery counters must not be conflated with roadmap completion. Formal product 
 - Certificate checks compare the observed SHA-256 fingerprint with the selected certificate asset. SNI is taken only from exactly one VERIFIED domain linked to the parent IP; otherwise no hostname is inferred.
 - The Monitoring page now exposes schedule creation/list/removal. UDP service scheduling is not enabled.
 - CI runs real loopback TCP and TLS integration tests, Python compilation/tests and frontend production build. No public or third-party targets were probed. Operator-host/live-target validation and the week-long unattended soak remain unclaimed.
+
+## Scan worker lease and retry recovery (2026-12-29; branch `aegis/stage-06-scan-worker-leases`)
+
+Stage 06 implementation work is in review on a dedicated branch; this does **not** mark Roadmap stage 06 accepted.
+
+### Implemented in the branch
+
+- SQLite schema version 2 additively extends `task` and `scan_task` with `max_attempts`, `lease_until`, `heartbeat_at`, `lease_token`; `scan_task` also persists `attempts` and `run_after`. Existing rows receive conservative defaults; the migration retains the established pre-v1 backup naming for databases whose `user_version` was not set.
+- `db.claim()` atomically claims an eligible task, increments attempts, and assigns a unique fencing token plus expiry. `heartbeat_task()` renews only the current, unexpired lease. Token-guarded `finish()` rejects stale or expired owners.
+- Scan workers start a heartbeat thread (30-second cadence, 120-second lease). Worker checkpoints, finalization and cancellation verify lease ownership; an old worker cannot mark a reclaimed run complete/cancelled.
+- `recover_expired_tasks()` atomically reclaims expired scan leases. Remaining attempts are requeued with persisted jittered exponential backoff (30-second base, 900-second cap); the default budget is three total attempts. Exhausted work reaches a terminal failed state. Operator cancellation wins over retry.
+- Startup recovery reclaims in-flight scan work from the prior process in batches of at most 250. Runtime scheduler ticks also reclaim expired leases. `kick_queued()` starts only scans whose persisted `run_after` is due.
+- Source-task rows record their attempt/lease state. Retry clears run progress and prior transient stats so the next run has an honest progress view.
+- Retry classification is deliberately conservative: timeouts, connection/OS failures and SQLite busy/locked/temporary operational errors are transient; unknown worker exceptions fail closed.
+
+### Regression coverage added
+
+- Claim/heartbeat/finish fencing, including rejecting completion after expiry.
+- Startup recovery with remaining attempts, persisted backoff and retry exhaustion.
+- Operator cancellation preserved during restart recovery.
+- Recovery of more than one startup batch.
+- Two independent workers contending for the same scan task; exactly one claim succeeds.
+- Completed/cancelled task replay is rejected; queued tasks respect `run_after`.
+
+### Validation boundary and remaining work
+
+- GitHub Actions passed Python compilation/tests and the frontend build on commit `6481ed550bf9d910cbe7b1f8c24a8837c098c6ac`; later commits add more recovery/race regression tests and must pass CI at the final branch head before review.
+- Source-level errors that `runner` catches and returns as `source_errors` still produce partial results; they are not automatically retried by this worker-level policy. Retrying individual adapters needs source-specific transient/permanent classification and idempotency review.
+- Full application shutdown coordination for in-flight scan threads, scheduler/worker health metrics and oldest-queued-task visibility remain open.
+- No operator-host, live-target or week-long unattended soak test is claimed. No public or third-party target was probed.
+
+Roadmap stage 06 remains `PARTIAL` until the remaining lifecycle/health work, review, final CI and operational acceptance criteria are completed.
