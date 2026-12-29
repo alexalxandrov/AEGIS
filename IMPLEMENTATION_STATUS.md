@@ -13,11 +13,19 @@ PR #6 was merged as `1509b0452fdb88ef675aab126d28c085613db71e`.
 - Legacy TLS fingerprint uses SHA-256 of the complete DER certificate.
 - GitHub Actions Python tests (Python 3.11 and 3.12) and frontend build passed for the merged repair PR.
 
-The suspicious root-level SQLite files named like `<sqlite3.Connection object at ...>` remain quarantined in the repository pending data inspection. Do not delete the non-empty files until their database contents have been checked and any unique observations have been recovered.
+The suspicious SQLite files named like `<sqlite3.Connection object at ...>` remain tracked in the repository root pending data inspection. The non-empty files have the same Git blob hash; they have not been deleted because they may contain evidence worth recovering. Inspect/backup them before removal.
 
-### Current work — starter/runner parity
+### Merged into main — starter/runner parity
 
-The starter/runner unification is being prepared separately: CLI scan creation will use the same source profile, durable `scan_run/scan_task` records, worker, runner, diff and findings path as API scans. This work is not concept-complete until its CI and scope tests pass.
+PR #7 was merged as `beba0a4fd41faf34ca03017b3494d47bf4a4c00e`.
+
+- `starter.py` creates durable scan records through `jobs.create_run()` and executes `jobs.execute_run()` synchronously in the foreground.
+- API and CLI use the same `jobs.default_sources()` profile and the same `runner.run_org()`, diff and findings path.
+- The passive CLI profile covers the full organization inventory; active HTTP/TLS and network-scan sources remain opt-in and scope-gated.
+- Scan output is derived from persisted run/task status and real runner statistics rather than legacy per-tentacle call counts.
+- Python tests on Python 3.11 and 3.12, compileall, and frontend build passed for the merged PR.
+
+This closes the CLI/API orchestration parity item; it does not mark AEGIS concept-complete. Clean-install and real local smoke validation remain outstanding.
 
 ## Backend and agent work status (2026-12-02)
 
@@ -42,7 +50,7 @@ The scan orchestrator passes the selected source set down to the runner. Selecti
 
 # AEGIS — Implementation status and recovery plan
 
-Last reviewed: 2026-12-02
+Last reviewed: 2026-12-29
 Current branch: `main` (PR #2 merged)
 Product target: `concept.txt` + `roadmap.txt`
 Deployment constraints: local-first, SQLite default, no Docker, loopback bind by default.
