@@ -3,14 +3,24 @@ from unittest.mock import patch
 from aegis import db, store, runner, diff, scope
 from aegis.tentacles import web
 class H(http.server.BaseHTTPRequestHandler):
+    def do_HEAD(self):
+        self.send_response(200)
+        self.send_header("Server", "T/1")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Content-Length", "20")
+        self.end_headers()
     def do_GET(self):
-        self.send_response(200); self.send_header("Server", "T/1"); self.send_header("X-Frame-Options", "DENY"); self.end_headers(); self.wfile.write(b"<title> Hi </title>")
+        self.send_response(500)
+        self.end_headers()
     def log_message(self, *a): pass
 class T(unittest.TestCase):
     def test_http(self):
         s = http.server.HTTPServer(("127.0.0.1", 0), H); threading.Thread(target=s.serve_forever, daemon=True).start()
         r = web.probe_http("127.0.0.1", s.server_port, 3); s.shutdown()
-        self.assertEqual((r["status"], r["title"], r["server"], r["sec"]["xfo"], r["sec"]["hsts"]), (200, "Hi", "T/1", True, False))
+        self.assertEqual((r["status"], r["method"], r["server"], r["sec"]["xfo"], r["sec"]["hsts"]), (200, "HEAD", "T/1", True, False))
+        self.assertFalse(r["body_downloaded"])
+        self.assertIsNone(r["title"])
     def test_scope_gates_active_probes(self):
         c = db.connect(":memory:"); c.execute("INSERT INTO organization(name) VALUES('o')")
         store.upsert_asset(c, 1, "domain", "a.test")
@@ -47,7 +57,7 @@ class T(unittest.TestCase):
         class FakeResponse:
             status = 200
             def read(self, _size):
-                return b"<title>fingerprint</title>"
+                raise AssertionError("HTTP probe must not read the response body")
             def getheaders(self):
                 return [("Server", "test")]
 

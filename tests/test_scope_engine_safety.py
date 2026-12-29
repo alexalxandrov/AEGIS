@@ -86,6 +86,54 @@ class ScopeEngineSafetyTests(unittest.TestCase):
         ).fetchone()
         self.assertEqual(allowed["allowed"], 1)
 
+    def test_subtakeover_requires_verified_cname_destination_before_http(self):
+        from unittest.mock import patch
+
+        root_id = self.engine.get_or_create_asset_id("alias.example")
+        destination_id = self.engine.get_or_create_asset_id("provider.example")
+        scope.set_scope(
+            self.engine.db, root_id, scope.VERIFIED,
+            ai_decision="test", method="operator",
+        )
+        self.engine.db.commit()
+
+        with patch(
+            "aegis.tentacles.subtakeover.DNS.resolve",
+            return_value={"values": ["provider.example"]},
+        ), patch.object(
+            self.engine.registered["subtakeover"], "_status",
+            return_value=404,
+        ) as status:
+            self.assertTrue(self.engine.run_step({
+                "tentacle": "subtakeover", "target": "alias.example"
+            }))
+            status.assert_not_called()
+
+        denied = self.engine.db.execute(
+            "SELECT action,target,allowed FROM action_log "
+            "WHERE action='subtakeover_cname_target' ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        self.assertIsNotNone(denied)
+        self.assertEqual(denied["allowed"], 0)
+
+        scope.set_scope(
+            self.engine.db, destination_id, scope.VERIFIED,
+            ai_decision="test", method="operator",
+        )
+        self.engine.db.commit()
+        with patch(
+            "aegis.tentacles.subtakeover.DNS.resolve",
+            return_value={"values": ["provider.example"]},
+        ), patch.object(
+            self.engine.registered["subtakeover"], "_status",
+            side_effect=[404, 200],
+        ) as status:
+            self.assertTrue(self.engine.run_step({
+                "tentacle": "subtakeover", "target": "alias.example"
+            }))
+            self.assertEqual(status.call_count, 2)
+            self.assertTrue(all(call.args[0].startswith(("https://", "http://")) for call in status.call_args_list))
+
     def test_out_of_scope_label_blocks_operator_selected_probe(self):
         asset_id = self.engine.get_or_create_asset_id("out.example")
         scope.set_scope(self.engine.db, asset_id, scope.OUT_OF_SCOPE)

@@ -67,6 +67,45 @@ class EngineTest(unittest.TestCase):
         self.assertIsNotNone(row)
         self.assertEqual(row["value"], "scanner missing")
 
+    def test_legacy_active_flag_requires_verified_scope(self):
+        class LegacyActiveTentacle(BaseTentacle):
+            name = "legacy_active_flag"
+            active = True
+            called = False
+
+            def run(self, target):
+                type(self).called = True
+                return {"legacy_active": True}
+
+        self.engine.register_tentacle(
+            LegacyActiveTentacle.name, LegacyActiveTentacle
+        )
+        LegacyActiveTentacle.called = False
+        self.assertFalse(self.engine.run_step({
+            "tentacle": LegacyActiveTentacle.name,
+            "target": "legacy-active.example",
+        }))
+        self.assertFalse(LegacyActiveTentacle.called)
+        self.assertEqual(
+            self.engine.db.execute(
+                "SELECT allowed FROM action_log ORDER BY id DESC LIMIT 1"
+            ).fetchone()["allowed"],
+            0,
+        )
+
+        asset_id = self.engine.get_or_create_asset_id("legacy-active.example")
+        from aegis import scope
+        scope.set_scope(
+            self.engine.db, asset_id, scope.VERIFIED,
+            ai_decision="legacy_active_test", method="test",
+        )
+        self.engine.db.commit()
+        self.assertTrue(self.engine.run_step({
+            "tentacle": LegacyActiveTentacle.name,
+            "target": "legacy-active.example",
+        }))
+        self.assertTrue(LegacyActiveTentacle.called)
+
     def test_add_finding_keeps_only_observations_from_its_asset(self):
         first_asset = self.engine.get_or_create_asset_id("one.example")
         second_asset = self.engine.get_or_create_asset_id("two.example")
