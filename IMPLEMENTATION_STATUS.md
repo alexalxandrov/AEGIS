@@ -374,3 +374,7 @@ PR #18 was merged as `65fbac803813d43edb364fb56300ea4261dbef43`.
 - Corrected stale API/CLI text that incorrectly described scope enforcement as disabled/deferred.
 
 This validates the reproducible fresh SQLite + local API startup path in CI. It does not replace the operator-host Ollama/model smoke test, live source diagnostics, or clean install on the actual target machine; Phase 0 remains partial.
+
+## Architecture documentation reconciliation (2026-12-29)
+
+The concept, README and run guide now distinguish the current implementation from historical architecture proposals: SQLite/local-first/no Docker; `VERIFIED` for active work; `OUT_OF_SCOPE` excluded from all collection; durable per-domain scheduling through `aegis.jobs`. The `AI.py --interval` compatibility loop remains a separate operator-driven cycle and is not yet integrated with persisted per-asset schedules. This documentation correction does not claim that scheduler unification or alert delivery is complete.
