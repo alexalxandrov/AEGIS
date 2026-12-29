@@ -31,6 +31,17 @@ class ScopeTests(unittest.TestCase):
         with self.assertRaises(scope.ScopeDenied):
             scope.require_active(self.c, 99999, 'test', 'probe')
 
+    def test_scope_action_log_uses_caller_connection(self):
+        with self.assertRaises(scope.ScopeDenied):
+            scope.require_active(self.c, 1, "test", "probe")
+        row = self.c.execute(
+            "SELECT action,target,allowed FROM action_log ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        self.assertIsNotNone(row)
+        self.assertEqual(row["action"], "probe")
+        self.assertEqual(row["target"], "candidate.test")
+        self.assertEqual(row["allowed"], 0)
+
     def test_ipv4_cidr_inside_and_outside(self):
         db.add_exclusion(self.c, 1, 'cidr', '192.168.0.0/24', 'test') if hasattr(db, 'add_exclusion') else self.c.execute("INSERT INTO exclusion(org_id,pattern,kind,note,created) VALUES(1,'192.168.0.0/24','cidr','test',123)")
         inside = self._asset('ip', '192.168.0.50', 'VERIFIED')

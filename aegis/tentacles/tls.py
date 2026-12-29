@@ -6,6 +6,7 @@ and extracts subject, issuer, validity period, SANs and supported protocols.
 The data is stored under ``tls_cert`` as JSON string.
 """
 
+import hashlib
 import json
 import ssl
 import socket
@@ -37,7 +38,7 @@ class TLSTentacle(BaseTentacle):
                         "notAfter": cert.get("notAfter"),
                         "serialNumber": cert.get("serialNumber"),
                         "version": cert.get("version"),
-                        "fingerprint_sha256": ssock.getpeercert(binary_form=True).hex()[:64],
+                        "fingerprint_sha256": hashlib.sha256(ssock.getpeercert(binary_form=True)).hexdigest(),
                     }
         except Exception as e:
             log.debug("TLS scan failed for %s:%s – %s", target, port, e)

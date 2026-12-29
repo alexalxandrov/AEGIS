@@ -125,8 +125,13 @@ def test_certificate_intel_checks_only_in_scope_domains_and_builds_graph(tmp_pat
         org_id = connection.execute(
             "SELECT id FROM organization WHERE name='Certificate Test'"
         ).fetchone()["id"]
-        db.insert_asset(connection, org_id, "domain", "www.example.com", scope="CANDIDATE")
+        # Active TLS probing requires explicit operator verification for
+        # each in-scope hostname and each destination IP.
+        db.insert_asset(connection, org_id, "domain", "example.com", scope="VERIFIED")
+        db.insert_asset(connection, org_id, "domain", "www.example.com", scope="VERIFIED")
         db.insert_asset(connection, org_id, "domain", "outside.test", scope="CANDIDATE")
+        db.insert_asset(connection, org_id, "ip", "93.184.216.34", scope="VERIFIED")
+        db.insert_asset(connection, org_id, "ip", "93.184.216.35", scope="VERIFIED")
         connection.commit()
     finally:
         connection.close()
@@ -401,5 +406,105 @@ def test_tls_quality_findings_are_deduplicated_and_carry_evidence(tmp_path):
         assert conn.execute(
             "SELECT COUNT(*) FROM finding WHERE asset_id=?", (cert_asset_id,)
         ).fetchone()[0] == first
+    finally:
+        conn.close()
+
+def test_tls_probe_requires_verified_ip_even_when_domain_is_verified(tmp_path):
+    path = tmp_path / "verified-domain-unverified-ip.sqlite3"
+    conn = db.connect(path)
+    try:
+        conn.execute(
+            "INSERT INTO organization(name,created) VALUES('TLS IP Scope Test',1)"
+        )
+        org_id = conn.execute(
+            "SELECT id FROM organization WHERE name='TLS IP Scope Test'"
+        ).fetchone()["id"]
+        db.insert_asset(conn, org_id, "domain", "ip-scope.example", scope="VERIFIED")
+        conn.commit()
+    finally:
+        conn.close()
+
+    calls = []
+
+    def fake_resolver(domain, timeout=8.0):
+        return {"addresses": ["1.1.1.1"], "errors": []}
+
+    def fake_probe(ip, domain, port, timeout):
+        calls.append((ip, domain, port))
+        return {"verified": True, "san_domains": [], "san_ips": []}
+
+    result = certificate_intel.collect(
+        ["ip-scope.example"],
+        org_name="TLS IP Scope Test",
+        path=path,
+        include_ct=False,
+        check_tls=True,
+        check_sslbl=False,
+        check_ptr=False,
+        resolver_fn=fake_resolver,
+        probe_fn=fake_probe,
+    )
+
+    assert calls == []
+    assert result["tls_endpoints_checked"] == 0
+    assert result["tls_scope_denied"]
+    assert any("THIRD_PARTY" in item["reason"] for item in result["tls_scope_denied"])
+
+    conn = db.connect(path)
+    try:
+        assert conn.execute(
+            "SELECT COUNT(*) FROM action_log WHERE action='tls_probe_ip' AND allowed=0"
+        ).fetchone()[0] == 1
+    finally:
+        conn.close()
+
+
+def test_tls_probe_requires_verified_domain_and_ip_scope(tmp_path):
+    path = tmp_path / "scope-intel.sqlite3"
+    conn = db.connect(path)
+    try:
+        conn.execute(
+            "INSERT INTO organization(name,created) VALUES('TLS Scope Test',1)"
+        )
+        org_id = conn.execute(
+            "SELECT id FROM organization WHERE name='TLS Scope Test'"
+        ).fetchone()["id"]
+        db.insert_asset(conn, org_id, "domain", "scope.example", scope="CANDIDATE")
+        conn.commit()
+    finally:
+        conn.close()
+
+    calls = []
+
+    def fake_resolver(domain, timeout=8.0):
+        return {"addresses": ["1.1.1.1"], "errors": []}
+
+    def fake_probe(ip, domain, port, timeout):
+        calls.append((ip, domain, port))
+        return {"verified": True, "san_domains": [], "san_ips": []}
+
+    result = certificate_intel.collect(
+        ["scope.example"],
+        org_name="TLS Scope Test",
+        path=path,
+        include_ct=False,
+        check_tls=True,
+        check_sslbl=False,
+        check_ptr=False,
+        resolver_fn=fake_resolver,
+        probe_fn=fake_probe,
+    )
+
+    assert calls == []
+    assert result["tls_endpoints_checked"] == 0
+    assert result["tls_scope_denied"]
+    assert result["status"] == "partial"
+
+    conn = db.connect(path)
+    try:
+        audit = conn.execute(
+            "SELECT action,target,allowed FROM action_log ORDER BY id"
+        ).fetchall()
+        assert any(row["action"] == "tls_probe_domain" and row["allowed"] == 0 for row in audit)
     finally:
         conn.close()
