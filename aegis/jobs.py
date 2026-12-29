@@ -136,8 +136,13 @@ def recover_expired_tasks(
         c = _conn()
     current = time.time() if now is None else float(now)
     result = {"requeued": [], "exhausted": [], "cancelled": []}
+    nested_transaction = c.in_transaction
+    savepoint = "aegis_recover_expired_tasks"
     try:
-        c.execute("BEGIN IMMEDIATE")
+        if nested_transaction:
+            c.execute(f"SAVEPOINT {savepoint}")
+        else:
+            c.execute("BEGIN IMMEDIATE")
         where = "t.kind='scan' AND t.status='running'"
         params: list[Any] = []
         if not force:
@@ -225,9 +230,16 @@ def recover_expired_tasks(
                     (current, run_id),
                 )
             result["exhausted"].append(task_id)
-        c.commit()
+        if nested_transaction:
+            c.execute(f"RELEASE SAVEPOINT {savepoint}")
+        else:
+            c.commit()
     except Exception:
-        c.rollback()
+        if nested_transaction:
+            c.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+            c.execute(f"RELEASE SAVEPOINT {savepoint}")
+        else:
+            c.rollback()
         raise
     finally:
         if own:
