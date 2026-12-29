@@ -83,7 +83,7 @@ The following gaps remain material:
 - Scan workers conditionally claim queued work.
 - Startup marks in-flight scans interrupted and resumes still-queued work.
 - The notification outbox has idempotency keys, expiring delivery leases, exponential backoff and terminal failure state.
-- PR #26 adds active IP schedules with an exact asset-ID boundary and runtime scope re-check.
+- PR #28 adds active IP schedules with an exact asset-ID boundary and runtime scope re-check.
 
 **Gap**
 - Scan tasks do not have an expiring lease timestamp or automatic retry/backoff state machine.
@@ -101,7 +101,7 @@ The following gaps remain material:
 - Passive domain cadence: CT, DNS and email policy.
 - Passive IP cadence: PTR DNS, local ASN/RIR/GeoIP and local reputation-feed correlation.
 - Active domain cadence: explicit HTTP/TLS metadata and HEAD-only crawler, gated by VERIFIED scope.
-- PR #26 adds explicit active IP cadence through `network_scan`, with VERIFIED checked at schedule creation and again at execution. Active IP runner work is filtered to the exact selected IP asset IDs.
+- PR #28 adds explicit active IP cadence through `network_scan`, with VERIFIED checked at schedule creation and again at execution. Active IP runner work is filtered to the exact selected IP asset IDs.
 
 **Gap**
 - There is no canonical `service` asset type and parent relation that defines how a service is independently scoped, scheduled and rechecked.
@@ -162,7 +162,7 @@ The recovery issue made a lightweight passive profile conditional on confirmatio
 
 ## Recommended order
 
-1. Merge and validate PR #26 (active IP scope boundary).
+1. Merge and validate PR #28 (active IP scope boundary).
 2. Add scan-task lease/retry recovery.
 3. Define service/certificate parent-asset contracts before implementing their schedules.
 4. Add claim-level AI evidence validation and the remediation verification workflow.
