@@ -133,6 +133,23 @@ export interface ChangeEvent {
   run_id?: number;
 }
 
+export interface MonitoringSchedule {
+  id: number;
+  org_id: number;
+  asset_id: number;
+  asset_kind: string;
+  asset_value: string;
+  asset_scope: string;
+  cadence_tier: string;
+  interval_seconds: number;
+  mode: string;
+  enabled: number;
+  next_run_at: number;
+  last_run_id?: number | null;
+  last_run_status?: string | null;
+  sources?: string[];
+}
+
 export interface ScanRun {
   id: number;
   org_id: number;
