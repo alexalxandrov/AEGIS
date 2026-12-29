@@ -37,7 +37,8 @@ CREATE TABLE IF NOT EXISTS asset (
 CREATE TABLE IF NOT EXISTS observation (
     id INTEGER PRIMARY KEY AUTOINCREMENT, asset_id INTEGER NOT NULL,
     source TEXT NOT NULL, source_class TEXT, key TEXT NOT NULL, value TEXT,
-    confidence REAL NOT NULL DEFAULT 0.5, evidence_ref TEXT, evidence_hash TEXT,
+    confidence REAL NOT NULL DEFAULT 0.5, attribution_confidence REAL NOT NULL DEFAULT 0,
+    evidence_class TEXT, evidence_ref TEXT, evidence_hash TEXT,
     first_seen REAL, last_confirmed REAL, ttl REAL
 );
 CREATE TABLE IF NOT EXISTS edge (
@@ -293,6 +294,7 @@ def migrate(conn: sqlite3.Connection) -> None:
     })
     _add_columns(conn, "observation", {
         "source_class": "TEXT", "confidence": "REAL NOT NULL DEFAULT 0.5",
+        "attribution_confidence": "REAL NOT NULL DEFAULT 0", "evidence_class": "TEXT",
         "evidence_ref": "TEXT", "evidence_hash": "TEXT", "first_seen": "REAL",
         "last_confirmed": "REAL", "ttl": "REAL",
     })
@@ -490,6 +492,7 @@ def insert_asset(
 def insert_observation(
     conn: sqlite3.Connection, asset_id: int, source: str, key: str, value: Any,
     *, source_class: str | None = None, confidence: float = 0.5,
+    evidence_class: str | None = None, attribution_confidence: float = 0.0,
     evidence_ref: str | None = None, ttl: float | None = None,
 ) -> bool:
     """Append only changes; identical polls refresh last_confirmed.
@@ -501,6 +504,10 @@ def insert_observation(
         value, sort_keys=True, ensure_ascii=False, default=str
     )
     digest = hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+    from .confidence import normalize_score, refresh_asset_confidence
+
+    confidence = normalize_score(confidence, default=0.0)
+    attribution_confidence = normalize_score(attribution_confidence, default=0.0)
     now = time.time()
     previous = conn.execute(
         """SELECT id,evidence_hash,value FROM observation
@@ -512,17 +519,21 @@ def insert_observation(
         or (previous["evidence_hash"] is None and previous["value"] == serialized)
     ):
         conn.execute(
-            "UPDATE observation SET last_confirmed=? WHERE id=?",
-            (now, previous["id"]),
+            """UPDATE observation SET last_confirmed=?,source_class=?,evidence_class=?,
+                      confidence=?,attribution_confidence=?,ttl=? WHERE id=?""",
+            (now, source_class, evidence_class, confidence, attribution_confidence, ttl, previous["id"]),
         )
+        refresh_asset_confidence(conn, asset_id, now=now)
         return False
     conn.execute(
         """INSERT INTO observation
-           (asset_id,source,source_class,key,value,confidence,evidence_ref,evidence_hash,
-            first_seen,last_confirmed,ttl) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+           (asset_id,source,source_class,key,value,confidence,attribution_confidence,
+            evidence_class,evidence_ref,evidence_hash,first_seen,last_confirmed,ttl)
+           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
         (asset_id, source, source_class, key, serialized, confidence,
-         evidence_ref, digest, now, now, ttl),
+         attribution_confidence, evidence_class, evidence_ref, digest, now, now, ttl),
     )
+    refresh_asset_confidence(conn, asset_id, now=now)
     return True
 
 
