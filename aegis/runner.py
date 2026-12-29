@@ -979,6 +979,8 @@ def run_org(
                             cve_id_value = str(vulnerability.get("id") or "").strip().upper()
                             if not _CVE_HINT_RE.fullmatch(cve_id_value):
                                 continue
+                            if _asset_is_out_of_scope(conn, org_id, "cve_hint", cve_id_value):
+                                continue
                             cve_asset_id, created = _insert_asset(
                                 conn, org_id, "cve_hint", cve_id_value,
                                 scope="THIRD_PARTY",
@@ -1116,6 +1118,8 @@ def run_org(
                             if _CVE_HINT_RE.fullmatch(str(alias).upper())
                         ]
                         for cve_id_value in aliases:
+                            if _asset_is_out_of_scope(conn, org_id, "cve_hint", cve_id_value):
+                                continue
                             cve_asset_id, created = _insert_asset(
                                 conn, org_id, "cve_hint", cve_id_value,
                                 scope="THIRD_PARTY",
@@ -1258,6 +1262,8 @@ def run_org(
                         cve_value = str(record.get("cve") or "").upper()
                         if not _CVE_HINT_RE.fullmatch(cve_value):
                             continue
+                        if _asset_is_out_of_scope(conn, org_id, "cve_hint", cve_value):
+                            continue
                         cve_asset_id, created = _insert_asset(
                             conn, org_id, "cve_hint", cve_value, scope="THIRD_PARTY"
                         )
@@ -1274,6 +1280,8 @@ def run_org(
                         parsed_url = urllib.parse.urlparse(advisory_url)
                         if parsed_url.scheme != "https" or not parsed_url.hostname:
                             continue
+                        if _asset_is_out_of_scope(conn, org_id, "advisory", advisory_url):
+                            continue
                         advisory_id, created = _insert_asset(
                             conn, org_id, "advisory", advisory_url, scope="THIRD_PARTY"
                         )
@@ -1289,6 +1297,8 @@ def run_org(
                         document_url = str(record.get("url") or "").strip()
                         parsed_url = urllib.parse.urlparse(document_url)
                         if parsed_url.scheme != "https" or parsed_url.hostname != "www.cia.gov":
+                            continue
+                        if _asset_is_out_of_scope(conn, org_id, "public_document", document_url):
                             continue
                         document_id, created = _insert_asset(
                             conn, org_id, "public_document", document_url, scope="THIRD_PARTY"
