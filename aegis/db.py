@@ -704,8 +704,8 @@ def finish(
              WHERE id=?"""
     params: list[Any] = ["failed" if error else "done", error, time.time(), int(task_id)]
     if lease_token is not None:
-        sql += " AND status='running' AND lease_token=?"
-        params.append(str(lease_token))
+        sql += " AND status='running' AND lease_token=? AND lease_until>=?"
+        params.extend([str(lease_token), time.time()])
     changed = conn.execute(sql, params).rowcount
     if changed:
         conn.commit()
