@@ -37,14 +37,14 @@ This section supersedes earlier statements in this document that described scope
 - Startup waits up to 900 seconds for the configured Ollama model, warms it up, and runs passive collection/analysis cycles. Default monitoring interval is 900 seconds.
 - Agent prompts and model-facing tool descriptions are in Russian. Model output is instructed to be Russian.
 - Active collector execution is guarded in both `aegis.engine` and `aegis.runner`: it requires explicit active mode, a VERIFIED asset, and a non-excluded target.
-- VERIFIED is currently a manual operator attestation, not an automated ownership proof. Passive collectors still enrich candidate and third-party assets. Some legacy passive enrichment paths may still process OUT_OF_SCOPE inventory; that is a known gap, not a completed guarantee.
+- VERIFIED is currently a manual operator attestation, not an automated ownership proof. Passive collectors still enrich candidate and third-party assets. The OUT_OF_SCOPE passive-filter gap described in this 2026-12-02 snapshot is addressed in PR #16 on its feature branch; it remains unaccepted until the current CI matrix passes and the PR is merged.
 - CI verified Python compilation, Python tests, and frontend build on the feature branch before the final merge commit. The current PR's final merge commit is being revalidated.
 - No configured Ollama URL, host, port, resolver address, or network endpoint was changed by the unified-agent work.
 
 
 The current implementation milestone includes the unified Ollama agent and its CLI entry point. Existing frontend pages remain as supplied by the recovery branch; this pass focuses on the backend, safe active-scope enforcement, local monitoring, evidence provenance and repeatable validation.
 
-Active collectors require both an explicit active mode and a VERIFIED asset. Enforcement runs at the engine and runner boundaries immediately before active work; exclusions are checked as well. Scope labels do not alter evidence-derived risk scoring. CANDIDATE and THIRD_PARTY assets remain available for passive enrichment. Full exclusion of OUT_OF_SCOPE assets from every passive legacy enrichment path remains a validation gap and must not be represented as complete.
+Active collectors require both an explicit active mode and a VERIFIED asset. Enforcement runs at the engine and runner boundaries immediately before active work; exclusions are checked as well. Scope labels do not alter evidence-derived risk scoring. CANDIDATE and THIRD_PARTY assets remain available for passive enrichment. At the time this 2026-12-02 snapshot was written, full passive exclusion of OUT_OF_SCOPE assets was a validation gap; PR #16 implements the missing target-level filters, pending CI acceptance and merge.
 
 The scan orchestrator passes the selected source set down to the runner. Selecting one source must not silently execute unrelated collectors. Sources without an integrated orchestration adapter terminate as `skipped`. Worker execution now claims only its own scan task atomically, closes job-owned connections on all exit paths, finalizes cancellation states and calculates progress from per-source task completion. Findings created by the diff engine require observation IDs belonging to the same asset; DNS timeouts are distinguished from explicit no-answer results.
 
