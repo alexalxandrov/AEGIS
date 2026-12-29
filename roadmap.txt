@@ -13,8 +13,8 @@
 
 | Фаза | Статус | Что уже есть | Что мешает закрыть |
 |---|---|---|---|
-| 0 — фундамент | Частично | SQLite, схема/миграции, CLI/API, scope, source registry, task queue | Clean install, проверка Ollama на операторском хосте, реальная проверка источников и полного active gate |
-| 1 — пассивная разведка | Частично | CT, DNS, email policy, локальные IP/ASN/GeoIP и vuln snapshots, graph observations | Полное покрытие источников, атрибуция/уверенности и end-to-end проверка графа на разрешённых целях |
+| 0 — фундамент | Частично | SQLite, схема/миграции, CLI/API, scope, source registry, task queue; OUT_OF_SCOPE блокируется также на пассивном Engine/Runner пути (PR #17) | Clean install, проверка Ollama на операторском хосте, реальная проверка источников и полного active gate |
+| 1 — пассивная разведка | Частично | CT, DNS, email policy, локальные IP/ASN/GeoIP и vuln snapshots, graph observations; OUT_OF_SCOPE filtering в Engine/Runner (PR #17) | Полное покрытие источников, атрибуция/уверенности и end-to-end проверка графа на разрешённых целях |
 | 2 — активная разведка | Частично | TLS/HTTP, bounded network scan, DNS brute opt-in, metadata-only HEAD crawler | Controlled-lab validation и оставшиеся активные адаптеры |
 | 3 — граф и история | Частично | Observation history, edges, change events, diff | Полноценные temporal graph queries, as-of snapshots и diff произвольных дат |
 | 4 — AI Analyst | Частично | Ollama agent, read-only tools, organisation-scoped IDs/citations, untrusted evidence handling | Claim-level grounding, факт/гипотеза с детерминированной проверкой, расширенные adversarial tests и local Ollama smoke test |
@@ -210,3 +210,7 @@
 ## Что в roadmap сознательно нет
 
 DDoS-«защита» и классификация атак, клиентские сенсоры, интеграции с WAF/CDN для воздействия, ротация прокси, утечки учётных данных/даркнет, собственный Internet-wide сканер, платные подписки как зависимость.
+
+### Дополнение — OUT_OF_SCOPE passive filtering (2026-12-29)
+
+PR #17 merged: generic Engine rejects passive tentacles for OUT_OF_SCOPE assets; unified Runner excludes such assets from domain collection and inventory-wide IP/CPE/CVE/package enrichment. Regression tests and CI (Python tests, compileall, frontend build) passed. This closes the documented filtering gap, but Phase 0 and Phase 1 remain partial and the formal phase count remains 0/11.
