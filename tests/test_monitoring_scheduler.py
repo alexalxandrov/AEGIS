@@ -76,7 +76,7 @@ def test_due_schedule_atomically_creates_one_asset_scoped_durable_scan():
         run = jobs.get_run(conn, first[0])
         assert run["status"] == "queued"
         assert run["mode"] == "passive"
-        assert run["sources"] == ["crt.sh", "dns", "email_policy"]
+        assert run["sources"] == ["crt.sh", "dns", "email_policy", "sslbl_cert"]
         payload = json.loads(
             conn.execute(
                 "SELECT payload FROM task WHERE run_id=? AND kind='scan'",
@@ -191,7 +191,7 @@ def test_monitoring_schedule_api_enforces_scope_and_supports_crud():
                 )
                 assert passive.status_code == 201
                 assert passive.json()["interval_seconds"] == 21600
-                assert passive.json()["sources"] == ["crt.sh", "dns", "email_policy"]
+                assert passive.json()["sources"] == ["crt.sh", "dns", "email_policy", "sslbl_cert"]
 
                 listed = client.get(
                     f"/api/orgs/{org_id}/monitoring-schedules"
