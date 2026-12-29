@@ -256,9 +256,21 @@ Content-Type: application/json
 
 Просмотреть расписания организации: `GET /api/orgs/{org_id}/monitoring-schedules`. Удалить: `DELETE /api/assets/{asset_id}/monitoring-schedule`.
 
+Для service asset после отдельного подтверждения scope:
+~~~json
+{"cadence_tier":"standard","mode":"active"}
+~~~
+Service asset и его parent IP должны иметь `VERIFIED` scope; service value должен быть каноническим `tcp://parent-ip:port`. Проверка выполняет только один TCP connect к указанному endpoint, без application payload.
+
+Для `certificate_sha1` asset, созданного из сохранённого TLS evidence:
+~~~json
+{"cadence_tier":"standard","mode":"passive"}
+~~~
+Certificate schedule локально проверяет expiry bucket и сверяет fingerprint с SSLBL. Active mode для certificate assets запрещён.
+
 Passive domain profile выполняет CT, DNS и email-policy сбор по выбранному домену. Passive IP profile выполняет PTR DNS, локальное IP-to-ASN/RIR/GeoIP обогащение и локальное сопоставление public reputation feeds по одному выбранному IP. При asset-scoped run reverse-DNS PTR enrichment ограничен IP-адресами, явно выбранными или связанными с выбранным доменом через `resolves_to`; он не обходит весь IP inventory. Scheduler создаёт durable `scan_run`/queue job и сохраняет `next_run_at` в SQLite. API process dispatches due schedules; после перезапуска просроченные расписания подхватываются снова. `AI.py` теперь создаёт отсутствующие passive schedules для доменных и IP-целей и запускает тот же dispatcher/queue; прямой passive tool из LLM отключён. Существующие расписания и их enabled state не перезаписываются. `--interval` задаёт период AI-анализа, `--cadence-tier` — cadence только для новых domain/IP расписаний.
 
-Active profile включается только явно через `{"cadence_tier":"critical","mode":"active"}` и доступен при текущем `VERIFIED` scope. Он добавляет HTTP/TLS metadata и metadata-only HEAD crawler. Scope и exclusions повторно проверяются непосредственно перед активными запросами; если scope позже изменён, active часть будет заблокирована. Passive cadence поддерживает domain/IP; active cadence поддерживает domain и VERIFIED IP assets через network_scan. Service/certificate cadence пока не реализованы. Уведомления и scheduled digest доступны через opt-in outbox, см. раздел Alerts.
+Active profile включается только явно через `{"cadence_tier":"critical","mode":"active"}` и доступен при текущем `VERIFIED` scope. Он добавляет HTTP/TLS metadata и metadata-only HEAD crawler. Scope и exclusions повторно проверяются непосредственно перед активными запросами; если scope позже изменён, active часть будет заблокирована. Passive cadence поддерживает domain/IP и certificate_sha1. Certificate assets создаются из сохранённых TLS fingerprint/metadata и проверяются локально на срок действия плюс passive SSLBL feed. Active cadence поддерживает domain, VERIFIED IP и VERIFIED service assets: service должен иметь edge `exposes_service` к VERIFIED parent IP; проверка service делает только один TCP connect к точному IP:port без application payload. Service assets создаются как CANDIDATE из результатов network_scan и требуют отдельного VERIFIED подтверждения. Уведомления и scheduled digest доступны через opt-in outbox, см. раздел Alerts.
 
 ## Сканирование
 
@@ -360,7 +372,7 @@ snapshots. Public feed health checks используют те же cache/TTL/ba
 через durable SQLite scheduler и общую очередь AEGIS; прямой passive collection
 tool из LLM отключён. `--interval` управляет периодом AI-анализа, а `--cadence-tier`
 задаёт частоту только для новых domain/IP расписаний. Passive cadence поддерживает
-domain/IP; active IP cadence требует VERIFIED scope и использует network_scan; service и certificate cadence пока не реализованы. Модель получает только
+domain/IP и certificate_sha1; active cadence поддерживает domain, VERIFIED IP и VERIFIED service assets с проверкой parent IP. Certificate cadence пассивен (локальная expiry оценка + SSLBL). Модель получает только
 фиксированные инструменты AEGIS; произвольные shell, Python, SQL и файловые
 операции ей не предоставляются.
 
