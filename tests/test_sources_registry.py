@@ -13,6 +13,75 @@ class SourceRegistryHealthTests(unittest.TestCase):
     def tearDown(self):
         self.connection.close()
 
+
+
+    def test_cli_check_updates_registry_and_health_atomically(self):
+        import sqlite3
+        from pathlib import Path
+        from types import SimpleNamespace
+        from aegis.cli import cmd_check
+
+        path = Path("/tmp") / f"aegis-cli-check-{id(self)}.sqlite3"
+        original_connect = db.connect
+
+        def check(source, timeout):
+            if source["name"] == "DNS":
+                return False, "controlled DNS failure"
+            if source["name"] == "Local NVD 2.0 snapshot":
+                raise RuntimeError("controlled source adapter failure")
+            return True, "mock healthy"
+
+        try:
+            with patch(
+                "aegis.cli.db.connect",
+                side_effect=lambda *args, **kwargs: original_connect(path),
+            ), patch(
+                "aegis.cli.urllib.request.urlopen",
+                side_effect=OSError("Ollama intentionally unavailable in test"),
+            ), patch("aegis.sources.check_source", side_effect=check):
+                cmd_check(SimpleNamespace())
+
+            connection = original_connect(path)
+            try:
+                dns = connection.execute(
+                    "SELECT available,last_ok,last_error FROM source_registry WHERE name='DNS'"
+                ).fetchone()
+                self.assertEqual(dns["available"], 0)
+                self.assertIsNone(dns["last_ok"])
+                self.assertEqual(dns["last_error"], "controlled DNS failure")
+
+                nvd = connection.execute(
+                    "SELECT available,last_error FROM source_registry WHERE name='Local NVD 2.0 snapshot'"
+                ).fetchone()
+                self.assertEqual(nvd["available"], 0)
+                self.assertIn("RuntimeError", nvd["last_error"])
+
+                healthy = connection.execute(
+                    "SELECT available,last_ok,last_error FROM source_registry WHERE name='Email policy'"
+                ).fetchone()
+                self.assertEqual(healthy["available"], 1)
+                self.assertIsNotNone(healthy["last_ok"])
+                self.assertIsNone(healthy["last_error"])
+
+                dns_health = connection.execute(
+                    "SELECT ok,note FROM source_health WHERE source='DNS'"
+                ).fetchone()
+                self.assertEqual(dns_health["ok"], 0)
+                self.assertEqual(dns_health["note"], "controlled DNS failure")
+                self.assertEqual(
+                    connection.execute("SELECT COUNT(*) FROM source_registry").fetchone()[0],
+                    len(sources.REGISTRY),
+                )
+            finally:
+                connection.close()
+        finally:
+            for suffix in ("", "-wal", "-shm"):
+                try:
+                    path.with_name(path.name + suffix).unlink()
+                except FileNotFoundError:
+                    pass
+
+
     def test_metadata_refresh_preserves_health_and_does_not_network(self):
         sources.ensure_registry(self.connection)
         self.connection.execute(
