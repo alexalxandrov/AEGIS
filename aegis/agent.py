@@ -610,7 +610,7 @@ def _ensure_monitoring_schedules(
     """Ensure operator-selected domain and IP targets have durable passive schedules.
 
     Existing schedules (including disabled schedules) are never overwritten:
-    their cadence and enabled state belong to the operator. Non-domain assets
+    their cadence and enabled state belong to the operator. Other asset kinds
     are reported as unsupported until the runner can enforce asset-scoped
     collection for those asset kinds.
     """
@@ -727,7 +727,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         if not schedule_state["created"] and not schedule_state["existing"]:
             print(
-                "Не найдено ни одного доменного актива, пригодного для durable monitoring. "
+                "Не найдено ни одного доменного или IP-актива, пригодного для durable monitoring. "
                 "Текущий scheduler поддерживает domain и IP; service/certificate cadence ещё не реализован. "
                 f"Пропущено: {json.dumps(schedule_state['unsupported'], ensure_ascii=False)}",
                 file=sys.stderr,
