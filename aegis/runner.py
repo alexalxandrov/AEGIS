@@ -28,6 +28,8 @@ import sqlite3
 from typing import Callable, Dict, List, Tuple
 import json
 import time
+import datetime
+from urllib.parse import urlsplit
 
 
 import aegis.store as store
@@ -285,6 +287,111 @@ def _inventory_asset_rows(
             ORDER BY id""",
         [org_id, kind, *selected],
     ).fetchall()
+
+
+def _record_certificate_asset(
+    conn: sqlite3.Connection,
+    org_id: int,
+    parent_asset_id: int,
+    tls_payload: object,
+    stats: dict,
+) -> int | None:
+    """Persist a certificate fingerprint as a passive, separately schedulable asset."""
+    if not isinstance(tls_payload, dict):
+        return None
+    fingerprint = str(tls_payload.get("sha1_fingerprint") or "").strip().lower()
+    if not re.fullmatch(r"[a-f0-9]{40}", fingerprint):
+        return None
+    certificate_id, created = _insert_asset(
+        conn, org_id, "certificate_sha1", fingerprint, scope="THIRD_PARTY"
+    )
+    if created:
+        stats["assets_new"] += 1
+    if _observe(conn, certificate_id, "certificate", "sha1_fingerprint", fingerprint):
+        stats["obs_new"] += 1
+    metadata = {
+        "sha256_fingerprint": tls_payload.get("sha256_fingerprint"),
+        "issuer": tls_payload.get("issuer"),
+        "subject": tls_payload.get("subject"),
+        "not_after": tls_payload.get("not_after"),
+        "san": tls_payload.get("san") or [],
+        "valid": tls_payload.get("valid"),
+        "version": tls_payload.get("version"),
+    }
+    if _observe(conn, certificate_id, "certificate", "metadata", metadata):
+        stats["obs_new"] += 1
+    evidence = conn.execute(
+        """SELECT id FROM observation
+           WHERE asset_id=? AND source='web' AND key='tls'
+           ORDER BY id DESC LIMIT 1""",
+        (int(parent_asset_id),),
+    ).fetchone()
+    if evidence:
+        store.edge(
+            conn, int(parent_asset_id), certificate_id, "presents_tls_certificate",
+            confidence=0.95, obs_ids=[int(evidence["id"])],
+        )
+    return certificate_id
+
+
+def _record_discovered_services(
+    conn: sqlite3.Connection,
+    org_id: int,
+    ip_asset_id: int,
+    ip_value: str,
+    port_results: object,
+    stats: dict,
+) -> int:
+    """Create CANDIDATE service assets for TCP ports discovered on this IP."""
+    try:
+        expected_ip = ipaddress.ip_address(str(ip_value))
+    except ValueError:
+        return 0
+    if not isinstance(port_results, list):
+        return 0
+    evidence = conn.execute(
+        """SELECT id FROM observation
+           WHERE asset_id=? AND source='network_scan' AND key='ports'
+           ORDER BY id DESC LIMIT 1""",
+        (int(ip_asset_id),),
+    ).fetchone()
+    evidence_ids = [int(evidence["id"])] if evidence else []
+    created_count = 0
+    for item in port_results:
+        if not isinstance(item, dict) or str(item.get("protocol") or "tcp").lower() != "tcp":
+            continue
+        try:
+            host = ipaddress.ip_address(str(item.get("host") or ip_value))
+            port = int(item.get("port"))
+        except (TypeError, ValueError):
+            continue
+        if host != expected_ip or not 1 <= port <= 65535:
+            continue
+        host_text = f"[{host}]" if host.version == 6 else str(host)
+        service_value = f"tcp://{host_text}:{port}"
+        service_id, created = _insert_asset(
+            conn, org_id, "service", service_value, scope="CANDIDATE"
+        )
+        if created:
+            created_count += 1
+            stats["assets_new"] += 1
+        service_metadata = {
+            "host": str(host),
+            "port": port,
+            "protocol": "tcp",
+            "service": str(item.get("service") or "")[:80],
+            "product": str(item.get("product") or "")[:120],
+            "version": str(item.get("version") or "")[:120],
+        }
+        if _observe(conn, service_id, "network_scan", "service_discovery", service_metadata):
+            stats["obs_new"] += 1
+        if evidence_ids:
+            store.edge(
+                conn, int(ip_asset_id), service_id, "exposes_service",
+                confidence=0.95, obs_ids=evidence_ids,
+            )
+    stats["service_assets_new"] = stats.get("service_assets_new", 0) + created_count
+    return created_count
 
 
 def _run_source_checks(
