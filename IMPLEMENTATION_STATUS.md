@@ -370,3 +370,8 @@ This follow-up turns the scope contract's `OUT_OF_SCOPE = nothing` into a target
 ### Scope transition audit (PR #16; CI green, merge pending)
 
 `scope.set_scope()` now records successful state transitions in the shared `action_log` as well as `scope_decision`, using the caller's SQLite connection and transaction. A regression test verifies that rolling back the caller transaction rolls back the asset state, scope decision and audit event together. CI passed on head `5bee556a5dbfacf9153fed3bee7599dbeb7f93d3` in Python 3.11 and 3.12; compileall and frontend build also passed. PR #16 remains open and unmerged.
+
+
+### Fresh-install CI smoke check (PR #16; CI green, local validation pending)
+
+Added `tests/test_clean_install_smoke.py`. In a fresh temporary `AEGIS_DATA` directory the test runs `python -m aegis init`, validates the created SQLite database, checks the required core tables and `PRAGMA integrity_check`, and confirms the default bind host is `127.0.0.1`. It sets an unreachable local Ollama URL but does not call the Ollama API, and uses no Docker. GitHub Actions passed on head `a626589ec486107f37440b1982c0e337e21198da`: Python 3.11 CI and full test suite, Python 3.12 full test suite, compileall and frontend build. This is CI evidence only; a clean install and Ollama lifecycle on the operator's Linux host remain outstanding.
