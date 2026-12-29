@@ -226,3 +226,31 @@ def test_certificate_schedule_uses_only_selected_fingerprint_and_records_expiry(
         )
     finally:
         connection.close()
+
+
+def test_unreachable_service_produces_an_evidence_backed_finding_event():
+    connection = _conn()
+    try:
+        service_id, _ = db.insert_asset(
+            connection, 1, "service", "tcp://192.0.2.55:443", scope.VERIFIED
+        )
+        store.observe(
+            connection, service_id, "service_tcp", "connectivity",
+            {
+                "reachable": False,
+                "transport": "tcp",
+                "host": "192.0.2.55",
+                "port": 443,
+                "error": "TimeoutError",
+            },
+        )
+        connection.commit()
+        events = diff.static_checks(connection, 1)
+        finding = next(
+            event for event in events
+            if event["asset_id"] == service_id and event["kind"] == "SERVICE_UNREACHABLE"
+        )
+        assert finding["severity"] == "medium"
+        assert len(finding["obs"]) == 1
+    finally:
+        connection.close()
