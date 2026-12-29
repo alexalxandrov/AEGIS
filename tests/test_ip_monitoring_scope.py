@@ -22,7 +22,7 @@ def test_ip_asset_scoped_passive_enrichment_does_not_touch_other_inventory_ips()
         seen = {}
 
         def capture(name):
-            def run(values):
+            def run(values, **kwargs):
                 seen[name] = list(values)
                 return []
             return run
