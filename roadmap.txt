@@ -222,4 +222,6 @@ PR #18 merged. GitHub Actions now verifies a fresh temporary SQLite database, `p
 
 ### Recovery documentation update (2026-12-29)
 
-Recovery Issue #5: 18/22 work items complete (81.8%); 8/8 repair acceptance checks complete. PR #19 reconciled concept/README/RUN with the current SQLite/local-first/no-Docker runtime. The separate AI.py-to-scheduler integration, notifications/digests and remaining gap-analysis work are still open; product roadmap remains 0/11 fully accepted phases.
+Recovery Issue #5: 18/22 work items complete (81.8%); 8/8 repair acceptance checks complete. PR #19 reconciled architecture docs; PR #20 integrated AI.py passive domain monitoring with the durable scheduler and added asset-scoped PTR filtering. IP/service/certificate cadence, notifications/digests and remaining gap-analysis work are still open; product roadmap remains 0/11 fully accepted phases.
+
+Recovery update: PR #20 merged AI.py's passive domain monitoring into the durable SQLite scheduler and disabled direct passive LLM collection. Asset-scoped DNS PTR enrichment is now limited to selected/linked IPs. This completes the domain integration portion only; Phase 5 remains partial until IP/service/certificate cadence, alert delivery and scheduled digests are implemented and validated.
