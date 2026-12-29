@@ -145,6 +145,35 @@ class EngineTest(unittest.TestCase):
         }))
         self.assertTrue(LegacyActiveTentacle.called)
 
+    def test_tentacle_evidence_metadata_updates_asset_confidence(self):
+        class ClassifiedTentacle(BaseTentacle):
+            name = "classified_confidence"
+            evidence_class = "dns_resolution"
+            evidence_confidence = 0.75
+            attribution_confidence = 0.3
+
+            def run(self, target):
+                return {"a_records": ["192.0.2.20"]}
+
+        self.engine.register_tentacle(
+            ClassifiedTentacle.name, ClassifiedTentacle
+        )
+        self.assertTrue(self.engine.run_step({
+            "tentacle": ClassifiedTentacle.name,
+            "target": "classified.example",
+        }))
+        row = self.engine.db.execute(
+            """SELECT a.existence_conf,a.attribution_conf,o.evidence_class,
+                      o.confidence,o.attribution_confidence
+               FROM asset a JOIN observation o ON o.asset_id=a.id
+               WHERE a.value='classified.example'"""
+        ).fetchone()
+        self.assertEqual(row["evidence_class"], "dns_resolution")
+        self.assertEqual(row["confidence"], 0.75)
+        self.assertEqual(row["attribution_confidence"], 0.3)
+        self.assertEqual(row["existence_conf"], 0.75)
+        self.assertEqual(row["attribution_conf"], 0.3)
+
     def test_add_finding_keeps_only_observations_from_its_asset(self):
         first_asset = self.engine.get_or_create_asset_id("one.example")
         second_asset = self.engine.get_or_create_asset_id("two.example")
