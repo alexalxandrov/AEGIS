@@ -17,6 +17,7 @@ MONITORING_CADENCES = {
     "standard": 86400,
 }
 MONITORING_PASSIVE_SOURCES = ["crt.sh", "dns", "email_policy"]
+MONITORING_IP_PASSIVE_SOURCES = ["dns", "local_ip2asn", "local_rir_stats", "local_geoip", "public_feeds"]
 MONITORING_ACTIVE_SOURCES = MONITORING_PASSIVE_SOURCES + ["http_tls", "crawler"]
 
 
@@ -157,7 +158,7 @@ def create_monitoring_schedule(
     mode: str = "passive",
     now: float | None = None,
 ) -> dict:
-    """Create or update a durable schedule for one explicitly selected domain asset."""
+    """Create or update a durable schedule for one explicitly selected domain or IP asset."""
     tier = str(cadence_tier or "").strip().lower()
     scan_mode = str(mode or "").strip().lower()
     if tier not in MONITORING_CADENCES:
@@ -170,8 +171,11 @@ def create_monitoring_schedule(
     ).fetchone()
     if asset is None:
         raise ValueError("asset not found in organization")
-    if asset["kind"] != "domain":
-        raise ValueError("per-asset monitoring currently supports domain assets only")
+    asset_kind = str(asset["kind"] or "").lower()
+    if asset_kind not in {"domain", "ip"}:
+        raise ValueError("per-asset monitoring currently supports domain and IP assets only")
+    if scan_mode == "active" and asset_kind != "domain":
+        raise ValueError("active monitoring currently supports domain assets only")
     if scan_mode == "active":
         try:
             scope.require_active(
@@ -188,6 +192,7 @@ def create_monitoring_schedule(
     interval_seconds = MONITORING_CADENCES[tier]
     source_names = (
         MONITORING_ACTIVE_SOURCES if scan_mode == "active"
+        else MONITORING_IP_PASSIVE_SOURCES if asset_kind == "ip"
         else MONITORING_PASSIVE_SOURCES
     )
     current = time.time() if now is None else float(now)
@@ -286,7 +291,7 @@ def dispatch_due_schedules(
                 source_names = json.loads(row["sources_json"] or "[]")
             except (TypeError, ValueError):
                 source_names = []
-            if row["asset_kind"] != "domain" or not source_names:
+            if row["asset_kind"] not in {"domain", "ip"} or not source_names:
                 c.execute(
                     "UPDATE monitoring_schedule SET enabled=0,updated=? WHERE id=?",
                     (current, row["id"]),

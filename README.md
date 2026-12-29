@@ -54,7 +54,7 @@ CLI и API используют единый durable pipeline `jobs → runner`:
 
 ## Единый AI-агент на Ollama
 
-`AI.py` и AI Analyst используют один runtime Ollama. При запуске агент ожидает доступности настроенной модели до 15 минут и прогревает её. Пассивный сбор `AI.py` выполняется через durable SQLite scheduler (`scan_run/scan_task`), а не прямыми вызовами сборщиков из LLM. `--interval` задаёт период AI-анализа; `--cadence-tier` задаёт cadence только для новых доменных расписаний. Существующие расписания, включая отключённые, не перезаписываются. Текущий scheduler поддерживает только домены; IP/service/certificate cadence остаётся открытой задачей.
+`AI.py` и AI Analyst используют один runtime Ollama. При запуске агент ожидает доступности настроенной модели до 15 минут и прогревает её. Пассивный сбор `AI.py` выполняется через durable SQLite scheduler (`scan_run/scan_task`), а не прямыми вызовами сборщиков из LLM. `--interval` задаёт период AI-анализа; `--cadence-tier` задаёт cadence только для новых доменных/IP расписаний. Существующие расписания, включая отключённые, не перезаписываются. Текущий scheduler поддерживает passive cadence для доменов и IP; active IP, service и certificate cadence остаются открытыми задачами.
 
 ~~~bash
 python3 AI.py --help
@@ -62,14 +62,14 @@ python3 AI.py --target example.org --once
 python3 AI.py --target example.org --cadence-tier high --interval 900
 ~~~
 
-Цели должны быть явно переданы оператором либо заранее иметь `VERIFIED` scope в локальной базе. Для доменной цели агент создаёт passive schedule, если его ещё нет; `--cadence-tier` влияет только на новые расписания. Ранее отключённые расписания не включаются автоматически. IP-цели пока не поддерживаются durable scheduler и выводятся как неподдерживаемые. Прямой passive tool из LLM отключён: сбор идёт через очередь. `--allow-active` добавляет отдельный активный инструмент, который всё равно требует `VERIFIED` scope и exclusions; он не меняет passive schedule.
+Цели должны быть явно переданы оператором либо заранее иметь `VERIFIED` scope в локальной базе. Для доменной или IP-цели агент создаёт passive schedule, если его ещё нет; `--cadence-tier` влияет только на новые расписания. Ранее отключённые расписания не включаются автоматически. Для IP используются PTR DNS, локальные ASN/RIR/GeoIP snapshots и public-feed correlation; активное IP-сканирование через расписание пока не поддерживается. Прямой passive tool из LLM отключён: сбор идёт через очередь. `--allow-active` добавляет отдельный активный инструмент, который всё равно требует `VERIFIED` scope и exclusions; он не меняет passive schedule.
 
 Параметры Ollama остаются в существующих переменных `OLLAMA_URL` и `AEGIS_MODEL`; файл конфигурации и адрес подключения не изменяются скриптом агента. При удалённом Ollama endpoint агент только подключается к нему и не запускает там процессы.
 All active HTTP metadata probes (including the legacy HTTP/TLS helpers) use HEAD-only requests. They do not read or persist page bodies, title text, favicon content, cookies or query strings; a 405 is recorded without GET fallback. Redirects are not followed automatically.
 
-## Persistent per-domain monitoring
+## Persistent per-asset monitoring
 
-The API can persist a monitoring schedule for one domain asset. Cadence tiers are `critical` (1 hour), `high` (6 hours) and `standard` (24 hours). Passive monitoring is the default and uses CT, DNS and email-policy metadata sources.
+The API can persist a monitoring schedule for one domain or IP asset. Cadence tiers are `critical` (1 hour), `high` (6 hours) and `standard` (24 hours). Passive domain monitoring uses CT, DNS and email-policy metadata. Passive IP monitoring uses PTR DNS, local IP-to-ASN/RIR/GeoIP snapshots and locally matched public reputation feeds.
 
 ~~~http
 POST /api/assets/{asset_id}/monitoring-schedule
@@ -78,9 +78,9 @@ Content-Type: application/json
 {"cadence_tier":"high","mode":"passive"}
 ~~~
 
-List schedules with `GET /api/orgs/{org_id}/monitoring-schedules`; remove one with `DELETE /api/assets/{asset_id}/monitoring-schedule`. Each due schedule creates a durable, asset-scoped `scan_run` and queue task in SQLite. The API process dispatches due jobs; overdue schedules are picked up after API restart. This durable per-asset scheduler is the canonical scheduled-scan path. The legacy-compatible `AI.py` command still offers an operator-requested interval loop for its explicitly supplied/verified targets; it is not yet a scheduler adapter and does not replace persisted per-asset schedules.
+List schedules with `GET /api/orgs/{org_id}/monitoring-schedules`; remove one with `DELETE /api/assets/{asset_id}/monitoring-schedule`. Each due schedule creates a durable, asset-scoped `scan_run` and queue task in SQLite. The API process dispatches due jobs; overdue schedules are picked up after API restart. This durable per-asset scheduler is the canonical scheduled-scan path. `AI.py` bootstraps missing passive schedules for explicit domain/IP targets and uses the same dispatcher and queue; its `--interval` controls AI analysis cadence, not scan cadence. Existing schedules are preserved.
 
-Active monitoring is explicit opt-in (`mode: "active"`) and can only be scheduled for an asset already marked `VERIFIED`. It adds HTTP/TLS metadata checks and the metadata-only HEAD crawler. The runner checks scope again at execution time; a later scope downgrade or exclusion blocks active probes. The current schedule MVP supports domain assets only. It does not yet send Telegram/e-mail/webhook alerts or scheduled digests.
+Active monitoring is explicit opt-in (`mode: "active"`) and can only be scheduled for an asset already marked `VERIFIED`. It adds HTTP/TLS metadata checks and the metadata-only HEAD crawler. The runner checks scope again at execution time; a later scope downgrade or exclusion blocks active probes. Passive schedules currently support domain and IP assets; active schedules remain domain-only. It does not yet send Telegram/e-mail/webhook alerts or scheduled digests.
 
 ## Certificate intelligence
 

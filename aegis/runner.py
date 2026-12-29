@@ -255,6 +255,38 @@ def _source_enabled(enabled_sources: set[str] | None, name: str) -> bool:
     return enabled_sources is None or name in enabled_sources
 
 
+def _inventory_asset_rows(
+    conn: sqlite3.Connection,
+    org_id: int,
+    kind: str,
+    asset_ids: list[int] | None,
+):
+    """Return inventory rows for a kind, respecting an optional asset-scoped run."""
+    if asset_ids is None:
+        return conn.execute(
+            """SELECT id,value FROM asset
+               WHERE org_id=? AND kind=?
+                 AND UPPER(COALESCE(scope,'CANDIDATE')) <> 'OUT_OF_SCOPE'
+               ORDER BY id""",
+            (org_id, kind),
+        ).fetchall()
+    selected = sorted({
+        int(value) for value in asset_ids
+        if isinstance(value, int) and not isinstance(value, bool) and value > 0
+    })
+    if not selected:
+        return []
+    placeholders = ",".join("?" for _ in selected)
+    return conn.execute(
+        f"""SELECT id,value FROM asset
+            WHERE org_id=? AND kind=?
+              AND UPPER(COALESCE(scope,'CANDIDATE')) <> 'OUT_OF_SCOPE'
+              AND id IN ({placeholders})
+            ORDER BY id""",
+        [org_id, kind, *selected],
+    ).fetchall()
+
+
 def _run_source_checks(
     conn: sqlite3.Connection,
     asset_id: int,
@@ -714,10 +746,7 @@ def run_org(
     # Local IP-to-ASN matching is an indexed SQLite lookup. No IP is
     # transmitted to a public service and no per-scan provider quota applies.
     if real_sources and _source_enabled(enabled_sources, "local_ip2asn"):
-        local_ip_rows = conn.execute(
-            "SELECT id,value FROM asset WHERE org_id=? AND kind='ip' AND UPPER(COALESCE(scope,'CANDIDATE')) <> 'OUT_OF_SCOPE' ORDER BY id",
-            (org_id,),
-        ).fetchall()
+        local_ip_rows = _inventory_asset_rows(conn, org_id, "ip", asset_ids)
         if not local_ip_rows:
             total_stats.setdefault("source_skipped", []).append("local_ip2asn")
         else:
@@ -758,10 +787,7 @@ def run_org(
     # Local RIR allocation data provides registry/country/status evidence
     # for every public inventory IP without per-address network requests.
     if real_sources and _source_enabled(enabled_sources, "local_rir_stats"):
-        rir_ip_rows = conn.execute(
-            "SELECT id,value FROM asset WHERE org_id=? AND kind='ip' AND UPPER(COALESCE(scope,'CANDIDATE')) <> 'OUT_OF_SCOPE' ORDER BY id",
-            (org_id,),
-        ).fetchall()
+        rir_ip_rows = _inventory_asset_rows(conn, org_id, "ip", asset_ids)
         if not rir_ip_rows:
             total_stats.setdefault("source_skipped", []).append("local_rir_stats")
         else:
@@ -799,10 +825,7 @@ def run_org(
     # Local DB-IP City Lite enrichment adds approximate country/region/city
     # and coordinates without sending inventory IPs to a geolocation API.
     if real_sources and _source_enabled(enabled_sources, "local_geoip"):
-        geo_ip_rows = conn.execute(
-            "SELECT id,value FROM asset WHERE org_id=? AND kind='ip' AND UPPER(COALESCE(scope,'CANDIDATE')) <> 'OUT_OF_SCOPE' ORDER BY id",
-            (org_id,),
-        ).fetchall()
+        geo_ip_rows = _inventory_asset_rows(conn, org_id, "ip", asset_ids)
         if not geo_ip_rows:
             total_stats.setdefault("source_skipped", []).append("local_geoip")
         else:
@@ -1065,10 +1088,7 @@ def run_org(
     # No-key IP reputation feeds are matched locally against the inventory.
     # Listed addresses are never contacted and matches remain intelligence hints.
     if real_sources and _source_enabled(enabled_sources, "public_feeds"):
-        ip_rows = conn.execute(
-            "SELECT id,value FROM asset WHERE org_id=? AND kind='ip' AND UPPER(COALESCE(scope,'CANDIDATE')) <> 'OUT_OF_SCOPE' ORDER BY id",
-            (org_id,),
-        ).fetchall()
+        ip_rows = _inventory_asset_rows(conn, org_id, "ip", asset_ids)
         if not ip_rows:
             total_stats.setdefault("source_skipped", []).append("public_feeds")
         else:

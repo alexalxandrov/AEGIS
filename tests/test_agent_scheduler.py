@@ -3,7 +3,7 @@ from __future__ import annotations
 import ipaddress
 
 from aegis import db, scope
-from aegis.agent import UnifiedOllamaAgent, _ensure_domain_monitoring_schedules
+from aegis.agent import UnifiedOllamaAgent, _ensure_monitoring_schedules
 
 
 class _Engine:
@@ -46,14 +46,14 @@ def _engine():
 def test_agent_creates_one_durable_domain_schedule_and_preserves_operator_settings():
     engine = _engine()
     try:
-        first = _ensure_domain_monitoring_schedules(
+        first = _ensure_monitoring_schedules(
             engine, ["example.com"], cadence_tier="high"
         )
         assert len(first["created"]) == 1
         assert first["created"][0]["cadence_tier"] == "high"
         assert first["created"][0]["mode"] == "passive"
 
-        second = _ensure_domain_monitoring_schedules(
+        second = _ensure_monitoring_schedules(
             engine, ["example.com"], cadence_tier="critical"
         )
         assert second["created"] == []
@@ -68,7 +68,7 @@ def test_agent_creates_one_durable_domain_schedule_and_preserves_operator_settin
         engine.db.close()
 
 
-def test_agent_does_not_reenable_disabled_or_schedule_out_of_scope_and_ip_assets():
+def test_agent_preserves_disabled_and_out_of_scope_state_while_scheduling_ip_assets():
     engine = _engine()
     try:
         disabled_id, _ = db.insert_asset(
@@ -89,20 +89,27 @@ def test_agent_does_not_reenable_disabled_or_schedule_out_of_scope_and_ip_assets
         )
         engine.db.commit()
 
-        result = _ensure_domain_monitoring_schedules(
+        result = _ensure_monitoring_schedules(
             engine,
             ["disabled.example", "excluded.example", "192.0.2.10"],
         )
-        assert result["created"] == []
+        assert len(result["created"]) == 1
+        assert result["created"][0]["mode"] == "passive"
         assert len(result["existing"]) == 1
         assert result["disabled"] == ["disabled.example"]
         assert result["out_of_scope"] == ["excluded.example"]
-        assert result["unsupported"] == [
-            {"target": "192.0.2.10", "kind": "ip"}
+        assert result["unsupported"] == []
+        ip_schedule = engine.db.execute(
+            """SELECT s.sources_json FROM monitoring_schedule s
+               JOIN asset a ON a.id=s.asset_id WHERE a.kind='ip'"""
+        ).fetchone()
+        import json
+        assert json.loads(ip_schedule["sources_json"]) == [
+            "dns", "local_ip2asn", "local_rir_stats", "local_geoip", "public_feeds"
         ]
         assert engine.db.execute(
             "SELECT COUNT(*) FROM monitoring_schedule"
-        ).fetchone()[0] == 1
+        ).fetchone()[0] == 2
     finally:
         engine.db.close()
 

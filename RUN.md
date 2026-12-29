@@ -256,9 +256,9 @@ Content-Type: application/json
 
 Просмотреть расписания организации: `GET /api/orgs/{org_id}/monitoring-schedules`. Удалить: `DELETE /api/assets/{asset_id}/monitoring-schedule`.
 
-Passive profile выполняет CT, DNS и email-policy сбор по выбранному домену. При asset-scoped run reverse-DNS PTR enrichment ограничен IP-адресами, явно выбранными или связанными с выбранным доменом через `resolves_to`; он не обходит весь IP inventory. Scheduler создаёт durable `scan_run`/queue job и сохраняет `next_run_at` в SQLite. API process dispatches due schedules; после перезапуска просроченные расписания подхватываются снова. `AI.py` теперь создаёт отсутствующие passive schedules для доменных целей и запускает тот же dispatcher/queue; прямой passive tool из LLM отключён. Существующие расписания и их enabled state не перезаписываются. `--interval` задаёт период AI-анализа, `--cadence-tier` — cadence только для новых доменных расписаний.
+Passive domain profile выполняет CT, DNS и email-policy сбор по выбранному домену. Passive IP profile выполняет PTR DNS, локальное IP-to-ASN/RIR/GeoIP обогащение и локальное сопоставление public reputation feeds по одному выбранному IP. При asset-scoped run reverse-DNS PTR enrichment ограничен IP-адресами, явно выбранными или связанными с выбранным доменом через `resolves_to`; он не обходит весь IP inventory. Scheduler создаёт durable `scan_run`/queue job и сохраняет `next_run_at` в SQLite. API process dispatches due schedules; после перезапуска просроченные расписания подхватываются снова. `AI.py` теперь создаёт отсутствующие passive schedules для доменных и IP-целей и запускает тот же dispatcher/queue; прямой passive tool из LLM отключён. Существующие расписания и их enabled state не перезаписываются. `--interval` задаёт период AI-анализа, `--cadence-tier` — cadence только для новых domain/IP расписаний.
 
-Active profile включается только явно через `{"cadence_tier":"critical","mode":"active"}` и доступен при текущем `VERIFIED` scope. Он добавляет HTTP/TLS metadata и metadata-only HEAD crawler. Scope и exclusions повторно проверяются непосредственно перед активными запросами; если scope позже изменён, active часть будет заблокирована. Этот MVP расписания пока ограничен доменными активами. Уведомления Telegram/e-mail/webhook и scheduled digest ещё не реализованы.
+Active profile включается только явно через `{"cadence_tier":"critical","mode":"active"}` и доступен при текущем `VERIFIED` scope. Он добавляет HTTP/TLS metadata и metadata-only HEAD crawler. Scope и exclusions повторно проверяются непосредственно перед активными запросами; если scope позже изменён, active часть будет заблокирована. Passive cadence поддерживает domain/IP; active cadence пока ограничен доменными активами. Уведомления Telegram/e-mail/webhook и scheduled digest ещё не реализованы.
 
 ## Сканирование
 
@@ -331,8 +331,8 @@ snapshots. Public feed health checks используют те же cache/TTL/ba
 модель до 15 минут и выполняет прогрев. Пассивные задания создаются и выполняются
 через durable SQLite scheduler и общую очередь AEGIS; прямой passive collection
 tool из LLM отключён. `--interval` управляет периодом AI-анализа, а `--cadence-tier`
-задаёт частоту только для новых доменных расписаний. Текущая реализация scheduler
-пока не поддерживает IP/service/certificate cadence. Модель получает только
+задаёт частоту только для новых domain/IP расписаний. Passive cadence поддерживает
+domain/IP; active IP, service и certificate cadence пока не реализованы. Модель получает только
 фиксированные инструменты AEGIS; произвольные shell, Python, SQL и файловые
 операции ей не предоставляются.
 
