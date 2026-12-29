@@ -238,7 +238,7 @@ def test_ip_monitoring_schedule_uses_passive_ip_sources_and_dispatches_one_asset
         assert json.loads(schedule["sources_json"]) == [
             "dns", "local_ip2asn", "local_rir_stats", "local_geoip", "public_feeds"
         ]
-        with pytest.raises(ValueError, match="domain assets only"):
+        with pytest.raises(ValueError, match="нужен VERIFIED"):
             jobs.create_monitoring_schedule(
                 conn, 1, ip_id, cadence_tier="critical", mode="active", now=4001
             )
