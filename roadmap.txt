@@ -39,6 +39,7 @@ PR #16 реализует единое исключение `OUT_OF_SCOPE` в pa
 ## PHASE 0 — Фундамент и проверка реальности (1–2 недели)
 
 - [x] Репозиторий, `python -m aegis init` + конфиг, логирование
+- [x] CI smoke-тест чистой инициализации: `python -m aegis init` в новом `AEGIS_DATA`, SQLite schema/integrity и default loopback `127.0.0.1` (Python 3.11/3.12); локальная clean-install и Ollama smoke на машине оператора остаются обязательными
 - [ ] **Проверка LLM на вашем железе:** какая модель запускается, скорость, качество на тестовом finding
 - [x] БД: `Organization`, `Seed`, `Asset`, `Observation`, `Edge`, `Finding`, `Task`, `SourceHealth`; базовая схема и миграции реализованы, есть тесты сохранения legacy-данных
 - [x] Durable SQLite task queue + per-domain schedule dispatcher; retry/backoff and lease recovery remain open
