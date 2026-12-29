@@ -798,6 +798,10 @@ def _match_sslbl(conn: sqlite3.Connection, org_id: int) -> dict[str, Any]:
             conn, org_id, "certificate", str(row["certificate_id"])
         ):
             continue
+        if _existing_asset_is_out_of_scope(
+            conn, org_id, "certificate_sha1", fingerprint
+        ):
+            continue
         asset_id = _asset(conn, org_id, "certificate", str(row["certificate_id"]))
         fingerprint_to_assets.setdefault(fingerprint, set()).add(asset_id)
     for row in conn.execute(
@@ -814,6 +818,10 @@ def _match_sslbl(conn: sqlite3.Connection, org_id: int) -> dict[str, Any]:
         fingerprint = str(details.get("fingerprint_sha1") or "").lower()
         sha256 = str(details.get("fingerprint_sha256") or "").lower()
         if fingerprint and sha256:
+            if _existing_asset_is_out_of_scope(
+                conn, org_id, "certificate_sha1", fingerprint
+            ):
+                continue
             certificate_value = "sha256:" + sha256
             if _existing_asset_is_out_of_scope(conn, org_id, "certificate", certificate_value):
                 continue
