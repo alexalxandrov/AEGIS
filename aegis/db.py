@@ -400,7 +400,10 @@ def _backup_before_migration(
     current_version = int(conn.execute("PRAGMA user_version").fetchone()[0])
     if current_version >= SCHEMA_VERSION:
         return None
-    backup_path = path.with_name(path.name + f".pre-v{SCHEMA_VERSION}.bak")
+    # Keep the historical pre-v1 name for databases whose user_version was
+    # never set; later upgrades retain the version they are upgrading from.
+    backup_version = max(1, current_version)
+    backup_path = path.with_name(path.name + f".pre-v{backup_version}.bak")
     if backup_path.exists():
         return backup_path
     backup_path.parent.mkdir(parents=True, exist_ok=True)
