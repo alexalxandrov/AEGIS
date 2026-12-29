@@ -3,7 +3,7 @@ from __future__ import annotations
 import datetime
 from unittest.mock import patch
 
-from aegis import db, diff, runner, scope, store
+from aegis import db, diff, runner, scope, sources, store
 from aegis.tentacles.service import check_tcp_endpoint
 
 
@@ -254,3 +254,18 @@ def test_unreachable_service_produces_an_evidence_backed_finding_event():
         assert len(finding["obs"]) == 1
     finally:
         connection.close()
+
+
+def test_source_registry_health_checks_do_not_probe_service_or_certificate_targets():
+    service_source = next(
+        item for item in sources.REGISTRY
+        if item["name"] == "TCP service reachability"
+    )
+    certificate_source = next(
+        item for item in sources.REGISTRY
+        if item["name"] == "Certificate expiry assessment"
+    )
+    service_ok, service_note = sources.check_source(service_source)
+    certificate_ok, certificate_note = sources.check_source(certificate_source)
+    assert service_ok and "no target connection" in service_note
+    assert certificate_ok and "no target connection" in certificate_note
