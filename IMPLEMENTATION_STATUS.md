@@ -433,7 +433,7 @@ PR #25 was merged as `4c7a868e8e8c7cdcbe1bd7be909b0fa5dc2bfc95`.
 
 ## Active IP monitoring scope fix (2026-12-29)
 
-PR #28 adds explicit active IP cadence through `network_scan`.
+PR #28 added explicit active IP cadence through `network_scan`.
 
 - Active schedules for IPs require `VERIFIED` scope at creation and re-check scope immediately before execution.
 - The active IP runner now filters to the exact IP IDs in `asset_ids`. A domain-scoped run can no longer fan out into unrelated organisation IP inventory.
