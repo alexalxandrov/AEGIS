@@ -1360,6 +1360,8 @@ def run_org(
                 ).fetchone()
                 evidence_ids = [int(observation["id"])] if observation else []
                 for hostname in hostnames:
+                    if _asset_is_out_of_scope(conn, org_id, "domain", hostname):
+                        continue
                     hostname_id, created = _insert_asset(
                         conn, org_id, "domain", hostname, scope="THIRD_PARTY"
                     )
