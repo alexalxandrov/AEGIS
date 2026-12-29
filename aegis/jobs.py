@@ -172,8 +172,16 @@ def create_monitoring_schedule(
         raise ValueError("asset not found in organization")
     if asset["kind"] != "domain":
         raise ValueError("per-asset monitoring currently supports domain assets only")
-    if scan_mode == "active" and asset["scope"] != scope.VERIFIED:
-        raise ValueError("active monitoring requires VERIFIED scope")
+    if scan_mode == "active":
+        try:
+            scope.require_active(
+                c,
+                int(asset_id),
+                ai_decision="monitoring_schedule",
+                action="schedule_active",
+            )
+        except scope.ScopeDenied as exc:
+            raise ValueError(f"active monitoring is not authorized: {exc}") from exc
 
     interval_seconds = MONITORING_CADENCES[tier]
     source_names = (
