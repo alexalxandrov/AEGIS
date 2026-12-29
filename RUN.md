@@ -233,6 +233,31 @@ asset observations, temporal graph и paginated certificate API:
 
 Crawler запускается только при явном выборе источника и после проверки `VERIFIED` scope. Он работает в режиме `HEAD-only`: URL обнаруживаются через same-origin sitemap, затем фиксируются HTTP status и ограниченный набор заголовков. HTML/body ресурсов, cookies, формы, авторизационные данные и query-параметры не скачиваются и не сохраняются. Если HEAD не поддерживается (например, 405), это записывается как результат; fallback на GET не выполняется. Redirect за пределы исходного origin не следует.
 
+## Постоянный мониторинг отдельных доменов
+
+API поддерживает SQLite-backed расписание для доменного актива. Cadence tiers:
+
+| Tier | Интервал |
+|---|---:|
+| `critical` | 1 час |
+| `high` | 6 часов |
+| `standard` | 24 часа |
+
+Создать или обновить пассивное расписание:
+
+~~~http
+POST /api/assets/{asset_id}/monitoring-schedule
+Content-Type: application/json
+
+{"cadence_tier":"high","mode":"passive"}
+~~~
+
+Просмотреть расписания организации: `GET /api/orgs/{org_id}/monitoring-schedules`. Удалить: `DELETE /api/assets/{asset_id}/monitoring-schedule`.
+
+Passive profile выполняет CT, DNS и email-policy сбор по выбранному домену, а не по всему inventory организации. Scheduler создаёт durable `scan_run`/queue job и сохраняет `next_run_at` в SQLite. API process dispatches due schedules; после перезапуска просроченные расписания подхватываются снова.
+
+Active profile включается только явно через `{"cadence_tier":"critical","mode":"active"}` и доступен при текущем `VERIFIED` scope. Он добавляет HTTP/TLS metadata и metadata-only HEAD crawler. Scope и exclusions повторно проверяются непосредственно перед активными запросами; если scope позже изменён, active часть будет заблокирована. Этот MVP расписания пока ограничен доменными активами. Уведомления Telegram/e-mail/webhook и scheduled digest ещё не реализованы.
+
 ## Сканирование
 
 `starter.py` и API используют один execution path: `jobs.create_run()` создаёт устойчивую запись сканирования, а `jobs.execute_run()` вызывает `runner.run_org()`, рассчитывает diff и сохраняет findings/change events. CLI исполняет job синхронно в foreground; API использует тот же job worker в фоне.

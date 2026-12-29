@@ -97,7 +97,8 @@
 
 ## PHASE 5 — Расписание, мониторинг, доставка (2 недели)
 
-- [ ] Каденции по типам проб и критичности активов
+- [x] MVP cadence per domain asset: `critical` 1h / `high` 6h / `standard` 24h; passive CT/DNS/email-policy, explicit VERIFIED-only active HTTP/TLS/HEAD crawler.
+- [ ] Extend cadence adapters to IP/service/certificate assets and additional source classes.
 - [ ] Генерация findings из изменений (правила)
 - [ ] Алерты: Telegram, e-mail (свой SMTP), webhook
 - [ ] Минимальный интерфейс: статус, изменения за сутки, карточка актива, чат

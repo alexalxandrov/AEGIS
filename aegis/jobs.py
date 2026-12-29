@@ -1,11 +1,23 @@
 """Фоновые сканы: статусы, стадии, отмена, устойчивость к перезапуску."""
 from __future__ import annotations
-import json, threading, time, traceback
-from . import db, runner, diff, sources
+import json, logging, os, threading, time, traceback
+from . import db, runner, diff, sources, scope
 
 _lock = threading.Lock()
 _threads: dict[int, threading.Thread] = {}
 _cancel: dict[int, bool] = {}
+_scheduler_lock = threading.Lock()
+_scheduler_stop = threading.Event()
+_scheduler_thread: threading.Thread | None = None
+log = logging.getLogger("aegis.jobs")
+
+MONITORING_CADENCES = {
+    "critical": 3600,
+    "high": 21600,
+    "standard": 86400,
+}
+MONITORING_PASSIVE_SOURCES = ["crt.sh", "dns", "email_policy"]
+MONITORING_ACTIVE_SOURCES = MONITORING_PASSIVE_SOURCES + ["http_tls", "crawler"]
 
 
 def _conn():
@@ -71,7 +83,11 @@ def _run_dict(r):
     return d
 
 
-def create_run(c, org_id, mode="passive", source_names=None, limit=300, brute=False, wayback=False, hours=48):
+def create_run(
+    c, org_id, mode="passive", source_names=None, limit=300,
+    brute=False, wayback=False, hours=48, asset_ids=None,
+    monitoring_schedule_id=None, commit=True,
+):
     if mode not in ("passive", "active", "full"):
         raise ValueError("mode must be passive|active|full")
     if brute and mode not in ("active", "full"):
@@ -100,7 +116,16 @@ def create_run(c, org_id, mode="passive", source_names=None, limit=300, brute=Fa
         "brute": brute,
         "hours": hours,
     }
-    db.enqueue(c, "scan", payload, run_id=run_id)
+    if asset_ids is not None:
+        payload["asset_ids"] = sorted({
+            int(value) for value in asset_ids
+            if isinstance(value, int) and not isinstance(value, bool) and value > 0
+        })
+    if monitoring_schedule_id is not None:
+        payload["monitoring_schedule_id"] = int(monitoring_schedule_id)
+    db.enqueue(c, "scan", payload, run_id=run_id, commit=False)
+    if commit:
+        c.commit()
     return run_id
 
 
@@ -121,6 +146,228 @@ def _default_sources(mode):
     """Backward-compatible alias for the canonical scan source profile."""
     return default_sources(mode)
 
+
+
+def create_monitoring_schedule(
+    c,
+    org_id: int,
+    asset_id: int,
+    *,
+    cadence_tier: str = "standard",
+    mode: str = "passive",
+    now: float | None = None,
+) -> dict:
+    """Create or update a durable schedule for one explicitly selected domain asset."""
+    tier = str(cadence_tier or "").strip().lower()
+    scan_mode = str(mode or "").strip().lower()
+    if tier not in MONITORING_CADENCES:
+        raise ValueError("cadence_tier must be critical, high or standard")
+    if scan_mode not in {"passive", "active"}:
+        raise ValueError("monitoring mode must be passive or active")
+    asset = c.execute(
+        "SELECT id,org_id,kind,value,scope FROM asset WHERE id=? AND org_id=?",
+        (int(asset_id), int(org_id)),
+    ).fetchone()
+    if asset is None:
+        raise ValueError("asset not found in organization")
+    if asset["kind"] != "domain":
+        raise ValueError("per-asset monitoring currently supports domain assets only")
+    if scan_mode == "active":
+        try:
+            scope.require_active(
+                c,
+                int(asset_id),
+                ai_decision="monitoring_schedule",
+                action="schedule_active",
+            )
+        except scope.ScopeDenied as exc:
+            # Persist the denied scheduling attempt in the caller's audit log.
+            c.commit()
+            raise ValueError(f"active monitoring is not authorized: {exc}") from exc
+
+    interval_seconds = MONITORING_CADENCES[tier]
+    source_names = (
+        MONITORING_ACTIVE_SOURCES if scan_mode == "active"
+        else MONITORING_PASSIVE_SOURCES
+    )
+    current = time.time() if now is None else float(now)
+    c.execute(
+        """INSERT INTO monitoring_schedule(
+               org_id,asset_id,cadence_tier,interval_seconds,mode,sources_json,
+               enabled,next_run_at,last_scheduled_at,last_run_id,created,updated
+           ) VALUES(?,?,?,?,?,?,1,?,NULL,NULL,?,?)
+           ON CONFLICT(asset_id) DO UPDATE SET
+               org_id=excluded.org_id,
+               cadence_tier=excluded.cadence_tier,
+               interval_seconds=excluded.interval_seconds,
+               mode=excluded.mode,
+               sources_json=excluded.sources_json,
+               enabled=1,
+               next_run_at=excluded.next_run_at,
+               last_scheduled_at=NULL,
+               last_run_id=NULL,
+               updated=excluded.updated""",
+        (
+            int(org_id), int(asset_id), tier, interval_seconds, scan_mode,
+            json.dumps(source_names), current, current, current,
+        ),
+    )
+    c.commit()
+    row = c.execute(
+        "SELECT * FROM monitoring_schedule WHERE asset_id=?", (int(asset_id),)
+    ).fetchone()
+    return dict(row)
+
+
+def list_monitoring_schedules(c, org_id: int) -> list[dict]:
+    rows = c.execute(
+        """SELECT s.*,a.kind asset_kind,a.value asset_value,a.scope asset_scope,
+                  r.status last_run_status,r.stage last_run_stage,r.finished last_run_finished
+           FROM monitoring_schedule s
+           JOIN asset a ON a.id=s.asset_id AND a.org_id=s.org_id
+           LEFT JOIN scan_run r ON r.id=s.last_run_id
+           WHERE s.org_id=? ORDER BY s.id""",
+        (int(org_id),),
+    ).fetchall()
+    result = []
+    for row in rows:
+        item = dict(row)
+        try:
+            item["sources"] = json.loads(item.pop("sources_json") or "[]")
+        except (TypeError, ValueError):
+            item["sources"] = []
+        result.append(item)
+    return result
+
+
+def delete_monitoring_schedule(c, asset_id: int, org_id: int | None = None) -> bool:
+    if org_id is None:
+        changed = c.execute(
+            "DELETE FROM monitoring_schedule WHERE asset_id=?", (int(asset_id),)
+        ).rowcount
+    else:
+        changed = c.execute(
+            "DELETE FROM monitoring_schedule WHERE asset_id=? AND org_id=?",
+            (int(asset_id), int(org_id)),
+        ).rowcount
+    if changed:
+        c.commit()
+    return bool(changed)
+
+
+def dispatch_due_schedules(
+    c=None, *, now: float | None = None, limit: int = 25
+) -> list[int]:
+    """Atomically turn due schedules into durable scan jobs, without duplicate dispatch."""
+    own = c is None
+    if own:
+        c = _conn()
+    current = time.time() if now is None else float(now)
+    scheduled_run_ids: list[int] = []
+    try:
+        c.execute("BEGIN IMMEDIATE")
+        rows = c.execute(
+            """SELECT s.*,a.kind asset_kind,a.scope asset_scope
+               FROM monitoring_schedule s
+               JOIN asset a ON a.id=s.asset_id AND a.org_id=s.org_id
+               WHERE s.enabled=1 AND s.next_run_at<=?
+                 AND (
+                     s.last_run_id IS NULL
+                     OR NOT EXISTS (
+                         SELECT 1 FROM scan_run r
+                         WHERE r.id=s.last_run_id AND r.status IN ('queued','running')
+                     )
+                 )
+               ORDER BY s.next_run_at,s.id LIMIT ?""",
+            (current, max(1, min(int(limit), 250))),
+        ).fetchall()
+        for row in rows:
+            try:
+                source_names = json.loads(row["sources_json"] or "[]")
+            except (TypeError, ValueError):
+                source_names = []
+            if row["asset_kind"] != "domain" or not source_names:
+                c.execute(
+                    "UPDATE monitoring_schedule SET enabled=0,updated=? WHERE id=?",
+                    (current, row["id"]),
+                )
+                continue
+            run_id = create_run(
+                c,
+                row["org_id"],
+                mode=row["mode"],
+                source_names=source_names,
+                limit=300,
+                brute=False,
+                wayback=False,
+                hours=max(1.0, float(row["interval_seconds"]) / 3600.0),
+                asset_ids=[int(row["asset_id"])],
+                monitoring_schedule_id=int(row["id"]),
+                commit=False,
+            )
+            next_run = current + max(3600, int(row["interval_seconds"]))
+            c.execute(
+                """UPDATE monitoring_schedule
+                   SET next_run_at=?,last_scheduled_at=?,last_run_id=?,updated=?
+                   WHERE id=? AND enabled=1 AND next_run_at<=?""",
+                (next_run, current, run_id, current, row["id"], current),
+            )
+            scheduled_run_ids.append(int(run_id))
+        c.commit()
+    except Exception:
+        c.rollback()
+        raise
+    finally:
+        if own:
+            c.close()
+
+    for run_id in scheduled_run_ids:
+        start_run_async(run_id)
+    return scheduled_run_ids
+
+
+def _scheduler_loop(poll_seconds: float) -> None:
+    while not _scheduler_stop.wait(poll_seconds):
+        try:
+            dispatch_due_schedules()
+            kick_queued()
+        except Exception:
+            log.exception("monitoring_scheduler_tick_failed")
+
+
+def start_scheduler(poll_seconds: float = 15.0) -> bool:
+    """Start the in-process durable schedule dispatcher once per process."""
+    global _scheduler_thread
+    interval = max(1.0, min(float(poll_seconds), 300.0))
+    with _scheduler_lock:
+        if _scheduler_thread is not None and _scheduler_thread.is_alive():
+            return False
+        _scheduler_stop.clear()
+        _scheduler_thread = threading.Thread(
+            target=_scheduler_loop,
+            args=(interval,),
+            name="aegis-monitoring-scheduler",
+            daemon=True,
+        )
+        _scheduler_thread.start()
+        log.info("monitoring_scheduler_started poll_seconds=%.1f", interval)
+        return True
+
+
+def stop_scheduler(timeout: float = 5.0) -> None:
+    """Stop the scheduler thread during application shutdown."""
+    global _scheduler_thread
+    with _scheduler_lock:
+        thread = _scheduler_thread
+        if thread is None:
+            return
+        _scheduler_stop.set()
+    if thread is not threading.current_thread():
+        thread.join(max(0.1, float(timeout)))
+    with _scheduler_lock:
+        if _scheduler_thread is thread and not thread.is_alive():
+            _scheduler_thread = None
+            log.info("monitoring_scheduler_stopped")
 
 def request_cancel(c, run_id):
     r = c.execute("SELECT status FROM scan_run WHERE id=?", (run_id,)).fetchone()
@@ -224,6 +471,24 @@ def execute_run(run_id: int):
         limit = int(payload.get("limit", 300))
         brute = bool(payload.get("brute", False) or "dns_brute" in srcs)
         hours = float(payload.get("hours", 48))
+        raw_asset_ids = payload.get("asset_ids")
+        asset_ids = None
+        if raw_asset_ids is not None:
+            if not isinstance(raw_asset_ids, list) or not raw_asset_ids:
+                raise ValueError("asset_ids must be a non-empty JSON array")
+            asset_ids = sorted({
+                int(value) for value in raw_asset_ids
+                if isinstance(value, int) and not isinstance(value, bool) and value > 0
+            })
+            if not asset_ids or len(asset_ids) != len(raw_asset_ids):
+                raise ValueError("asset_ids must contain unique positive integers")
+            placeholders = ",".join("?" for _ in asset_ids)
+            count = c.execute(
+                f"SELECT COUNT(*) FROM asset WHERE org_id=? AND id IN ({placeholders})",
+                [run["org_id"], *asset_ids],
+            ).fetchone()[0]
+            if int(count) != len(asset_ids):
+                raise ValueError("one or more scan target assets do not belong to the organization")
 
         org = c.execute("SELECT name FROM organization WHERE id=?", (run["org_id"],)).fetchone()
         if not org:
@@ -267,6 +532,7 @@ def execute_run(run_id: int):
                         wb=False,
                         real_sources=True,
                         enabled_sources=set(srcs),
+                        asset_ids=asset_ids,
                     )
                     stats["runner"] = st
                     source_errors = st.get("source_errors", [])
@@ -317,6 +583,7 @@ def execute_run(run_id: int):
                         real_sources=True,
                         limit=limit,
                         enabled_sources=set(active_sources),
+                        asset_ids=asset_ids,
                     )
                     stats["probe"] = st
                     active_errors = st.get("source_errors", [])
@@ -388,6 +655,12 @@ def execute_run(run_id: int):
 
             _set_stage(c, run_id, "diff_risk", message="computing changes & findings")
             events = diff.compute(c, run["org_id"], time.time() - hours * 3600)
+            if asset_ids is not None:
+                selected_asset_ids = set(asset_ids)
+                events = [
+                    event for event in events
+                    if int(event.get("asset_id") or 0) in selected_asset_ids
+                ]
             new = diff.save(c, events)
             stats["findings_new"] = len(new)
             for event in events:

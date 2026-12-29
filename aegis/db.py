@@ -119,6 +119,23 @@ CREATE TABLE IF NOT EXISTS risk_assessment (
     finding_id INTEGER, score REAL NOT NULL, level TEXT NOT NULL,
     rationale TEXT, factors_json TEXT, created REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS monitoring_schedule (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    org_id INTEGER NOT NULL,
+    asset_id INTEGER NOT NULL UNIQUE,
+    cadence_tier TEXT NOT NULL DEFAULT 'standard',
+    interval_seconds INTEGER NOT NULL,
+    mode TEXT NOT NULL DEFAULT 'passive',
+    sources_json TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    next_run_at REAL NOT NULL,
+    last_scheduled_at REAL,
+    last_run_id INTEGER,
+    created REAL NOT NULL,
+    updated REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_monitoring_schedule_due
+    ON monitoring_schedule(enabled,next_run_at,id);
 """
 
 def _table_exists(conn: sqlite3.Connection, name: str) -> bool:
@@ -511,7 +528,7 @@ def insert_observation(
 
 def enqueue(
     conn: sqlite3.Connection, kind: str, payload: Any = None,
-    run_after: float = 0, run_id: int | None = None,
+    run_after: float = 0, run_id: int | None = None, *, commit: bool = True,
 ) -> int:
     cur = conn.execute(
         """INSERT INTO task(kind,payload,status,run_id,run_after,attempts,created)
@@ -519,7 +536,8 @@ def enqueue(
         (kind, json.dumps(payload or {}, ensure_ascii=False, default=str),
          run_id, run_after, time.time()),
     )
-    conn.commit()
+    if commit:
+        conn.commit()
     return int(cur.lastrowid)
 
 

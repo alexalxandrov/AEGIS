@@ -52,6 +52,11 @@ class ScanCreate(BaseModel):
     hours: float = Field(default=48, ge=1, le=8760)
 
 
+class MonitoringScheduleCreate(BaseModel):
+    cadence_tier: str = "standard"
+    mode: str = "passive"
+
+
 class ExclusionCreate(BaseModel):
     kind: str = Field(default="domain", min_length=1, max_length=16)
     pattern: str = Field(min_length=1, max_length=255)
@@ -152,9 +157,13 @@ def create_app() -> FastAPI:
             # Resume durable runs that were queued but not yet started before
             # the previous process exited. In-flight runs are marked interrupted.
             jobs.kick_queued(connection)
+            jobs.start_scheduler()
         finally:
             connection.close()
-        yield
+        try:
+            yield
+        finally:
+            jobs.stop_scheduler()
 
     app = FastAPI(
         title="AEGIS",
@@ -894,6 +903,42 @@ def create_app() -> FastAPI:
         connection.commit()
         jobs.start_run_async(run_id)
         return jobs.get_run(connection, run_id)
+
+    @app.get("/api/orgs/{org_id}/monitoring-schedules")
+    def list_monitoring_schedules_route(org_id: int, connection=Depends(get_db)):
+        _org_or_404(connection, org_id)
+        return jobs.list_monitoring_schedules(connection, org_id)
+
+    @app.post("/api/assets/{asset_id}/monitoring-schedule", status_code=201)
+    def upsert_monitoring_schedule(
+        asset_id: int,
+        payload: MonitoringScheduleCreate,
+        connection=Depends(get_db),
+    ):
+        asset = _asset_or_404(connection, asset_id)
+        try:
+            jobs.create_monitoring_schedule(
+                connection,
+                int(asset["org_id"]),
+                asset_id,
+                cadence_tier=payload.cadence_tier,
+                mode=payload.mode,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
+        return next(
+            item for item in jobs.list_monitoring_schedules(connection, int(asset["org_id"]))
+            if int(item["asset_id"]) == asset_id
+        )
+
+    @app.delete("/api/assets/{asset_id}/monitoring-schedule")
+    def remove_monitoring_schedule(asset_id: int, connection=Depends(get_db)):
+        asset = _asset_or_404(connection, asset_id)
+        if not jobs.delete_monitoring_schedule(
+            connection, asset_id, int(asset["org_id"])
+        ):
+            raise HTTPException(status_code=404, detail="Monitoring schedule not found")
+        return {"deleted": True, "asset_id": asset_id}
 
     @app.get("/api/scans/{run_id}")
     def get_scan(run_id: int, connection=Depends(get_db)):
