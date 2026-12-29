@@ -221,3 +221,43 @@ def test_monitoring_schedule_api_enforces_scope_and_supports_crud():
     finally:
         config.DB_PATH = old_db_path
         config.DATA_DIR = old_data_dir
+
+
+def test_ip_monitoring_schedule_uses_passive_ip_sources_and_dispatches_one_asset():
+    conn, _, _ = _memory_inventory()
+    try:
+        ip_id, _ = db.insert_asset(
+            conn, 1, "ip", "8.8.8.8", scope.CANDIDATE
+        )
+        conn.commit()
+
+        schedule = jobs.create_monitoring_schedule(
+            conn, 1, ip_id, cadence_tier="high", mode="passive", now=4000
+        )
+        assert schedule["interval_seconds"] == 21600
+        assert json.loads(schedule["sources_json"]) == [
+            "dns", "local_ip2asn", "local_rir_stats", "local_geoip", "public_feeds"
+        ]
+        with pytest.raises(ValueError, match="domain assets only"):
+            jobs.create_monitoring_schedule(
+                conn, 1, ip_id, cadence_tier="critical", mode="active", now=4001
+            )
+
+        with patch("aegis.jobs.start_run_async") as start:
+            run_ids = jobs.dispatch_due_schedules(conn, now=4002)
+        assert len(run_ids) == 1
+        start.assert_called_once_with(run_ids[0])
+        run = jobs.get_run(conn, run_ids[0])
+        assert run["mode"] == "passive"
+        assert run["sources"] == [
+            "dns", "local_ip2asn", "local_rir_stats", "local_geoip", "public_feeds"
+        ]
+        payload = json.loads(
+            conn.execute(
+                "SELECT payload FROM task WHERE run_id=? AND kind='scan'",
+                (run_ids[0],),
+            ).fetchone()["payload"]
+        )
+        assert payload["asset_ids"] == [ip_id]
+    finally:
+        conn.close()
