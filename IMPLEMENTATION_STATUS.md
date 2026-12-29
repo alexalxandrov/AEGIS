@@ -330,8 +330,8 @@ Known boundaries: PR #20 unified the AI.py passive domain cycle with the durable
 ## Roadmap phase-count record (2026-12-29)
 
 - Formal roadmap phases closed: **0/11**. Each phase has implemented components, but none has passed every phase-level acceptance criterion and its required operational validation.
-- Recovery checklist in GitHub Issue #5: **19/22** work items complete (86.4%); **8/8** recovery acceptance checks complete (100%). These are repair-plan figures, not product-completion percentages.
-- Phase 5 is partial: the merged scheduler supports passive domain/IP cadence, and PR #25 added an opt-in notification outbox with Telegram/email/HTTPS webhook delivery and scheduled deterministic digests. Active IP, service/certificate cadence, UI and a week-long unattended test remain open.
+- Recovery checklist in GitHub Issue #5: **21/22** work items complete (95.5%); **8/8** recovery acceptance checks complete (100%). These are repair-plan figures, not product-completion percentages.
+- Phase 5 is partial: the merged scheduler supports passive and active domain/IP cadence; PR #25 added opt-in Telegram/email/HTTPS webhook delivery and scheduled deterministic digests. Service/certificate cadence, notification UI and week-long unattended validation remain open.
 - CI for merged PRs #6–#12 passed Python 3.11/3.12 tests, compileall and frontend build. Clean install, operator-host Ollama lifecycle and controlled real-network smoke checks remain unverified.
 
 See `roadmap.txt → Фиксация прогресса на 2026-12-29` for the per-phase breakdown.
@@ -377,14 +377,14 @@ This validates the reproducible fresh SQLite + local API startup path in CI. It 
 
 ## Architecture documentation reconciliation (2026-12-29)
 
-The concept, README and run guide distinguish the current implementation from historical architecture proposals: SQLite/local-first/no Docker; `VERIFIED` for active work; `OUT_OF_SCOPE` excluded from all collection; durable per-domain scheduling through `aegis.jobs`. PR #20/#21 routed AI.py passive domain/IP monitoring through the durable dispatcher; PR #25 added opt-in alert delivery and scheduled digests. Active IP/service/certificate cadence remains open.
+The concept, README and run guide distinguish the current implementation from historical architecture proposals: SQLite/local-first/no Docker; `VERIFIED` for active work; `OUT_OF_SCOPE` excluded from all collection; durable per-domain scheduling through `aegis.jobs`. PR #20/#21 routed AI.py passive domain/IP monitoring through the durable dispatcher; PR #25 added opt-in alert delivery and scheduled digests; PR #28 added VERIFIED-only active IP cadence with exact asset filtering. Service/certificate cadence remains open pending a canonical parent-asset contract.
 
 ## Recovery checklist update (2026-12-29)
 
 - PR #17: passive `OUT_OF_SCOPE` enforcement in generic Engine and unified Runner; regression tests and CI passed.
 - PR #18: fresh SQLite install and loopback API health smoke test in CI without Docker; Python tests, compileall and frontend build passed.
 - PR #19: concept/README/RUN/implementation status reconciled with SQLite/local-first/no-Docker architecture and current scheduler boundaries.
-- Recovery issue #5 now records 19/22 work items complete (86.4%) and 8/8 repair acceptance criteria complete. The remaining four work items are separate follow-up scope decisions/implementations, not hidden product-phase completions.
+- Recovery issue #5 now records 21/22 work items complete (95.5%) and 8/8 repair acceptance criteria complete. The remaining four work items are separate follow-up scope decisions/implementations, not hidden product-phase completions.
 
 ## AI scheduler integration (2026-12-29)
 
@@ -395,7 +395,7 @@ PR #20 was merged as `b6a9f46aad7eddfd4ec06b24738468668602bfd0`.
 - Direct passive collection from the LLM is disabled in scheduler mode; the AI loop analyzes evidence while durable workers perform collection.
 - Asset-scoped DNS runs now limit PTR enrichment to selected IP assets and IPs linked to selected domains through `resolves_to`, with regression coverage.
 - The new tests, Python 3.11/3.12 suites, compileall and frontend production build passed in CI workflows #1180 and #341.
-- PR #21 subsequently added passive IP cadence and exact inventory filtering for IP enrichment. Remaining boundary: active IP plus service/certificate cadence is still incomplete, so recovery Issue #5 remains at 19/22.
+- PR #21 subsequently added passive IP cadence and exact inventory filtering for IP enrichment. Remaining boundary at that milestone: active IP plus service/certificate cadence was incomplete. PR #28 subsequently added active IP cadence; service/certificate cadence remains open and recovery Issue #5 is now 21/22.
 
 ## Passive IP monitoring (2026-12-29)
 
