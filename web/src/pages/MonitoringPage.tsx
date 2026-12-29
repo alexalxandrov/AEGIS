@@ -8,7 +8,35 @@ import { formatTs, severityColor } from "../lib/utils";
 export function MonitoringPage() {
   const { orgId } = useRequireOrg();
   const [hours, setHours] = useState(168);
+  const [selectedAssetId, setSelectedAssetId] = useState("");
+  const [cadenceTier, setCadenceTier] = useState("standard");
+  const [scheduleMode, setScheduleMode] = useState("passive");
   const qc = useQueryClient();
+  const assets = useQuery({
+    queryKey: ["monitoring-assets", orgId],
+    queryFn: () => api.listAssets(orgId, { page: 1, page_size: 250, sort: "kind", order: "asc" }),
+  });
+  const schedules = useQuery({
+    queryKey: ["monitoring-schedules", orgId],
+    queryFn: () => api.listMonitoringSchedules(orgId),
+    refetchInterval: 30000,
+  });
+  const selectedAsset = assets.data?.items.find((asset) => asset.id === Number(selectedAssetId));
+  const endpointSchedule = selectedAsset?.kind === "service" || selectedAsset?.kind === "certificate";
+  const createSchedule = useMutation({
+    mutationFn: () => api.createMonitoringSchedule(Number(selectedAssetId), {
+      cadence_tier: cadenceTier,
+      mode: endpointSchedule ? "active" : scheduleMode,
+    }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["monitoring-schedules", orgId] });
+      qc.invalidateQueries({ queryKey: ["monitoring-assets", orgId] });
+    },
+  });
+  const deleteSchedule = useMutation({
+    mutationFn: (assetId: number) => api.deleteMonitoringSchedule(assetId),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["monitoring-schedules", orgId] }),
+  });
   const events = useQuery({
     queryKey: ["changes", orgId, hours],
     queryFn: () => api.changes(orgId, hours),
@@ -44,6 +72,82 @@ export function MonitoringPage() {
       </div>
       {baseline.isSuccess && <p className="text-xs text-accent">Baseline saved. Findings updated: {baseline.data.baselined}</p>}
       {baseline.isError && <p className="text-xs text-red-400">Could not save baseline.</p>}
+      <section className="panel p-4 space-y-3">
+        <div>
+          <h2 className="text-base font-semibold">Scheduled monitoring</h2>
+          <p className="text-sm text-[var(--text-muted)]">
+            Schedules are durable. Active service and certificate checks require both the service and its parent IP to be VERIFIED.
+          </p>
+        </div>
+        <div className="grid gap-2 md:grid-cols-[minmax(0,2fr)_1fr_1fr_auto]">
+          <select
+            className="input"
+            value={selectedAssetId}
+            onChange={(event) => {
+              const value = event.target.value;
+              setSelectedAssetId(value);
+              const asset = assets.data?.items.find((item) => item.id === Number(value));
+              if (asset?.kind === "service" || asset?.kind === "certificate") setScheduleMode("active");
+            }}
+          >
+            <option value="">Choose an asset…</option>
+            {assets.data?.items.map((asset) => (
+              <option key={asset.id} value={asset.id}>
+                {asset.kind} · {asset.value} · {asset.scope}
+              </option>
+            ))}
+          </select>
+          <select className="input" value={cadenceTier} onChange={(event) => setCadenceTier(event.target.value)}>
+            <option value="critical">Critical · 1 hour</option>
+            <option value="high">High · 6 hours</option>
+            <option value="standard">Standard · 24 hours</option>
+          </select>
+          <select
+            className="input"
+            value={endpointSchedule ? "active" : scheduleMode}
+            disabled={endpointSchedule}
+            onChange={(event) => setScheduleMode(event.target.value)}
+          >
+            <option value="passive">Passive</option>
+            <option value="active">Active</option>
+          </select>
+          <button
+            className="btn-primary"
+            type="button"
+            disabled={!selectedAssetId || createSchedule.isPending}
+            onClick={() => createSchedule.mutate()}
+          >
+            {createSchedule.isPending ? "Saving…" : "Create"}
+          </button>
+        </div>
+        {assets.isError && <p className="text-sm text-red-400">Could not load assets for scheduling.</p>}
+        {createSchedule.isError && <p className="text-sm text-red-400">{createSchedule.error.message}</p>}
+        {createSchedule.isSuccess && <p className="text-sm text-accent">Schedule saved.</p>}
+        {schedules.isLoading && <Skeleton className="h-20" />}
+        {schedules.isError && <ErrorState message="Could not load schedules" onRetry={() => schedules.refetch()} />}
+        {schedules.data?.length === 0 && <p className="text-sm text-[var(--text-muted)]">No schedules configured.</p>}
+        {schedules.data?.map((schedule) => (
+          <div key={schedule.id} className="flex flex-wrap items-center gap-3 border-t border-[var(--border)] pt-3">
+            <Badge>{schedule.asset_kind}</Badge>
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-mono break-all">{schedule.asset_value}</p>
+              <p className="text-xs text-[var(--text-muted)]">
+                {schedule.cadence_tier} · {schedule.mode} · next {formatTs(schedule.next_run_at)}
+                {schedule.last_run_status ? ` · last run: ${schedule.last_run_status}` : ""}
+              </p>
+            </div>
+            <button
+              className="btn-ghost"
+              type="button"
+              disabled={deleteSchedule.isPending}
+              onClick={() => deleteSchedule.mutate(schedule.asset_id)}
+            >
+              Remove
+            </button>
+          </div>
+        ))}
+        {deleteSchedule.isError && <p className="text-sm text-red-400">{deleteSchedule.error.message}</p>}
+      </section>
       <div className="grid md:grid-cols-3 gap-3">
         <div className="panel p-4"><p className="label">Recorded changes</p><p className="text-2xl font-semibold tabular-nums">{events.data?.total ?? "—"}</p></div>
         <div className="panel p-4"><p className="label">Current differences</p><p className="text-2xl font-semibold tabular-nums">{changes.data?.count ?? "—"}</p></div>
