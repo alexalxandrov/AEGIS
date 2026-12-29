@@ -19,6 +19,7 @@ MONITORING_CADENCES = {
 MONITORING_PASSIVE_SOURCES = ["crt.sh", "dns", "email_policy"]
 MONITORING_IP_PASSIVE_SOURCES = ["dns", "local_ip2asn", "local_rir_stats", "local_geoip", "public_feeds"]
 MONITORING_ACTIVE_SOURCES = MONITORING_PASSIVE_SOURCES + ["http_tls", "crawler"]
+MONITORING_IP_ACTIVE_SOURCES = ["network_scan"]
 
 
 def _conn():
@@ -174,8 +175,6 @@ def create_monitoring_schedule(
     asset_kind = str(asset["kind"] or "").lower()
     if asset_kind not in {"domain", "ip"}:
         raise ValueError("per-asset monitoring currently supports domain and IP assets only")
-    if scan_mode == "active" and asset_kind != "domain":
-        raise ValueError("active monitoring currently supports domain assets only")
     if scan_mode == "active":
         try:
             scope.require_active(
@@ -191,7 +190,7 @@ def create_monitoring_schedule(
 
     interval_seconds = MONITORING_CADENCES[tier]
     source_names = (
-        MONITORING_ACTIVE_SOURCES if scan_mode == "active"
+        (MONITORING_IP_ACTIVE_SOURCES if asset_kind == "ip" else MONITORING_ACTIVE_SOURCES) if scan_mode == "active"
         else MONITORING_IP_PASSIVE_SOURCES if asset_kind == "ip"
         else MONITORING_PASSIVE_SOURCES
     )

@@ -18,7 +18,7 @@
 | 2 — активная разведка | Частично | TLS/HTTP, bounded network scan, DNS brute opt-in, metadata-only HEAD crawler | Controlled-lab validation и оставшиеся активные адаптеры |
 | 3 — граф и история | Частично | Observation history, edges, change events, diff | Полноценные temporal graph queries, as-of snapshots и diff произвольных дат |
 | 4 — AI Analyst | Частично | Ollama agent, read-only tools, organisation-scoped IDs/citations, untrusted evidence handling | Claim-level grounding, факт/гипотеза с детерминированной проверкой, расширенные adversarial tests и local Ollama smoke test |
-| 5 — мониторинг и доставка | Частично | Passive domain/IP cadence: 1h/6h/24h, durable asset-scoped jobs, restart catch-up; opt-in Telegram/email/HTTPS-webhook alerts and scheduled digest outbox | Active IP/service/certificate cadence, notification UI/configuration, week-long unattended validation |
+| 5 — мониторинг и доставка | Частично | Passive domain/IP and active domain/IP cadence: 1h/6h/24h, durable asset-scoped jobs; opt-in Telegram/email/HTTPS-webhook alerts and scheduled digest outbox | Service/certificate cadence, notification UI/configuration, week-long unattended validation |
 | 6 — Risk Engine | Частично | NVD/EPSS/OSV layers, finding records, persisted risk assessments | Полная explainable risk model, evidence classes и lifecycle проверки |
 | 7 — baseline и аномалии | Частично | Organisation baseline timestamp, diff и change events | Robust statistics (median/MAD), anomaly rules и проверка на реальных временных рядах |
 | 8 — доступность | Частично | HTTP/TLS/DNS наблюдения и расписание для выбранных доменов | Отдельные availability time series, p50/p95, latency/degradation classes и проверка с нескольких точек |
@@ -27,7 +27,7 @@
 
 Устаревшие требования Docker/Postgres из исторической версии Phase 0 заменены на согласованную архитектуру SQLite/local-first/no Docker. Удалённые quota-bound сервисы (RDAP/RIPEstat/WHOIS/archive APIs и аналоги) не считаются обязательными пробелами реализации: актуальная стратегия использует проверяемые локальные snapshots и доступные открытые feeds.
 
-**Отдельный recovery-план в GitHub Issue #5:** 20/22 рабочих пунктов закрыты (90.9%); 8/8 критериев ремонтной серии выполнены (100%). Эти проценты относятся только к recovery-плану, а не к готовности всего продукта.
+**Отдельный recovery-план в GitHub Issue #5:** 19/22 рабочих пунктов закрыты (86.4%); 8/8 критериев ремонтной серии выполнены (100%). Эти проценты относятся только к recovery-плану, а не к готовности всего продукта.
 
 Последние слитые repair PR #6–#12 прошли CI: Python 3.11/3.12, compileall и frontend build. Это не заменяет clean-install, Ollama и real-network smoke validation на операторской машине.
 
@@ -126,7 +126,8 @@
 
 - [x] MVP cadence per domain asset: `critical` 1h / `high` 6h / `standard` 24h; passive CT/DNS/email-policy, explicit VERIFIED-only active HTTP/TLS/HEAD crawler.
 - [x] Passive IP cadence: PTR DNS, local ASN/RIR/GeoIP and public-feed correlation, filtered to the exact scheduled asset IDs (PR #21).
-- [ ] Add active IP, service and certificate cadence adapters with their own explicit asset-scoped runner contracts.
+- [x] Active IP cadence: explicit VERIFIED-only network_scan schedule; runner filters to exact selected IP IDs (PR #28).
+- [ ] Define service/certificate parent-asset contracts and add their own explicit asset-scoped cadence adapters.
 - [ ] Генерация findings из изменений (правила)
 - [ ] Алерты: Telegram, e-mail (свой SMTP), webhook
 - [ ] Минимальный интерфейс: статус, изменения за сутки, карточка актива, чат
@@ -223,7 +224,7 @@ PR #18 merged. GitHub Actions now verifies a fresh temporary SQLite database, `p
 
 ### Recovery documentation update (2026-12-29)
 
-Recovery Issue #5: 20/22 work items complete (90.9%); 8/8 repair acceptance checks complete. PR #19 reconciled architecture docs; PR #20 integrated AI.py passive domain monitoring; PR #21 added passive IP cadence with exact asset filtering; PR #25 added opt-in alerts and scheduled digests; the evidence-backed gap analysis is recorded in docs/GAP_ANALYSIS_2026-12-29.md. Active IP/service/certificate cadence remains open; product roadmap remains 0/11 fully accepted phases.
+Recovery Issue #5: 21/22 work items complete (95.5%); 8/8 repair acceptance checks complete. PR #19 reconciled architecture docs; PR #20 integrated AI.py passive domain monitoring; PR #21 added passive IP cadence; PR #25 added opt-in alerts and scheduled digests; PR #28 added active IP cadence with exact asset filtering. Service/certificate cadence remains open pending a defined parent-asset contract; GAP_ANALYSIS.md records remaining subsystem gaps. The conditional lightweight profile was not confirmed as a requirement and remains deferred. Product roadmap remains 0/11 fully accepted phases.
 
 Recovery update: PR #20 merged AI.py's passive domain monitoring into the durable SQLite scheduler and disabled direct passive LLM collection. Asset-scoped DNS PTR enrichment is now limited to selected/linked IPs. This completes the domain integration portion only; Phase 5 remains partial until IP/service/certificate cadence, alert delivery and scheduled digests are implemented and validated.
 
@@ -231,4 +232,4 @@ Recovery update: PR #21 merged passive IP monitoring. IP schedules now use PTR D
 
 Recovery update: PR #25 added the durable opt-in notification outbox, Telegram/email/HTTPS-webhook transports, retries and scheduled deterministic digests. The notification checklist item is complete; product Phase 5 remains partial until active IP/service/certificate cadence, notification configuration UI and unattended validation are complete.
 
-Recovery gap analysis completed: see `docs/GAP_ANALYSIS_2026-12-29.md`. The report documents current and missing behavior for graph/time-travel, risk, AI citations, scheduler retries/leases and remediation verification. Analysis completion does not imply implementation completion.
+Recovery update (2026-12-29): PR #25 completed opt-in notification delivery and scheduled digests. PR #28 adds VERIFIED-only active IP schedules and closes an important scope fan-out issue by limiting network scans to exact selected IP IDs. Service and certificate cadence remain blocked on a missing canonical parent-asset execution contract; see GAP_ANALYSIS.md. The lightweight profile was conditional and was not confirmed as a product requirement. Recovery gap analysis is documented; roadmap remains 0/11 accepted phases.

@@ -705,10 +705,9 @@ def run_org(
         # Active network scans retain an explicit per-run work budget. Passive
     # local IP/ASN/RIR enrichment below always consumes the full IP inventory.
     if allow_active and _source_enabled(enabled_sources, "network_scan"):
-        ip_rows = cur.execute(
-            "SELECT id,value FROM asset WHERE org_id=? AND kind='ip' AND UPPER(COALESCE(scope,'CANDIDATE')) <> 'OUT_OF_SCOPE' ORDER BY id",
-            (org_id,),
-        ).fetchall()
+        # Active IP work is restricted to the exact IDs selected for this run.
+        # A domain-scoped schedule must never fan out to the organization's IP inventory.
+        ip_rows = _inventory_asset_rows(conn, org_id, "ip", asset_ids)
         active_ip_rows = (
             ip_rows[:max(0, int(limit))] if limit is not None else ip_rows
         )
