@@ -37,14 +37,14 @@ This section supersedes earlier statements in this document that described scope
 - Startup waits up to 900 seconds for the configured Ollama model, warms it up, and runs passive collection/analysis cycles. Default monitoring interval is 900 seconds.
 - Agent prompts and model-facing tool descriptions are in Russian. Model output is instructed to be Russian.
 - Active collector execution is guarded in both `aegis.engine` and `aegis.runner`: it requires explicit active mode, a VERIFIED asset, and a non-excluded target.
-- VERIFIED is currently a manual operator attestation, not an automated ownership proof. Passive collectors still enrich candidate and third-party assets. Some legacy passive enrichment paths may still process OUT_OF_SCOPE inventory; that is a known gap, not a completed guarantee.
+- VERIFIED is currently a manual operator attestation, not an automated ownership proof. Passive collectors still enrich candidate and third-party assets. The OUT_OF_SCOPE passive-filter gap described in this 2026-12-02 snapshot is addressed in PR #16 on its feature branch; it remains unaccepted until the current CI matrix passes and the PR is merged.
 - CI verified Python compilation, Python tests, and frontend build on the feature branch before the final merge commit. The current PR's final merge commit is being revalidated.
 - No configured Ollama URL, host, port, resolver address, or network endpoint was changed by the unified-agent work.
 
 
 The current implementation milestone includes the unified Ollama agent and its CLI entry point. Existing frontend pages remain as supplied by the recovery branch; this pass focuses on the backend, safe active-scope enforcement, local monitoring, evidence provenance and repeatable validation.
 
-Active collectors require both an explicit active mode and a VERIFIED asset. Enforcement runs at the engine and runner boundaries immediately before active work; exclusions are checked as well. Scope labels do not alter evidence-derived risk scoring. CANDIDATE and THIRD_PARTY assets remain available for passive enrichment. Full exclusion of OUT_OF_SCOPE assets from every passive legacy enrichment path remains a validation gap and must not be represented as complete.
+Active collectors require both an explicit active mode and a VERIFIED asset. Enforcement runs at the engine and runner boundaries immediately before active work; exclusions are checked as well. Scope labels do not alter evidence-derived risk scoring. CANDIDATE and THIRD_PARTY assets remain available for passive enrichment. At the time this 2026-12-02 snapshot was written, full passive exclusion of OUT_OF_SCOPE assets was a validation gap; PR #16 implements the missing target-level filters, pending CI acceptance and merge.
 
 The scan orchestrator passes the selected source set down to the runner. Selecting one source must not silently execute unrelated collectors. Sources without an integrated orchestration adapter terminate as `skipped`. Worker execution now claims only its own scan task atomically, closes job-owned connections on all exit paths, finalizes cancellation states and calculates progress from per-source task completion. Findings created by the diff engine require observation IDs belonging to the same asset; DNS timeouts are distinguished from explicit no-answer results.
 
@@ -95,9 +95,9 @@ The recovery branch repairs the most dangerous regressions introduced in the Dec
 - Verified scope enforcement bypass paths in `aegis/scope.py` and `aegis/exclusions.py`: `set_scope()` exclusion check now applies to all states (not just VERIFIED); `is_excluded()` now correctly handles CIDR patterns via a dedicated branch; both bypass paths fixed. All 235 regression tests pass.
 
 ### P1 — source and job orchestration
-- Complete live health checks, centralized public-feed refresh policy, retry/backoff and durable failure isolation. API-key and per-object quota-bound providers are removed rather than wrapped.
-- Add retry/backoff and lease-expiry recovery for queued tasks; current workers perform atomic run-specific claims and persist cancellation/progress, but do not yet implement a full retry scheduler or expired-lease reclamation.
-- Continue integrating supported passive sources (CT, DNS, SPF/DKIM/DMARC and selected public TI file feeds) with durable provenance and health history. RDAP, RIPEstat/BGP, WHOIS and archive APIs are intentionally not part of the replacement design.
+- The shared source refresh path is implemented for CLI/API: it persists both `source_registry` state and `source_health`, isolates an unexpected per-provider adapter exception, checks fixed public fixtures or local snapshot state, and reuses publisher TTL/backoff policy for cached feeds. The persisted health tables currently hold the latest state, not an append-only health timeline. Current real-world availability still requires an operator-side check.
+- Add a durable retry scheduler and lease-expiry recovery for queued tasks; current workers perform atomic run-specific claims and persist cancellation/progress, but do not yet implement a complete persisted retry policy or expired-lease reclamation.
+- Core passive source integrations exist: selected CT log mirror, multi-resolver DNS and append-only DNS history, SPF/DKIM/DMARC, RIPE RIS MRT archive, local IPtoASN/NRO/RIR/GeoIP snapshots, local NVD/EPSS/OSV, SSLBL and selected public IP/CIDR feeds. RDAP, WHOIS, RIPEstat and Team Cymru per-object lookup APIs are retired; BGP is provided through public RIPE RIS bulk archives rather than per-IP APIs. Shodan InternetDB, Wayback and Common Crawl adapters are also excluded from the current source design.
 - Expand active collector integration coverage, source-specific timeouts/rate limits and bounded target expansion. API active/full modes and the worker path are enabled; DNS brute is explicitly propagated, but real lab validation and all per-source failure cases remain outstanding.
 
 ### P2 — graph, findings and risk
@@ -140,7 +140,7 @@ Remaining AI work:
 
 ## Known limitations in the current recovery branch
 
-- Source registry refresh defaults to metadata-only; optional live health probes remain available. Public feed publisher terms/refresh intervals still apply; centralized retry/backoff and durable health history remain incomplete.
+- Source registry initialization is metadata-only; `aegis check` and `POST /api/sources/refresh?network=true` perform explicit fixed-fixture/local-state checks through the shared refresh path. `source_registry` and `source_health` persist the latest status, not an append-only health timeline. Public-feed TTL/Retry-After/backoff and per-source exception isolation exist; a durable scheduled retry queue for failed providers remains incomplete.
 - The API supports passive, active and full scan modes. Active/full execution is explicit operator selection and additionally gated by VERIFIED scope; tests mock network activity.
 - Worker execution is atomic per run and persists source progress and cancellation, but retries, lease expiry and a full scheduler remain incomplete.
 - Monitoring is backed by stored change events/diff logic; full continuous monitoring/scheduler semantics still need validation.
@@ -332,7 +332,7 @@ Known boundaries: only domain assets are supported; the global `AI.py` cycle is 
 - Formal roadmap phases closed: **0/11**. Each phase has implemented components, but none has passed every phase-level acceptance criterion and its required operational validation.
 - Recovery checklist in GitHub Issue #5: **17/22** work items complete (77.3%); **7/8** recovery acceptance checks complete (87.5%). These are repair-plan figures, not product-completion percentages.
 - Phase 5 is partial: the merged per-domain scheduler supports critical/high/standard intervals of 1h/6h/24h and passive-first asset-scoped jobs. Alerts, scheduled digest, non-domain cadence and a week-long unattended test remain open.
-- CI for merged PRs #6–#12 passed Python 3.11/3.12 tests, compileall and frontend build. Clean install, operator-host Ollama lifecycle and controlled real-network smoke checks remain unverified.
+- CI for merged PRs #6–#15 passed Python 3.11/3.12 tests, compileall and frontend build. Clean install, operator-host Ollama lifecycle and controlled real-network smoke checks remain unverified.
 
 See `roadmap.txt → Фиксация прогресса на 2026-12-29` for the per-phase breakdown.
 
@@ -350,4 +350,66 @@ The audit covered Engine-registered active tentacles, runner/API/CLI/orchestrato
 - Legacy HTTP/TLS helpers and webscan now use HEAD only, do not read resource bodies, do not follow redirects automatically, do not fall back to GET, and exclude cookies/query values from stored metadata.
 - Regression tests cover the legacy active flag, body non-access, cookie/query filtering and independently verified CNAME targets. Python 3.11/3.12, compileall and frontend build passed.
 
-Passive enrichment filtering for OUT_OF_SCOPE assets remains a separate open issue; completing this active-probe audit does not close that item.
+The separate passive `OUT_OF_SCOPE` hard-filter is implemented in PR #16 (CI green; merge pending): Engine denies direct passive tentacles for excluded assets; Runner filters excluded domains, IPs, CPE/CVE/package assets and graph targets; DNS history and Certificate Intelligence skip excluded roots/inventory names/endpoints; BGP RIS correlation skips excluded IP/ASN targets; the direct CLI DNS diagnostic fails closed for names marked OUT_OF_SCOPE. Candidate and third-party assets remain passively enrichable. Regression tests verify that collectors are not called for excluded targets.
+
+
+### Passive OUT_OF_SCOPE hard filter (PR #16; CI green, merge pending)
+
+This follow-up turns the scope contract's `OUT_OF_SCOPE = nothing` into a target-level invariant across passive collection. Engine checks direct passive tentacle calls; Runner filters domain, IP, CPE, CVE and package inventories before local/public-feed enrichment and prevents graph links to excluded destinations; DNS history and Certificate Intelligence filter roots, inventory names, endpoints and graph nodes; BGP RIS correlation skips excluded IP/ASN assets; the standalone CLI DNS command blocks explicitly excluded names. `CANDIDATE` and `THIRD_PARTY` remain eligible for passive enrichment. Regression tests cover both blocked targets and preserved candidate/third-party behavior. GitHub Actions passed on head 7506171a367ee5f9c346ccc29d60e2b9e4b291d3: Python CI, Python 3.12 test workflow, compileall and frontend production build. PR #16 is still open and has not been merged; the main branch remains unchanged.
+
+
+### Tentacle contract unification (PR #16; CI green, merge pending)
+
+- `aegis.tentacles.base.BaseTentacle` is the single canonical interface: `run(target)` returns an observation mapping for Engine persistence.
+- Historical import `aegis.tentacle.Tentacle` now aliases `BaseTentacle`; the conflicting `run(conn, asset)` shape is removed.
+- Added `examples/tentacle_example.py` outside the Engine's auto-discovered package, plus `docs/TENTACLE_CONTRACT.md`.
+- Added a no-network engine integration test. CI passed on head `c63c9b1efcc324089068a3f207f1a60d349a9067`: Python 3.11, Python 3.12, compileall and frontend production build.
+- PR #16 remains open; these changes have not been merged into `main`. Local clean-install and Ollama-host verification remain outstanding.
+
+
+### Scope transition audit (PR #16; CI green, merge pending)
+
+`scope.set_scope()` now records successful state transitions in the shared `action_log` as well as `scope_decision`, using the caller's SQLite connection and transaction. A regression test verifies that rolling back the caller transaction rolls back the asset state, scope decision and audit event together. CI passed on head `5bee556a5dbfacf9153fed3bee7599dbeb7f93d3` in Python 3.11 and 3.12; compileall and frontend build also passed. PR #16 remains open and unmerged.
+
+
+### Fresh-install CI smoke check (PR #16; CI green, local validation pending)
+
+Added `tests/test_clean_install_smoke.py`. In a fresh temporary `AEGIS_DATA` directory the test runs `python -m aegis init`, validates the created SQLite database, checks the required core tables and `PRAGMA integrity_check`, and confirms the default bind host is `127.0.0.1`. It sets an unreachable local Ollama URL but does not call the Ollama API, and uses no Docker. GitHub Actions passed on head `a626589ec486107f37440b1982c0e337e21198da`: Python 3.11 CI and full test suite, Python 3.12 full test suite, compileall and frontend build. This is CI evidence only; a clean install and Ollama lifecycle on the operator's Linux host remain outstanding.
+
+
+### Source registry health consistency (PR #16; CI green, merge pending)
+
+`aegis check` previously wrote only `source_health`, leaving `source_registry.available`, `last_ok` and `last_error` stale for the API. CLI now uses the same `sources.refresh(network=True)` path as the API, so registry and latest health columns are updated together. `sources.refresh()` also isolates unexpected per-source adapter exceptions and continues checking remaining sources. A regression test checks healthy, failed and exception-raising sources and confirms synchronized `source_registry`/`source_health` state. CI passed on head `0eafa54c1f51ae498b1fdbe843990d683adb1c9e`: Python 3.11 and 3.12 full test suites, compileall and frontend build. Live source availability and current publisher policies still require a check from the operator's environment.
+
+
+### Government advisory health semantics (PR #16; CI green, merge pending)
+
+The registry no longer reports Government advisories healthy merely because public feed URLs are configured. `check_source()` now requires a saved `public_advisories` observation, checks its `last_confirmed`/`first_seen` age against the collector's 12-hour cache window, parses the stored report and reports partial provider failures as degraded. The registry refresh passes its SQLite connection into the health adapter. Tests cover missing, fresh, stale and partially failed collection states. A first test run caught a query against a nonexistent `observation.timestamp` column; the query was corrected to the actual `first_seen` and `last_confirmed` schema fields. CI passed on head `ea288149e6a94159975393e43ba65f60be8ec1a9`: Python 3.11 and 3.12 full suites, compileall and frontend production build.
+
+
+### Temporal graph removal idempotency (PR #16; CI green, merge pending)
+
+`Graph.remove_edge()` previously looked for any historical `active=1` event, so repeated removals could append duplicate inactive events after the relationship was already absent. It now checks only the latest event state (ordered by `observed_at,id`) and emits a tombstone only when the latest temporal state is active or the current edge row still exists. `tests/test_graph_temporal.py` verifies reconstruction before/after add, remove and re-add, evidence IDs/confidence, and that a repeated removal does not create a third event. CI passed on head `ecc0bdb248d7864a0a30ba973850d5f56d996fa9`: Python 3.11 and 3.12 full suites, compileall and frontend build.
+
+
+### Scan queue restart semantics audit (PR #16; CI green, merge pending)
+
+Clarified that `db.claim()` is an atomic status claim, not a time-based lease: the task schema has no lease expiry or heartbeat. Scan startup recovery intentionally marks in-flight `scan_run` rows `interrupted`, their `scan_task`/queue task rows failed, and leaves never-started queued runs queued for dispatch. This avoids silently replaying potentially active collection after a process restart, but automatic retry/backoff and expiring leases are not implemented. Added `tests/test_queue_recovery.py` to lock down this restart behavior, and corrected misleading lease wording in `db.py`/`jobs.py`. CI passed on head `372dcece5614092c4b91abae31d11987da60f943`: Python 3.11, Python 3.12, compileall and frontend production build.
+
+
+## Confidence scoring foundation (2026-12-29; PR #16, partial)
+
+- Added observation-level `evidence_class` and `attribution_confidence` without
+  changing existing passive/active `source_class` semantics.
+- Added deterministic asset confidence aggregation. Repeated observations
+  within one declared class do not stack; distinct reviewed classes combine;
+  TTL-expired evidence is excluded.
+- Tentacles can declare evidence class, existence confidence and direct
+  attribution confidence. Unclassified adapters do not raise the asset scores.
+- Attribution is deliberately not inferred from DNS, ASN, CDN, domain-name
+  shape, or VERIFIED scope.
+- Tests cover class aggregation, repeat observations, TTL expiry, separate
+  attribution, persistence and Engine metadata propagation.
+- Remaining: classify each adapter's provenance/independence, document
+  calibration limits, add graph-edge confidence correlation, and validate on
+  permitted seed domains. Phase 1 remains partial.

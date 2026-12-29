@@ -30,6 +30,14 @@ def set_scope(c, asset_id, state, ai_decision=None, method="neural", note=""):
         "INSERT INTO scope_decision(asset_id,old_scope,new_scope,ai_decision,method,note,created) VALUES(?,?,?,?,?,?,?)",
         (asset_id, old, state, ai_decision, method, note, time.time()),
     )
+    _log(
+        c,
+        ai_decision or "operator",
+        "set_scope",
+        r["value"],
+        True,
+        f"scope={old} -> {state}; method={method}",
+    )
     return True
 
 
@@ -39,6 +47,27 @@ def _log(c, actor, action, target, allowed, reason):
         "INSERT INTO action_log(ts,actor,action,target,allowed,reason) VALUES(?,?,?,?,?,?)",
         (time.time(), actor, action, target, int(allowed), reason),
     )
+
+
+def require_not_out_of_scope(
+    c, asset_id, ai_decision=None, action="passive_collection"
+):
+    """Block passive collection for explicitly OUT_OF_SCOPE inventory assets."""
+    r = c.execute(
+        "SELECT value,scope FROM asset WHERE id=?", (asset_id,)
+    ).fetchone()
+    if r is None:
+        _log(c, ai_decision or action, action, f"asset#{asset_id}", False, "unknown asset")
+        raise ScopeDenied("unknown asset")
+    if str(r["scope"] or "").upper() == OUT_OF_SCOPE:
+        _log(
+            c, ai_decision or action, action, r["value"], False,
+            f"scope={OUT_OF_SCOPE}; passive collection denied",
+        )
+        raise ScopeDenied(
+            f"{r['value']}: scope={OUT_OF_SCOPE}, passive collection denied"
+        )
+    return r["value"]
 
 
 def require_active(c, asset_id, ai_decision=None, action="neural_decision"):

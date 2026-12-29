@@ -67,6 +67,45 @@ class EngineTest(unittest.TestCase):
         self.assertIsNotNone(row)
         self.assertEqual(row["value"], "scanner missing")
 
+    def test_passive_tentacle_is_blocked_for_out_of_scope_asset(self):
+        from aegis import scope
+
+        class PassiveTentacle(BaseTentacle):
+            name = "passive_out_of_scope"
+            called = False
+
+            def run(self, target):
+                type(self).called = True
+                return {"passive_key": "must not run"}
+
+        self.engine.register_tentacle(PassiveTentacle.name, PassiveTentacle)
+        asset_id = self.engine.get_or_create_asset_id("blocked.example")
+        scope.set_scope(
+            self.engine.db, asset_id, scope.OUT_OF_SCOPE,
+            ai_decision="passive_scope_test", method="test",
+        )
+        self.engine.db.commit()
+        PassiveTentacle.called = False
+
+        self.assertFalse(self.engine.run_step({
+            "tentacle": PassiveTentacle.name,
+            "target": "blocked.example",
+        }))
+        self.assertFalse(PassiveTentacle.called)
+        self.assertEqual(
+            self.engine.db.execute(
+                "SELECT COUNT(*) FROM observation WHERE asset_id=?",
+                (asset_id,),
+            ).fetchone()[0],
+            0,
+        )
+        denied = self.engine.db.execute(
+            "SELECT action,allowed,reason FROM action_log ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        self.assertEqual(denied["action"], f"tentacle:{PassiveTentacle.name}")
+        self.assertEqual(denied["allowed"], 0)
+        self.assertIn("passive collection denied", denied["reason"])
+
     def test_legacy_active_flag_requires_verified_scope(self):
         class LegacyActiveTentacle(BaseTentacle):
             name = "legacy_active_flag"
@@ -105,6 +144,35 @@ class EngineTest(unittest.TestCase):
             "target": "legacy-active.example",
         }))
         self.assertTrue(LegacyActiveTentacle.called)
+
+    def test_tentacle_evidence_metadata_updates_asset_confidence(self):
+        class ClassifiedTentacle(BaseTentacle):
+            name = "classified_confidence"
+            evidence_class = "dns_resolution"
+            evidence_confidence = 0.75
+            attribution_confidence = 0.3
+
+            def run(self, target):
+                return {"a_records": ["192.0.2.20"]}
+
+        self.engine.register_tentacle(
+            ClassifiedTentacle.name, ClassifiedTentacle
+        )
+        self.assertTrue(self.engine.run_step({
+            "tentacle": ClassifiedTentacle.name,
+            "target": "classified.example",
+        }))
+        row = self.engine.db.execute(
+            """SELECT a.existence_conf,a.attribution_conf,o.evidence_class,
+                      o.confidence,o.attribution_confidence
+               FROM asset a JOIN observation o ON o.asset_id=a.id
+               WHERE a.value='classified.example'"""
+        ).fetchone()
+        self.assertEqual(row["evidence_class"], "dns_resolution")
+        self.assertEqual(row["confidence"], 0.75)
+        self.assertEqual(row["attribution_confidence"], 0.3)
+        self.assertEqual(row["existence_conf"], 0.75)
+        self.assertEqual(row["attribution_conf"], 0.3)
 
     def test_add_finding_keeps_only_observations_from_its_asset(self):
         first_asset = self.engine.get_or_create_asset_id("one.example")

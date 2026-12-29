@@ -22,6 +22,41 @@ class ScopeTests(unittest.TestCase):
         self.c.commit()
         return cur.lastrowid
 
+    def test_successful_scope_change_is_audited_in_caller_transaction(self):
+        asset_id = self._asset("domain", "audit.test", "CANDIDATE")
+        scope.set_scope(
+            self.c,
+            asset_id,
+            scope.VERIFIED,
+            ai_decision="operator",
+            method="manual",
+            note="operator-approved",
+        )
+        event = self.c.execute(
+            "SELECT actor,action,target,allowed,reason FROM action_log "
+            "ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        self.assertEqual(event["actor"], "operator")
+        self.assertEqual(event["action"], "set_scope")
+        self.assertEqual(event["target"], "audit.test")
+        self.assertEqual(event["allowed"], 1)
+        self.assertIn("CANDIDATE -> VERIFIED", event["reason"])
+
+        # Both the state transition and its audit row belong to this transaction.
+        self.c.rollback()
+        state = self.c.execute(
+            "SELECT scope FROM asset WHERE id=?", (asset_id,)
+        ).fetchone()["scope"]
+        audit_count = self.c.execute(
+            "SELECT COUNT(*) FROM action_log WHERE action='set_scope'"
+        ).fetchone()[0]
+        decision_count = self.c.execute(
+            "SELECT COUNT(*) FROM scope_decision WHERE asset_id=?", (asset_id,)
+        ).fetchone()[0]
+        self.assertEqual(state, "CANDIDATE")
+        self.assertEqual(audit_count, 0)
+        self.assertEqual(decision_count, 0)
+
     def test_active_requires_verified(self):
         with self.assertRaises(scope.ScopeDenied):
             scope.require_active(self.c, 1, 'test', 'probe')

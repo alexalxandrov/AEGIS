@@ -267,7 +267,10 @@ def _http_check(url: str, timeout: float) -> tuple[bool, str]:
         return False, f"{type(exc).__name__}: {str(exc)[:180]}"
 
 
-def check_source(source: Dict[str, Any], timeout: float = 8.0) -> tuple[bool, str]:
+def check_source(
+    source: Dict[str, Any], timeout: float = 8.0,
+    conn: sqlite3.Connection | None = None,
+) -> tuple[bool, str]:
     """Check a source with a fixed public fixture, never an operator target."""
     name = str(source.get("name") or "")
     if name == "Certificate inventory and TLS verification":
@@ -327,7 +330,52 @@ def check_source(source: Dict[str, Any], timeout: float = 8.0) -> tuple[bool, st
         except Exception as exc:
             return False, f"{type(exc).__name__}: {str(exc)[:160]}"
     if name == "Government advisories":
-        return True, "public feeds configured; scan-time collection uses a 12-hour observation cache"
+        if conn is None:
+            return False, "cannot verify local collection state without a database connection"
+        try:
+            row = conn.execute(
+                """SELECT o.value,o.first_seen,o.last_confirmed
+                   FROM observation o
+                   JOIN asset a ON a.id=o.asset_id
+                   WHERE a.kind='intel_feed'
+                     AND a.value='government-advisories'
+                     AND o.source='gov_advisories'
+                     AND o.key='public_advisories'
+                   ORDER BY o.id DESC LIMIT 1"""
+            ).fetchone()
+            if row is None:
+                return False, "no saved government-advisory collection yet"
+            collected_at = float(
+                row["last_confirmed"] or row["first_seen"] or 0
+            )
+            age = max(0.0, time.time() - collected_at)
+            if age > 12 * 3600:
+                return False, f"saved advisory collection is stale ({int(age)} seconds)"
+            payload = json.loads(row["value"])
+            if not isinstance(payload, dict):
+                return False, "saved advisory collection has an invalid payload"
+            errors = payload.get("source_errors") or []
+            counts = {
+                "KEV": len(payload.get("kev") or []),
+                "advisories": len(payload.get("advisories") or []),
+                "CIA FOIA": len(payload.get("cia_documents") or []),
+            }
+            if errors:
+                failed = sorted({
+                    str(item.get("source") or "unknown")
+                    for item in errors if isinstance(item, dict)
+                })
+                return False, (
+                    f"partial collection; source errors={','.join(failed) or len(errors)}; "
+                    f"records={counts}"
+                )
+            return True, (
+                f"saved collection age={int(age)} seconds; "
+                f"KEV={counts['KEV']}, advisories={counts['advisories']}, "
+                f"CIA FOIA links={counts['CIA FOIA']}"
+            )
+        except Exception as exc:
+            return False, f"{type(exc).__name__}: {str(exc)[:160]}"
     if name in {
         "SSLBL Certificate Blacklist",
         "Tor Exit Relay List",
@@ -503,8 +551,14 @@ def refresh(
         for source in entries:
             # Passive services use fixed public fixtures; active collectors
             # only inspect local dependencies/binaries and never probe targets.
-            ok, note = check_source(source, timeout=timeout)
-            _save_health(conn, source["name"], ok, note, time.time())
+            # Isolate unexpected adapter errors so one provider cannot prevent
+            # health results for the remaining sources from being persisted.
+            try:
+                ok, note = check_source(source, timeout=timeout, conn=conn)
+            except Exception as exc:
+                ok = False
+                note = f"{type(exc).__name__}: {str(exc)[:180]}"
+            _save_health(conn, source["name"], bool(ok), str(note)[:500], time.time())
         conn.commit()
     return list_sources(conn)
 

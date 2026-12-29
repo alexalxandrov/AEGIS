@@ -174,22 +174,13 @@ def cmd_check(a):
     from . import sources
     connection = db.connect()
     try:
-        sources.ensure_registry(connection)
-        for source in sources.REGISTRY:
-            name = str(source.get("name") or "unknown")
-            try:
-                ok, note = sources.check_source(source, timeout=config.HTTP_TIMEOUT)
-            except Exception as exc:
-                ok, note = False, f"{type(exc).__name__}: {str(exc)[:180]}"
-            checked = __import__("time").time()
-            connection.execute(
-                """INSERT INTO source_health(source,ok,checked,note) VALUES(?,?,?,?)
-                   ON CONFLICT(source) DO UPDATE SET ok=excluded.ok,
-                   checked=excluded.checked,note=excluded.note""",
-                (name, int(bool(ok)), checked, str(note)[:500]),
-            )
-            print(f"[{'ok' if ok else '--'}] {name}: {note}")
-        connection.commit()
+        rows = sources.refresh(
+            connection, network=True, timeout=config.HTTP_TIMEOUT
+        )
+        for row in rows:
+            ok = bool(row.get("health_ok"))
+            note = row.get("health_note") or row.get("last_error") or "no health result"
+            print(f"[{'ok' if ok else '--'}] {row['name']}: {note}")
     finally:
         connection.close()
 
@@ -236,6 +227,29 @@ def cmd_scope(a):
 
 
 def cmd_dns(a):
+    # This low-level diagnostic has no explicit organization selector. Fail
+    # closed when the name is explicitly excluded in any stored inventory.
+    connection = db.connect()
+    try:
+        excluded = connection.execute(
+            """SELECT org.name FROM asset
+               JOIN organization org ON org.id=asset.org_id
+               WHERE asset.kind='domain'
+                 AND lower(rtrim(asset.value,'.'))=lower(rtrim(? ,'.'))
+                 AND upper(coalesce(asset.scope,'CANDIDATE'))='OUT_OF_SCOPE'
+               ORDER BY org.name""",
+            (a.name.strip(),),
+        ).fetchall()
+    finally:
+        connection.close()
+    if excluded:
+        names = ", ".join(str(row["name"]) for row in excluded)
+        print(
+            f"[scope] DNS lookup blocked: {a.name} is OUT_OF_SCOPE "
+            f"in stored organization(s): {names}"
+        )
+        return
+
     from .tentacles import dns
     for record_type in ("A", "AAAA", "NS", "MX"):
         result = dns.resolve(a.name, record_type)

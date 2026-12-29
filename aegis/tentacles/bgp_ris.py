@@ -475,7 +475,9 @@ def correlate_assets(
         org_id = int(org_row["id"])
         correlated = edges_added = 0
         for asset in main.execute(
-            "SELECT id,value FROM asset WHERE org_id=? AND kind='ip' ORDER BY id",
+            """SELECT id,value FROM asset WHERE org_id=? AND kind='ip'
+               AND upper(coalesce(scope,'CANDIDATE'))<>'OUT_OF_SCOPE'
+               ORDER BY id""",
             (org_id,),
         ).fetchall():
             try:
@@ -497,8 +499,18 @@ def correlate_assets(
                 if int(route["prefix_len"]) != longest or not route["origin_asn"]:
                     continue
                 asn = int(route["origin_asn"])
+                asn_value = f"AS{asn}"
+                excluded_asn = main.execute(
+                    """SELECT 1 FROM asset WHERE org_id=? AND kind='asn'
+                       AND lower(value)=lower(?)
+                       AND upper(coalesce(scope,'CANDIDATE'))='OUT_OF_SCOPE'
+                       LIMIT 1""",
+                    (org_id, asn_value),
+                ).fetchone()
+                if excluded_asn:
+                    continue
                 asn_id, _ = db.insert_asset(
-                    main, org_id, "asn", f"AS{asn}", scope="THIRD_PARTY"
+                    main, org_id, "asn", asn_value, scope="THIRD_PARTY"
                 )
                 evidence = {
                     "prefix": route["prefix"],
@@ -528,7 +540,9 @@ def correlate_assets(
                     correlated += 1
         main.commit()
         return {"ip_assets_checked": main.execute(
-            "SELECT COUNT(*) FROM asset WHERE org_id=? AND kind='ip'", (org_id,)
+            """SELECT COUNT(*) FROM asset WHERE org_id=? AND kind='ip'
+               AND upper(coalesce(scope,'CANDIDATE'))<>'OUT_OF_SCOPE'""",
+            (org_id,),
         ).fetchone()[0], "correlations_added": correlated, "edges_added": edges_added}
     finally:
         main.close()

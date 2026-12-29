@@ -88,11 +88,16 @@ class Graph:
         current = self.conn.execute(
             "SELECT 1 FROM edge WHERE src=? AND dst=? AND rel=?", (src, dst, rel)
         ).fetchone()
-        historical = self.conn.execute(
-            "SELECT 1 FROM graph_edge_event WHERE src=? AND dst=? AND rel=? AND active=1 LIMIT 1",
+        latest = self.conn.execute(
+            """SELECT active FROM graph_edge_event
+               WHERE src=? AND dst=? AND rel=?
+               ORDER BY observed_at DESC,id DESC LIMIT 1""",
             (src, dst, rel),
         ).fetchone()
-        if not current and not historical:
+        # Only an edge whose latest temporal state is active can be removed.
+        # Looking for any historical active row would append another tombstone
+        # on every repeated remove call.
+        if not current and (latest is None or not bool(latest["active"])):
             return
         self.conn.execute(
             """INSERT INTO graph_edge_event(src,dst,rel,observed_at,active)

@@ -9,11 +9,13 @@
 
 ### Фиксация прогресса на 2026-12-29
 
+PR #16 реализует единое исключение `OUT_OF_SCOPE` в passive collection. Повторный CI на head 7506171 прошёл полностью: Python CI, тестовая матрица Python 3.12, compileall и frontend build. PR ещё не слит в `main`, поэтому изменение пока не считается интегрированным в основную ветку.
+
 **Формально закрыто: 0 из 11 фаз.** Ни одна фаза пока не прошла полностью свой критерий «Готово, когда» и необходимые эксплуатационные проверки. Это не означает отсутствие реализации: перечисленные ниже фазы имеют частично реализованные компоненты, но критерии приёмки остаются неполными.
 
 | Фаза | Статус | Что уже есть | Что мешает закрыть |
 |---|---|---|---|
-| 0 — фундамент | Частично | SQLite, схема/миграции, CLI/API, scope, source registry, task queue | Clean install, проверка Ollama на операторском хосте, реальная проверка источников и полного active gate |
+| 0 — фундамент | Частично | SQLite, схема/миграции, CLI/API, scope, source registry, task queue, passive/active hard exclusion для `OUT_OF_SCOPE` | Clean install, проверка Ollama на операторском хосте, реальная проверка источников и полного active gate |
 | 1 — пассивная разведка | Частично | CT, DNS, email policy, локальные IP/ASN/GeoIP и vuln snapshots, graph observations | Полное покрытие источников, атрибуция/уверенности и end-to-end проверка графа на разрешённых целях |
 | 2 — активная разведка | Частично | TLS/HTTP, bounded network scan, DNS brute opt-in, metadata-only HEAD crawler | Controlled-lab validation и оставшиеся активные адаптеры |
 | 3 — граф и история | Частично | Observation history, edges, change events, diff | Полноценные temporal graph queries, as-of snapshots и diff произвольных дат |
@@ -37,12 +39,14 @@
 ## PHASE 0 — Фундамент и проверка реальности (1–2 недели)
 
 - [x] Репозиторий, `python -m aegis init` + конфиг, логирование
+- [x] CI smoke-тест чистой инициализации: `python -m aegis init` в новом `AEGIS_DATA`, SQLite schema/integrity и default loopback `127.0.0.1` (Python 3.11/3.12); локальная clean-install и Ollama smoke на машине оператора остаются обязательными
 - [ ] **Проверка LLM на вашем железе:** какая модель запускается, скорость, качество на тестовом finding
-- [ ] БД: `Organization`, `Seed`, `Asset`, `Observation`, `Edge`, `Finding`, `Task`, `SourceHealth`
-- [x] Durable SQLite task queue + per-domain schedule dispatcher; retry/backoff and lease recovery remain open
-- [ ] **Scope-ядро:** статусы `VERIFIED/CANDIDATE/THIRD_PARTY/OUT_OF_SCOPE`, отказ запуска active-щупальца вне `VERIFIED`, журнал действий
-- [ ] Реестр источников: лимиты, ToS/лицензия, health-check; **проверка, какие бесплатные источники реально работают сейчас**
-- [ ] Контракт `Tentacle` + пустой пример
+- [x] БД: `Organization`, `Seed`, `Asset`, `Observation`, `Edge`, `Finding`, `Task`, `SourceHealth`; базовая схема и миграции реализованы, есть тесты сохранения legacy-данных
+- [x] Durable SQLite task queue + per-domain schedule dispatcher; restart semantics covered by regression test (running work becomes `interrupted`/failed; queued work remains queued); true time-based lease/heartbeat and automatic retry/backoff remain open
+- [ ] **Scope-ядро:** статусы `VERIFIED/CANDIDATE/THIRD_PARTY/OUT_OF_SCOPE` и VERIFIED-gate реализованы; аудит успешных переходов добавлен в PR #16, CI green, ожидает merge в `main`
+- [ ] `OUT_OF_SCOPE` hard filter для passive и active target-level collection: Engine, Runner, DNS history, Certificate Intelligence, BGP RIS и CLI DNS; `CANDIDATE`/`THIRD_PARTY` остаются passive-enrichable (реализовано в PR #16, CI green; ожидает merge в `main`)
+- [ ] Реестр источников: metadata лимитов/ToS/лицензий; единый CLI/API refresh; изоляция ошибок; проверка свежести сохранённых Government advisories — реализовано в PR #16 (CI green, ожидает merge); **реальная доступность источников и актуальные условия издателей на машине оператора ещё не проверены**
+- [ ] Контракт `Tentacle` + пустой пример (реализовано в PR #16: единый `BaseTentacle`, no-op example, тесты; CI green; ожидает merge в `main`)
 
 **Готово, когда:** свежая установка без Docker поднимает SQLite + API; `aegis check` показывает состояние Ollama и источников; попытка активной пробы по не-`VERIFIED` активу отклоняется. Локальная clean-install и Ollama smoke-проверка пока не выполнены.
 
@@ -50,17 +54,17 @@
 
 ## PHASE 1 — Пассивная разведка (2–3 недели)
 
-- [ ] CT: crt.sh + кэш/ретраи
-- [ ] DNS: несколько резолверов, сравнение ответов, **начало собственной истории DNS**
-- [ ] RDAP (домен и IP), BGP/ASN (RIPEstat, Team Cymru, PeeringDB)
-- [ ] Shodan InternetDB (по IP), Wayback CDX, Common Crawl index
-- [ ] GitHub-поиск (упоминания хостов; секреты — маскировать)
-- [ ] Репутационные фиды (abuse.ch, DNSBL низкий объём)
-- [ ] Нормализация, дедуп, правило записи «наблюдение только при изменении + last_confirmed»
-- [ ] Атрибуция: `existence_confidence` и `attribution_confidence`; стоп-лист CDN/облаков; лимит глубины pivoting
-- [ ] Граф: `Domain → Subdomain → IP → ASN`, `Certificate`
+- [x] Certificate Transparency: выбранные официальные CT logs, локальный mirror, durable per-log cursors, resume и backoff; crt.sh оставлен только как локальный legacy-cache fallback.
+- [x] DNS: несколько резолверов, сравнение ответов/ошибок, negative answers отдельно от timeout, append-only DNS history и temporal graph.
+- [x] Routing/ASN: локальные IPtoASN и NRO/RIR snapshots плюс RIPE RIS MRT RIB/UPDATE archive; live RDAP/WHOIS/RIPEstat/Team Cymru per-object lookups исключены из source design.
+- [x] Quota-bound providers пересмотрены: Shodan InternetDB, Wayback CDX и Common Crawl не являются активными адаптерами текущей архитектуры.
+- [ ] GitHub mention search не реализован; перед добавлением нужен отдельный дизайн источника, redaction секретов, лимитов и лицензий.
+- [x] Репутационные источники: SSLBL certificate feed и выбранные public IP/CIDR feeds с cache TTL, publisher pacing и backoff. DNSBL как отдельный источник в текущий registry не входит.
+- [x] Нормализация и dedup: повтор одинакового observation обновляет `last_confirmed`, изменение записывает новую evidence-строку; есть повторный-run regression test.
+- [ ] Атрибуция и уверенность: добавлены отдельные evidence-class и confidence-поля, консервативный пересчёт existence/attribution и regression tests в PR #16. Это пока инфраструктура, не полное покрытие: существующие адаптеры ещё не размечены проверенными независимыми классами; attribution не повышается без прямого свидетельства. CDN/cloud stop-list и формальный pivot-depth policy остаются открытыми.
+- [x] Базовые связи графа: `Domain → Subdomain → IP → ASN` и Certificate relations записываются; temporal edge history/time travel и idempotent removal покрыты regression-тестом. Полная traversal/relationship-confidence валидация остаётся в Phase 2.
 
-**Готово, когда:** по seed-домену получаем граф с уверенностями; повторный прогон не плодит дубликаты наблюдений; видно, какие источники дали что.
+**Готово, когда:** по seed-домену получаем граф с объяснимыми confidence scores; повторный прогон не плодит дубликаты наблюдений; видно, какие источники дали каждое ребро и observation. Confidence scoring и GitHub mentions пока не закрыты.
 
 ---
 
@@ -210,3 +214,22 @@
 ## Что в roadmap сознательно нет
 
 DDoS-«защита» и классификация атак, клиентские сенсоры, интеграции с WAF/CDN для воздействия, ротация прокси, утечки учётных данных/даркнет, собственный Internet-wide сканер, платные подписки как зависимость.
+
+
+### Confidence scoring foundation (PR #16; implementation partial)
+
+The observation schema now separates collector execution mode from
+`evidence_class`. Tentacles may declare an evidence-independence group,
+existence confidence and direct attribution confidence. Asset indices are
+recomputed from fresh observations: repeated evidence within one class takes
+the maximum rather than stacking, while distinct reviewed classes combine
+deterministically. TTL-expired evidence is excluded. These are operational
+indices, not calibrated probabilities.
+
+The current collector set has not yet been comprehensively classified. The
+default evidence class is unset, so unreviewed adapters do not increase scores.
+Attribution remains zero unless an adapter explicitly supplies direct
+organisation-attribution evidence; DNS resolution, ASN data, CDN association
+and VERIFIED scope are not silently treated as ownership proof. Phase 1 remains
+partial until adapters, graph-edge confidence, CDN/cloud exclusions, pivot
+policy and end-to-end confidence explanations are validated.

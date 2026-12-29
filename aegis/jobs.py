@@ -442,7 +442,7 @@ def execute_run(run_id: int):
     payload_row = None
     stats = {"partial": False, "errors": [], "runner": {}, "probe": {}, "findings_new": 0}
     try:
-        # A conditional run transition plus an exact task lease prevents two
+        # A conditional run transition plus an exact atomic task claim prevents two
         # API workers (or two processes) from executing the same queued run.
         c.execute("BEGIN IMMEDIATE")
         run = c.execute("SELECT * FROM scan_run WHERE id=?", (run_id,)).fetchone()

@@ -13,6 +13,136 @@ class SourceRegistryHealthTests(unittest.TestCase):
     def tearDown(self):
         self.connection.close()
 
+
+
+    def test_cli_check_updates_registry_and_health_atomically(self):
+        import sqlite3
+        from pathlib import Path
+        from types import SimpleNamespace
+        from aegis.cli import cmd_check
+
+        path = Path("/tmp") / f"aegis-cli-check-{id(self)}.sqlite3"
+        original_connect = db.connect
+
+        def check(source, timeout, conn=None):
+            if source["name"] == "DNS":
+                return False, "controlled DNS failure"
+            if source["name"] == "Local NVD 2.0 snapshot":
+                raise RuntimeError("controlled source adapter failure")
+            return True, "mock healthy"
+
+        try:
+            with patch(
+                "aegis.cli.db.connect",
+                side_effect=lambda *args, **kwargs: original_connect(path),
+            ), patch(
+                "aegis.cli.urllib.request.urlopen",
+                side_effect=OSError("Ollama intentionally unavailable in test"),
+            ), patch("aegis.sources.check_source", side_effect=check):
+                cmd_check(SimpleNamespace())
+
+            connection = original_connect(path)
+            try:
+                dns = connection.execute(
+                    "SELECT available,last_ok,last_error FROM source_registry WHERE name='DNS'"
+                ).fetchone()
+                self.assertEqual(dns["available"], 0)
+                self.assertIsNone(dns["last_ok"])
+                self.assertEqual(dns["last_error"], "controlled DNS failure")
+
+                nvd = connection.execute(
+                    "SELECT available,last_error FROM source_registry WHERE name='Local NVD 2.0 snapshot'"
+                ).fetchone()
+                self.assertEqual(nvd["available"], 0)
+                self.assertIn("RuntimeError", nvd["last_error"])
+
+                healthy = connection.execute(
+                    "SELECT available,last_ok,last_error FROM source_registry WHERE name='Email policy'"
+                ).fetchone()
+                self.assertEqual(healthy["available"], 1)
+                self.assertIsNotNone(healthy["last_ok"])
+                self.assertIsNone(healthy["last_error"])
+
+                dns_health = connection.execute(
+                    "SELECT ok,note FROM source_health WHERE source='DNS'"
+                ).fetchone()
+                self.assertEqual(dns_health["ok"], 0)
+                self.assertEqual(dns_health["note"], "controlled DNS failure")
+                self.assertEqual(
+                    connection.execute("SELECT COUNT(*) FROM source_registry").fetchone()[0],
+                    len(sources.REGISTRY),
+                )
+            finally:
+                connection.close()
+        finally:
+            for suffix in ("", "-wal", "-shm"):
+                try:
+                    path.with_name(path.name + suffix).unlink()
+                except FileNotFoundError:
+                    pass
+
+
+
+
+    def test_government_advisory_health_requires_fresh_complete_saved_collection(self):
+        import time
+
+        source = next(
+            item for item in sources.REGISTRY
+            if item["name"] == "Government advisories"
+        )
+        org_id = self.connection.execute(
+            "INSERT INTO organization(name,created) VALUES(?,?)",
+            ("Government advisory health", time.time()),
+        ).lastrowid
+        asset_id, _ = db.insert_asset(
+            self.connection, org_id, "intel_feed", "government-advisories", "THIRD_PARTY"
+        )
+
+        ok, note = sources.check_source(source, conn=self.connection)
+        self.assertFalse(ok)
+        self.assertIn("no saved", note)
+
+        healthy_payload = {
+            "kev": [{"cve": "CVE-2026-12345"}],
+            "advisories": [{"source": "CISA", "title": "Test advisory"}],
+            "cia_documents": [],
+            "source_errors": [],
+        }
+        db.insert_observation(
+            self.connection, asset_id, "gov_advisories",
+            "public_advisories", healthy_payload,
+        )
+        self.connection.commit()
+        ok, note = sources.check_source(source, conn=self.connection)
+        self.assertTrue(ok)
+        self.assertIn("KEV=1", note)
+
+        self.connection.execute(
+            "UPDATE observation SET last_confirmed=? WHERE asset_id=? "
+            "AND source='gov_advisories' AND key='public_advisories'",
+            (time.time() - 12 * 3600 - 1, asset_id),
+        )
+        self.connection.commit()
+        ok, note = sources.check_source(source, conn=self.connection)
+        self.assertFalse(ok)
+        self.assertIn("stale", note)
+
+        degraded_payload = {
+            **healthy_payload,
+            "source_errors": [{"source": "CISA_ALERTS", "error": "Timeout"}],
+        }
+        db.insert_observation(
+            self.connection, asset_id, "gov_advisories",
+            "public_advisories", degraded_payload,
+        )
+        self.connection.commit()
+        ok, note = sources.check_source(source, conn=self.connection)
+        self.assertFalse(ok)
+        self.assertIn("partial collection", note)
+        self.assertIn("CISA_ALERTS", note)
+
+
     def test_metadata_refresh_preserves_health_and_does_not_network(self):
         sources.ensure_registry(self.connection)
         self.connection.execute(
