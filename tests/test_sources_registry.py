@@ -24,7 +24,7 @@ class SourceRegistryHealthTests(unittest.TestCase):
         path = Path("/tmp") / f"aegis-cli-check-{id(self)}.sqlite3"
         original_connect = db.connect
 
-        def check(source, timeout):
+        def check(source, timeout, conn=None):
             if source["name"] == "DNS":
                 return False, "controlled DNS failure"
             if source["name"] == "Local NVD 2.0 snapshot":
@@ -80,6 +80,67 @@ class SourceRegistryHealthTests(unittest.TestCase):
                     path.with_name(path.name + suffix).unlink()
                 except FileNotFoundError:
                     pass
+
+
+
+
+    def test_government_advisory_health_requires_fresh_complete_saved_collection(self):
+        import time
+
+        source = next(
+            item for item in sources.REGISTRY
+            if item["name"] == "Government advisories"
+        )
+        org_id = self.connection.execute(
+            "INSERT INTO organization(name,created) VALUES(?,?)",
+            ("Government advisory health", time.time()),
+        ).lastrowid
+        asset_id, _ = db.insert_asset(
+            self.connection, org_id, "intel_feed", "government-advisories", "THIRD_PARTY"
+        )
+
+        ok, note = sources.check_source(source, conn=self.connection)
+        self.assertFalse(ok)
+        self.assertIn("no saved", note)
+
+        healthy_payload = {
+            "kev": [{"cve": "CVE-2026-12345"}],
+            "advisories": [{"source": "CISA", "title": "Test advisory"}],
+            "cia_documents": [],
+            "source_errors": [],
+        }
+        db.insert_observation(
+            self.connection, asset_id, "gov_advisories",
+            "public_advisories", healthy_payload,
+        )
+        self.connection.commit()
+        ok, note = sources.check_source(source, conn=self.connection)
+        self.assertTrue(ok)
+        self.assertIn("KEV=1", note)
+
+        self.connection.execute(
+            "UPDATE observation SET last_confirmed=? WHERE asset_id=? "
+            "AND source='gov_advisories' AND key='public_advisories'",
+            (time.time() - 12 * 3600 - 1, asset_id),
+        )
+        self.connection.commit()
+        ok, note = sources.check_source(source, conn=self.connection)
+        self.assertFalse(ok)
+        self.assertIn("stale", note)
+
+        degraded_payload = {
+            **healthy_payload,
+            "source_errors": [{"source": "CISA_ALERTS", "error": "Timeout"}],
+        }
+        db.insert_observation(
+            self.connection, asset_id, "gov_advisories",
+            "public_advisories", degraded_payload,
+        )
+        self.connection.commit()
+        ok, note = sources.check_source(source, conn=self.connection)
+        self.assertFalse(ok)
+        self.assertIn("partial collection", note)
+        self.assertIn("CISA_ALERTS", note)
 
 
     def test_metadata_refresh_preserves_health_and_does_not_network(self):
