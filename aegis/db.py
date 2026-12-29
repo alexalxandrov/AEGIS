@@ -548,7 +548,7 @@ def claim(
     *,
     strict_run_id: bool = False,
 ) -> dict | None:
-    """Atomically lease one eligible task.
+    """Atomically claim one eligible task; this is not a time-based lease.
 
     The general queue preserves its legacy behavior: a run-specific claim first
     prefers that run's task, then may fall back to an unassigned task. Scan
