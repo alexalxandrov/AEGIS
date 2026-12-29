@@ -310,4 +310,4 @@ The seven root-level files named like `<sqlite3.Connection object at ...>` were 
 
 ### Crawler policy gap (next repair block)
 
-The concept's strict no-resource-content rule takes precedence over an older contradictory crawler paragraph that proposed storing raw HTML. The current implementation still uses GET for pages and stores HTML in evidence; replace it with a same-origin sitemap/robots metadata inventory and HEAD-only page checks. No page-body fallback, cookies, auth material or query strings may be retained. This item is not complete until regression tests pass.
+The concept's strict no-resource-content rule takes precedence over an older contradictory crawler paragraph that proposed storing raw HTML. PR #10 implements a same-origin sitemap/robots URL inventory and HEAD-only page checks. Runner persists structured status/header observations and no per-page HTML findings or evidence. Regression tests cover body non-access, cookie exclusion, external redirects and VERIFIED scope. This item remains pending until PR #10 passes CI and is merged.
