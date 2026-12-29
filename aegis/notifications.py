@@ -6,6 +6,7 @@ No network delivery occurs unless a channel is explicitly configured.
 from __future__ import annotations
 
 import json
+import math
 import os
 import smtplib
 import ssl
@@ -22,6 +23,16 @@ BASE_RETRY_SECONDS = 30.0
 MAX_RETRY_SECONDS = 24 * 3600.0
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _open_https_request(request, timeout: float):
+    opener = urllib.request.build_opener(_NoRedirect)
+    return opener.open(request, timeout=timeout)
+
+
 def _recipients(value: str) -> list[str]:
     return sorted({item.strip() for item in value.replace(";", ",").split(",") if item.strip()})
 
@@ -32,8 +43,15 @@ def configured_channels(environ: dict[str, str] | None = None) -> list[str]:
     if env.get("AEGIS_TELEGRAM_BOT_TOKEN") and env.get("AEGIS_TELEGRAM_CHAT_ID"):
         channels.append("telegram")
     webhook = str(env.get("AEGIS_WEBHOOK_URL") or "").strip()
-    parsed = urllib.parse.urlparse(webhook)
-    if parsed.scheme == "https" and parsed.hostname and not parsed.username and not parsed.password:
+    try:
+        parsed = urllib.parse.urlparse(webhook)
+        webhook_valid = (
+            parsed.scheme == "https" and parsed.hostname
+            and not parsed.username and not parsed.password
+        )
+    except ValueError:
+        webhook_valid = False
+    if webhook_valid:
         channels.append("webhook")
     if (
         env.get("AEGIS_SMTP_HOST")
@@ -123,7 +141,7 @@ def enqueue_due_digests(connection=None, *, now: float | None = None) -> int:
             interval_hours = float(os.environ.get("AEGIS_DIGEST_INTERVAL_HOURS", "0"))
         except (TypeError, ValueError):
             return 0
-        if interval_hours <= 0 or not configured_channels():
+        if not math.isfinite(interval_hours) or interval_hours <= 0 or not configured_channels():
             return 0
         if not c.in_transaction:
             c.execute("BEGIN IMMEDIATE")
@@ -190,7 +208,7 @@ def _deliver(channel: str, payload: dict[str, Any], timeout: float = 10.0) -> No
             headers={"Content-Type": "application/json"},
             method="POST",
         )
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with _open_https_request(request, timeout=timeout) as response:
             result = json.loads(response.read().decode("utf-8"))
         if not isinstance(result, dict) or not result.get("ok"):
             raise RuntimeError("Telegram API rejected the message")
@@ -295,7 +313,7 @@ def dispatch_outbox(connection=None, *, limit: int = 10, now: float | None = Non
                     (
                         "failed" if exhausted else "queued",
                         current + delay,
-                        f"{type(exc).__name__}"[:120],
+                        f"{type(exc).__name__}: {exc}"[:500],
                         row["id"],
                     ),
                 )
