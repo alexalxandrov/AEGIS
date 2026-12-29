@@ -395,3 +395,21 @@ The registry no longer reports Government advisories healthy merely because publ
 ### Scan queue restart semantics audit (PR #16; CI green, merge pending)
 
 Clarified that `db.claim()` is an atomic status claim, not a time-based lease: the task schema has no lease expiry or heartbeat. Scan startup recovery intentionally marks in-flight `scan_run` rows `interrupted`, their `scan_task`/queue task rows failed, and leaves never-started queued runs queued for dispatch. This avoids silently replaying potentially active collection after a process restart, but automatic retry/backoff and expiring leases are not implemented. Added `tests/test_queue_recovery.py` to lock down this restart behavior, and corrected misleading lease wording in `db.py`/`jobs.py`. CI passed on head `372dcece5614092c4b91abae31d11987da60f943`: Python 3.11, Python 3.12, compileall and frontend production build.
+
+
+## Confidence scoring foundation (2026-12-29; PR #16, partial)
+
+- Added observation-level `evidence_class` and `attribution_confidence` without
+  changing existing passive/active `source_class` semantics.
+- Added deterministic asset confidence aggregation. Repeated observations
+  within one declared class do not stack; distinct reviewed classes combine;
+  TTL-expired evidence is excluded.
+- Tentacles can declare evidence class, existence confidence and direct
+  attribution confidence. Unclassified adapters do not raise the asset scores.
+- Attribution is deliberately not inferred from DNS, ASN, CDN, domain-name
+  shape, or VERIFIED scope.
+- Tests cover class aggregation, repeat observations, TTL expiry, separate
+  attribution, persistence and Engine metadata propagation.
+- Remaining: classify each adapter's provenance/independence, document
+  calibration limits, add graph-edge confidence correlation, and validate on
+  permitted seed domains. Phase 1 remains partial.
