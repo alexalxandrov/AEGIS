@@ -467,7 +467,9 @@ def _record_certificate_graph(
         )
     for organization in details.get("subject_organizations") or []:
         organization = str(organization).strip()
-        if not organization:
+        if not organization or _existing_asset_is_out_of_scope(
+            conn, org_id, "organization_entity", organization
+        ):
             continue
         organization_id = _asset(conn, org_id, "organization_entity", organization)
         store.edge(
@@ -476,7 +478,9 @@ def _record_certificate_graph(
             confidence=confidence, obs_ids=obs_ids,
         )
     issuer_dn = str(details.get("issuer_dn") or "").strip()
-    if issuer_dn:
+    if issuer_dn and not _existing_asset_is_out_of_scope(
+        conn, org_id, "certificate_issuer", issuer_dn
+    ):
         issuer_id = _asset(conn, org_id, "certificate_issuer", issuer_dn)
         store.edge(
             conn, cert_asset_id, issuer_id, "certificate_issued_by",
@@ -709,8 +713,13 @@ def _enrich_asn(conn: sqlite3.Connection, org_id: int, ip_values: Iterable[str])
             asn_number = int(asn)
         except (ValueError, TypeError):
             continue
+        if _existing_asset_is_out_of_scope(conn, org_id, "ip", str(address)):
+            continue
+        asn_value = f"AS{asn_number}"
+        if _existing_asset_is_out_of_scope(conn, org_id, "asn", asn_value):
+            continue
         ip_id = _asset(conn, org_id, "ip", str(address))
-        asn_id = _asset(conn, org_id, "asn", f"AS{asn_number}")
+        asn_id = _asset(conn, org_id, "asn", asn_value)
         changed = db.insert_observation(
             conn, ip_id, "certificate_intel", "local_ip2asn",
             {
@@ -752,6 +761,8 @@ def _enrich_geoip(conn: sqlite3.Connection, org_id: int, ip_values: Iterable[str
         ip_value = str(item.get("ip") or "")
         if not ip_value:
             continue
+        if _existing_asset_is_out_of_scope(conn, org_id, "ip", ip_value):
+            continue
         ip_id = _asset(conn, org_id, "ip", ip_value)
         db.insert_observation(
             conn, ip_id, "certificate_intel", "local_geoip",
@@ -777,11 +788,19 @@ def _match_sslbl(conn: sqlite3.Connection, org_id: int) -> dict[str, Any]:
            WHERE org_id=? AND fingerprint_sha1 IS NOT NULL""", (org_id,)
     ).fetchall():
         fingerprint = str(row["fingerprint_sha1"]).lower()
+        if _existing_asset_is_out_of_scope(
+            conn, org_id, "certificate", str(row["certificate_id"])
+        ):
+            continue
         asset_id = _asset(conn, org_id, "certificate", str(row["certificate_id"]))
         fingerprint_to_assets.setdefault(fingerprint, set()).add(asset_id)
     for row in conn.execute(
-        "SELECT details_json FROM certificate_current WHERE org_id=?", (org_id,)
+        "SELECT domain,endpoint_ip,details_json FROM certificate_current WHERE org_id=?", (org_id,)
     ).fetchall():
+        if _existing_asset_is_out_of_scope(conn, org_id, "domain", row["domain"]):
+            continue
+        if _existing_asset_is_out_of_scope(conn, org_id, "ip", row["endpoint_ip"]):
+            continue
         try:
             details = json.loads(row["details_json"] or "{}")
         except (TypeError, ValueError):
@@ -789,7 +808,10 @@ def _match_sslbl(conn: sqlite3.Connection, org_id: int) -> dict[str, Any]:
         fingerprint = str(details.get("fingerprint_sha1") or "").lower()
         sha256 = str(details.get("fingerprint_sha256") or "").lower()
         if fingerprint and sha256:
-            asset_id = _asset(conn, org_id, "certificate", "sha256:" + sha256)
+            certificate_value = "sha256:" + sha256
+            if _existing_asset_is_out_of_scope(conn, org_id, "certificate", certificate_value):
+                continue
+            asset_id = _asset(conn, org_id, "certificate", certificate_value)
             fingerprint_to_assets.setdefault(fingerprint, set()).add(asset_id)
     if not fingerprint_to_assets:
         return {"matches": [], "feed": None, "source_errors": []}
