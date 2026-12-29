@@ -7,19 +7,44 @@
 - На контрольных точках (GATE) принимается решение «идти дальше / менять курс / остановиться».
 - Ничего из `concept.txt → Анти-скоуп` в roadmap не добавляется.
 
+### Фиксация прогресса на 2026-12-29
+
+**Формально закрыто: 0 из 11 фаз.** Ни одна фаза пока не прошла полностью свой критерий «Готово, когда» и необходимые эксплуатационные проверки. Это не означает отсутствие реализации: перечисленные ниже фазы имеют частично реализованные компоненты, но критерии приёмки остаются неполными.
+
+| Фаза | Статус | Что уже есть | Что мешает закрыть |
+|---|---|---|---|
+| 0 — фундамент | Частично | SQLite, схема/миграции, CLI/API, scope, source registry, task queue | Clean install, проверка Ollama на операторском хосте, реальная проверка источников и полного active gate |
+| 1 — пассивная разведка | Частично | CT, DNS, email policy, локальные IP/ASN/GeoIP и vuln snapshots, graph observations | Полное покрытие источников, атрибуция/уверенности и end-to-end проверка графа на разрешённых целях |
+| 2 — активная разведка | Частично | TLS/HTTP, bounded network scan, DNS brute opt-in, metadata-only HEAD crawler | Полный аудит всех legacy entry points, controlled-lab validation и оставшиеся активные адаптеры |
+| 3 — граф и история | Частично | Observation history, edges, change events, diff | Полноценные temporal graph queries, as-of snapshots и diff произвольных дат |
+| 4 — AI Analyst | Частично | Ollama agent, read-only tools, organisation-scoped IDs/citations, untrusted evidence handling | Claim-level grounding, факт/гипотеза с детерминированной проверкой, расширенные adversarial tests и local Ollama smoke test |
+| 5 — мониторинг и доставка | Частично | Per-domain cadence MVP: 1h/6h/24h, durable asset-scoped jobs, restart catch-up | IP/service/certificate cadence, alerts, scheduled digest, UI и недельная проверка без вмешательства |
+| 6 — Risk Engine | Частично | NVD/EPSS/OSV layers, finding records, persisted risk assessments | Полная explainable risk model, evidence classes и lifecycle проверки |
+| 7 — baseline и аномалии | Частично | Organisation baseline timestamp, diff и change events | Robust statistics (median/MAD), anomaly rules и проверка на реальных временных рядах |
+| 8 — доступность | Частично | HTTP/TLS/DNS наблюдения и расписание для выбранных доменов | Отдельные availability time series, p50/p95, latency/degradation classes и проверка с нескольких точек |
+| 9 — remediation | Частично | Ручное изменение состояния finding и аудит действий | Состояния fixed-unverified/verified/stale и автоматическая целевая перепроверка с reopen при неуспехе |
+| 10 — отчёты и hardening | Частично | JSON/CSV/Markdown reports, миграционные backups, CI | PDF, tested restore/retention, Prometheus/structured ops metrics, load/security/legal review |
+
+Устаревшие требования Docker/Postgres из исторической версии Phase 0 заменены на согласованную архитектуру SQLite/local-first/no Docker. Удалённые quota-bound сервисы (RDAP/RIPEstat/WHOIS/archive APIs и аналоги) не считаются обязательными пробелами реализации: актуальная стратегия использует проверяемые локальные snapshots и доступные открытые feeds.
+
+**Отдельный recovery-план в GitHub Issue #5:** 17/22 рабочих пунктов закрыты (77.3%); 7/8 критериев ремонтной серии выполнены (87.5%). Эти проценты относятся только к recovery-плану, а не к готовности всего продукта.
+
+Последние слитые repair PR #6–#12 прошли CI: Python 3.11/3.12, compileall и frontend build. Это не заменяет clean-install, Ollama и real-network smoke validation на операторской машине.
+
+
 ---
 
 ## PHASE 0 — Фундамент и проверка реальности (1–2 недели)
 
-14 | - [ ] Репозиторий, `python -m aegis init` + конфиг, логирование
-15 | - [ ] **Проверка LLM на вашем железе:** какая модель запускается, скорость, качество на тестовом finding
+- [x] Репозиторий, `python -m aegis init` + конфиг, логирование
+- [ ] **Проверка LLM на вашем железе:** какая модель запускается, скорость, качество на тестовом finding
 - [ ] БД: `Organization`, `Seed`, `Asset`, `Observation`, `Edge`, `Finding`, `Task`, `SourceHealth`
-- [ ] Очередь задач на Postgres (`SKIP LOCKED`) + планировщик
+- [x] Durable SQLite task queue + per-domain schedule dispatcher; retry/backoff and lease recovery remain open
 - [ ] **Scope-ядро:** статусы `VERIFIED/CANDIDATE/THIRD_PARTY/OUT_OF_SCOPE`, отказ запуска active-щупальца вне `VERIFIED`, журнал действий
 - [ ] Реестр источников: лимиты, ToS/лицензия, health-check; **проверка, какие бесплатные источники реально работают сейчас**
 - [ ] Контракт `Tentacle` + пустой пример
 
-**Готово, когда:** `docker compose up` поднимает всё; `aegis check` показывает, какая LLM работает и какие источники живы; попытка активной пробы по не-`VERIFIED` активу отклоняется.
+**Готово, когда:** свежая установка без Docker поднимает SQLite + API; `aegis check` показывает состояние Ollama и источников; попытка активной пробы по не-`VERIFIED` активу отклоняется. Локальная clean-install и Ollama smoke-проверка пока не выполнены.
 
 ---
 
