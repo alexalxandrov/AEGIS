@@ -54,17 +54,17 @@ PR #16 реализует единое исключение `OUT_OF_SCOPE` в pa
 
 ## PHASE 1 — Пассивная разведка (2–3 недели)
 
-- [ ] CT: crt.sh + кэш/ретраи
-- [ ] DNS: несколько резолверов, сравнение ответов, **начало собственной истории DNS**
-- [ ] RDAP (домен и IP), BGP/ASN (RIPEstat, Team Cymru, PeeringDB)
-- [ ] Shodan InternetDB (по IP), Wayback CDX, Common Crawl index
-- [ ] GitHub-поиск (упоминания хостов; секреты — маскировать)
-- [ ] Репутационные фиды (abuse.ch, DNSBL низкий объём)
-- [ ] Нормализация, дедуп, правило записи «наблюдение только при изменении + last_confirmed»
-- [ ] Атрибуция: `existence_confidence` и `attribution_confidence`; стоп-лист CDN/облаков; лимит глубины pivoting
-- [ ] Граф: `Domain → Subdomain → IP → ASN`, `Certificate`
+- [x] Certificate Transparency: выбранные официальные CT logs, локальный mirror, durable per-log cursors, resume и backoff; crt.sh оставлен только как локальный legacy-cache fallback.
+- [x] DNS: несколько резолверов, сравнение ответов/ошибок, negative answers отдельно от timeout, append-only DNS history и temporal graph.
+- [x] Routing/ASN: локальные IPtoASN и NRO/RIR snapshots плюс RIPE RIS MRT RIB/UPDATE archive; live RDAP/WHOIS/RIPEstat/Team Cymru per-object lookups исключены из source design.
+- [x] Quota-bound providers пересмотрены: Shodan InternetDB, Wayback CDX и Common Crawl не являются активными адаптерами текущей архитектуры.
+- [ ] GitHub mention search не реализован; перед добавлением нужен отдельный дизайн источника, redaction секретов, лимитов и лицензий.
+- [x] Репутационные источники: SSLBL certificate feed и выбранные public IP/CIDR feeds с cache TTL, publisher pacing и backoff. DNSBL как отдельный источник в текущий registry не входит.
+- [x] Нормализация и dedup: повтор одинакового observation обновляет `last_confirmed`, изменение записывает новую evidence-строку; есть повторный-run regression test.
+- [ ] Атрибуция: поля `existence_conf` и `attribution_conf` есть в схеме, но runner не назначает им единый evidence-backed score; CDN/cloud stop-list и формальный pivot-depth policy требуют отдельной реализации.
+- [x] Базовые связи графа: `Domain → Subdomain → IP → ASN` и Certificate relations записываются; temporal edge history/time travel и idempotent removal покрыты regression-тестом. Полная traversal/relationship-confidence валидация остаётся в Phase 2.
 
-**Готово, когда:** по seed-домену получаем граф с уверенностями; повторный прогон не плодит дубликаты наблюдений; видно, какие источники дали что.
+**Готово, когда:** по seed-домену получаем граф с объяснимыми confidence scores; повторный прогон не плодит дубликаты наблюдений; видно, какие источники дали каждое ребро и observation. Confidence scoring и GitHub mentions пока не закрыты.
 
 ---
 
