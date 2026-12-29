@@ -27,7 +27,7 @@
 
 Устаревшие требования Docker/Postgres из исторической версии Phase 0 заменены на согласованную архитектуру SQLite/local-first/no Docker. Удалённые quota-bound сервисы (RDAP/RIPEstat/WHOIS/archive APIs и аналоги) не считаются обязательными пробелами реализации: актуальная стратегия использует проверяемые локальные snapshots и доступные открытые feeds.
 
-**Отдельный recovery-план в GitHub Issue #5:** 20/22 рабочих пунктов закрыты (90.9%); 8/8 критериев ремонтной серии выполнены (100%). Эти проценты относятся только к recovery-плану, а не к готовности всего продукта.
+**Отдельный recovery-план в GitHub Issue #5:** 21/22 рабочих пунктов закрыты (95.5%); 8/8 критериев ремонтной серии выполнены (100%). Эти проценты относятся только к recovery-плану, а не к готовности всего продукта.
 
 Последние слитые repair PR #6–#12 прошли CI: Python 3.11/3.12, compileall и frontend build. Это не заменяет clean-install, Ollama и real-network smoke validation на операторской машине.
 
@@ -126,7 +126,7 @@
 
 - [x] MVP cadence per domain asset: `critical` 1h / `high` 6h / `standard` 24h; passive CT/DNS/email-policy, explicit VERIFIED-only active HTTP/TLS/HEAD crawler.
 - [x] Passive IP cadence: PTR DNS, local ASN/RIR/GeoIP and public-feed correlation, filtered to the exact scheduled asset IDs (PR #21).
-- [x] Active IP cadence: VERIFIED-only network_scan with exact scheduled asset filtering (PR #29).
+- [x] Active IP cadence: VERIFIED-only network_scan with exact scheduled asset filtering (PR #28).
 - [ ] Add service and certificate cadence adapters with their own explicit asset-scoped runner contracts.
 - [ ] Генерация findings из изменений (правила)
 - [ ] Алерты: Telegram, e-mail (свой SMTP), webhook
@@ -224,7 +224,7 @@ PR #18 merged. GitHub Actions now verifies a fresh temporary SQLite database, `p
 
 ### Recovery documentation update (2026-12-29)
 
-Recovery Issue #5: 20/22 work items complete (90.9%); 8/8 repair acceptance checks complete. PR #19 reconciled architecture docs; PR #20 integrated AI.py passive domain monitoring; PR #21 added passive IP cadence with exact asset filtering; PR #25 added opt-in alerts and scheduled digests; the evidence-backed gap analysis is recorded in docs/GAP_ANALYSIS_2026-12-29.md. Service/certificate cadence remains open; product roadmap remains 0/11 fully accepted phases.
+Recovery Issue #5: 21/22 work items complete (95.5%); 8/8 repair acceptance checks complete. PR #19 reconciled architecture docs; PR #20 integrated AI.py passive domain monitoring; PR #21 added passive IP cadence with exact asset filtering; PR #25 added opt-in alerts and scheduled digests; PR #28 added VERIFIED-only active IP cadence and exact asset filtering; the evidence-backed subsystem review is recorded in GAP_ANALYSIS.md. Service/certificate cadence remains open; product roadmap remains 0/11 fully accepted phases.
 
 Recovery update: PR #20 merged AI.py's passive domain monitoring into the durable SQLite scheduler and disabled direct passive LLM collection. Asset-scoped DNS PTR enrichment is now limited to selected/linked IPs. This completes the domain integration portion only; Phase 5 remains partial until IP/service/certificate cadence, alert delivery and scheduled digests are implemented and validated.
 
@@ -234,4 +234,4 @@ Recovery update: PR #25 added the durable opt-in notification outbox, Telegram/e
 
 Recovery gap analysis completed: see `docs/GAP_ANALYSIS_2026-12-29.md`. The report documents current and missing behavior for graph/time-travel, risk, AI citations, scheduler retries/leases and remediation verification. Analysis completion does not imply implementation completion.
 
-Recovery update: PR #29 added active IP cadence. It requires VERIFIED scope, uses network_scan and is filtered to the scheduled IP asset IDs. Service and certificate cadence remain open.
+Recovery update: PR #28 added active IP cadence. It requires VERIFIED scope, uses network_scan and is filtered to the scheduled IP asset IDs. Service and certificate cadence remain open.
