@@ -577,12 +577,12 @@ class UnifiedOllamaAgent:
                 "проверку citation IDs внутри текущей организации."
             )
         else:
-            lines = ["Выводы, подтверждённые записями AEGIS:"]
+            lines = ["Тезисы с валидными ссылками на записи текущей организации:"]
             for item in accepted:
                 label = "Факт" if item["kind"] == "fact" else "Гипотеза"
                 lines.append(
-                    f"- [{label}] {item['text']} "
-                    f"(доказательства: {', '.join(item['cites'])})"
+                    f"- [классификация модели: {label}] {item['text']} "
+                    f"(валидные ссылки: {', '.join(item['cites'])})"
                 )
             if payload.get("insufficient") is True:
                 lines.append("Дополнительно: имеющихся данных недостаточно для полного вывода.")
