@@ -133,6 +133,33 @@ export interface ChangeEvent {
   run_id?: number;
 }
 
+export interface WorkerHealth {
+  observed_at: number;
+  scheduler: {
+    running: boolean;
+    stopping: boolean;
+    poll_seconds: number;
+    last_success_at: number | null;
+    last_success_age_seconds: number | null;
+    last_error: string | null;
+    last_error_at: number | null;
+  };
+  workers: {
+    active_count: number;
+    active_run_ids: number[];
+  };
+  queue: {
+    queued: number;
+    due: number;
+    running: number;
+    expired_leases: number;
+    oldest_queued_at: number | null;
+    oldest_queued_age_seconds: number | null;
+    oldest_running_heartbeat_at: number | null;
+    oldest_running_heartbeat_age_seconds: number | null;
+  };
+}
+
 export interface MonitoringSchedule {
   id: number;
   org_id: number;
