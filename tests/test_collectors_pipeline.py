@@ -472,6 +472,53 @@ class PassiveCollectorPipelineTests(unittest.TestCase):
         self.assertEqual(evidence["ttl"], 75)
 
 
+    def test_dns_a_result_is_classified_per_asset_with_cache_provenance(self):
+        seed = self.connection.execute(
+            "SELECT id FROM asset WHERE org_id=1 AND kind='domain' AND value='example.com'"
+        ).fetchone()
+        asset_id = int(seed["id"])
+        resolvers = ("192.0.2.53", "192.0.2.54")
+        negative_result = {
+            "agree": True,
+            "values": [],
+            "per_resolver": {
+                resolver: [] for resolver in resolvers
+            },
+            "errors": {
+                resolver: "nxdomain" for resolver in resolvers
+            },
+        }
+        runner._dns_cache.clear()
+        runner._dns_cache_metadata.clear()
+        with patch("aegis.runner.config.DNS_RESOLVERS", resolvers), patch(
+            "aegis.runner.cached_dns", return_value=negative_result
+        ), patch(
+            "aegis.runner._dns_cache_info",
+            return_value={
+                "cache_hit": False,
+                "cache_age_seconds": 0.0,
+                "observed_at": 100.0,
+            },
+        ), patch("aegis.runner.email_tentacle.check", return_value={}), patch(
+            "aegis.runner.ti.query_domain", return_value=None
+        ), patch("aegis.runner.passive_dns.lookup", return_value=[]):
+            stats = runner.run_org(
+                self.connection,
+                "Pipeline test",
+                allow_active=False,
+                enabled_sources={"dns"},
+            )
+        self.assertEqual(
+            stats["source_asset_ids"]["dns_A_authority"],
+            [asset_id],
+        )
+        result = stats["source_asset_results"]["domain_dns_A_rrset"][str(asset_id)]
+        self.assertTrue(result["coverage_complete"])
+        self.assertEqual(result["outcome"], "negative")
+        self.assertEqual(result["negative_proof"], "nxdomain_consensus")
+        self.assertFalse(result["cache_hit"])
+        self.assertEqual(result["observed_at"], 100.0)
+
     def test_dns_brute_is_only_run_when_explicitly_selected(self):
         runner._dns_cache.clear()
         runner._email_cache.clear()
