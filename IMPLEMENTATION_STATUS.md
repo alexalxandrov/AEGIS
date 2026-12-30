@@ -550,7 +550,7 @@ This is the base classification contract, not completion of every future finding
 - Absence authority is opt-in only: `source_registry.meta_json` must explicitly contain `absence_authoritative: true`; the source task must be `done`, coverage must be explicitly complete, and the global scan run must also be `done`.
 - `evaluate_absence_authority()` returns an explainable decision for one exact asset/source/dataset. A later partial/failed/skipped result covering that same asset/dataset supersedes an older successful result. A result that does not cover the asset does not supersede its earlier evaluation.
 - SQLite guards reject UPDATE/DELETE on the ledger. `jobs.get_run()` exposes parsed `source_evaluations` on scan detail.
-- The runner now appends execution-only source evaluations for exact scopes traversed by DNS A, CT (crt.sh), DNS PTR, local ASN/RIR/GeoIP, IP public-feed correlation, HTTP/TLS, crawler, DNS brute and domain/IP network-scan adapters. Separate dataset keys distinguish domain DNS from IP PTR and domain scans from IP scans. Active collector scopes are captured only after the existing per-target scope gate succeeds. Every entry retains the persisted source-task terminal status, but coverage_complete=false and absence_authoritative=false because no adapter yet proves complete per-asset coverage. The ledger does not change finding state or close findings.
+- The runner appends execution-only source evaluations for exact scopes traversed by CT (crt.sh), DNS PTR, other DNS record collectors, local ASN/RIR/GeoIP, IP public-feed correlation, HTTP/TLS, crawler, DNS brute and domain/IP network-scan adapters. Separate dataset keys distinguish domain DNS from IP PTR and domain scans from IP scans. Active collector scopes are captured only after the existing per-target scope gate succeeds. These non-A datasets still set coverage_complete=false and absence_authoritative=false. DNS A is handled separately under its own exact dataset and proof contract below. No ledger entry mutates or closes a finding.
 
 ### Remaining integration work
 
@@ -567,3 +567,22 @@ This is a source-completeness foundation, not an automated finding closure imple
 - Finding detail displays proof class, rule version, first/last seen, occurrence count, verified evidence references with per-observation TTL/freshness and the latest audit events.
 - The history endpoint supports newest-first cursor pagination (order=desc, before_id) as well as the existing oldest-first (after_id) flow. The UI requests the latest 20 events.
 - The UI does not equate fact with semantic proof: it shows the rule taxonomy/proof metadata and keeps unclassified explicit. Expired/unknown evidence does not trigger a state change.
+
+## DNS A per-asset authoritative-negative evidence (2026-12-30; branch `aegis/finding-lifecycle-history`)
+
+- New `aegis.dns_evidence.classify_dns_rrset_result()` classifies one domain's A RRset from the actual resolver response map. Positive coverage requires matching non-empty answers from all configured resolvers; an authoritative negative requires every resolver to return the same explicit `NXDOMAIN` or `NoAnswer` outcome.
+- Timeouts, no-response, missing resolver outcomes, disagreement, mixed positive/negative results and cache-hit negative answers remain `unknown`/incomplete. A cached positive result is non-negative and therefore cannot authorize absence for that asset.
+- `runner.cached_dns()` retains separate cache provenance metadata without changing its existing result object/API. The DNS A runner emits an exact per-domain `domain_dns_A_rrset` result and an explicit asset scope.
+- `jobs._record_source_evaluations()` persists the DNS A per-asset results only when the exact source scope is covered. It writes coverage/authority only if every scoped domain has a complete positive/negative result, the DNS source task is terminal `done`, and the global scan run has already been persisted as `done`. The ledger write follows the terminal run update in the same SQLite transaction.
+- The DNS source registry opts into absence proof only for dataset `domain_dns_A_rrset` and proof classes `nxdomain_consensus` / `nodata_consensus`. Source registry also has an exact dataset allowlist; authority cannot be reused for AAAA, MX, TXT, PTR or another DNS dataset.
+- `evaluate_absence_authority()` remains a decision-only API. It grants authority only to the exact asset/source/dataset in the latest applicable evaluation and returns the stored proof class. It does not resolve or mutate a finding.
+- Regression tests cover resolver consensus, cache-hit rejection, timeout/mixed/missing responses, registry proof-class and dataset allowlists, per-asset isolation, global partial-run rejection, and runner/jobs integration.
+
+### Remaining DNS/finding lifecycle work
+
+- DNS A negative proof is now available to a future rule-specific resolution policy, but no existing finding is automatically resolved from it.
+- Other DNS RR types and the other adapters remain execution-only until they provide their own exact per-asset proof and coverage contracts.
+- Finding closure must be mapped to an explicit rule identity and positive/negative semantics; an A-record absence must not close unrelated DNS/TLS/service findings.
+- Stale/freshness states and evidence-disappearance resolution remain open. No source outage, incomplete scan or cached negative result is interpreted as a finding disappearing.
+
+This is the first adapter-specific absence-proof integration, not automated stale/closure acceptance.
