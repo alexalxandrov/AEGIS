@@ -1232,7 +1232,7 @@ def _finish_remediation_verification(
         return None
     row = c.execute(
         """SELECT r.id,r.finding_id,r.org_id,r.status,r.verification_run_id,
-                  f.state finding_state,f.resolution_source_evaluation_id,
+                  f.asset_id,f.state finding_state,f.resolution_source_evaluation_id,
                   f.obs_ids,f.resolution_proof
            FROM remediation r
            JOIN finding f ON f.id=r.finding_id
@@ -1244,17 +1244,41 @@ def _finish_remediation_verification(
     if int(row["verification_run_id"] or 0) != int(run_id):
         return None
 
+    # Bind the proof to the exact single-asset passive verification task.
+    task = c.execute(
+        "SELECT payload FROM task WHERE run_id=? AND kind='scan' ORDER BY id DESC LIMIT 1",
+        (int(run_id),),
+    ).fetchone()
+    try:
+        task_payload = json.loads(task["payload"] or "{}") if task else {}
+    except (TypeError, ValueError, json.JSONDecodeError):
+        task_payload = {}
+    task_is_exact = (
+        isinstance(task_payload, dict)
+        and task_payload.get("mode") == "passive"
+        and task_payload.get("remediation_id") == int(remediation_id)
+        and task_payload.get("revalidation_finding_id") == int(row["finding_id"])
+        and task_payload.get("asset_ids") == [int(row["asset_id"])]
+    )
+
     source_evaluation = None
     evaluation_id = row["resolution_source_evaluation_id"]
-    if row["finding_state"] == "resolved" and evaluation_id is not None:
+    if task_is_exact and row["finding_state"] == "resolved" and evaluation_id is not None:
         source_evaluation = c.execute(
-            """SELECT id,source,dataset_key,details_json
+            """SELECT id,source,dataset_key,asset_ids_json,details_json
                FROM source_evaluation
                WHERE id=? AND run_id=? AND org_id=?
                  AND status='done' AND coverage_complete=1
                  AND absence_authoritative=1""",
             (int(evaluation_id), int(run_id), int(row["org_id"])),
         ).fetchone()
+        if source_evaluation is not None:
+            try:
+                evaluated_assets = json.loads(source_evaluation["asset_ids_json"] or "[]")
+            except (TypeError, ValueError, json.JSONDecodeError):
+                evaluated_assets = []
+            if evaluated_assets != [int(row["asset_id"])]:
+                source_evaluation = None
 
     if source_evaluation is not None and run_status == "done":
         new_status = "verified"
