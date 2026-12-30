@@ -133,7 +133,10 @@ def test_ask_returns_only_validated_citations_and_saves_result(conn):
 
     result = ai_analyst.ask(conn, 1, "Покажи домены", llm_fn=fake_llm)
     assert result["cites"] == ["asset:1", "obs:1"]
-    assert result["insufficient"] is False
+    assert len(result["claims"]) == 2
+    assert result["claims"][0]["cites"] == ["asset:1"]
+    assert result["claims"][1]["cites"] == ["obs:1"]
+    assert result["insufficient"] is True
     assert "Неподтверждённые утверждения/ссылки исключены" in result["answer"]
     assert "НЕДОВЕРЕННЫЕ ДАННЫЕ ДОКАЗАТЕЛЬСТВ" in prompts[0][1]
     assert "ВОПРОС ОПЕРАТОРА" in prompts[0][1]
@@ -189,3 +192,20 @@ def test_empty_question_is_rejected_without_calling_model(conn):
     )
     assert result["error"] == "empty_question"
     assert called == []
+
+
+def test_ask_fails_closed_for_legacy_answer_level_citations(conn):
+    result = ai_analyst.ask(
+        conn,
+        1,
+        "Summarize",
+        llm_fn=lambda system, user: {
+            "answer": "A free-form answer with a global citation list.",
+            "cites": ["asset:1"],
+            "insufficient": False,
+        },
+    )
+    assert result["claims"] == []
+    assert result["cites"] == []
+    assert result["insufficient"] is True
+    assert "ни одно утверждение не прошло" in result["answer"]
