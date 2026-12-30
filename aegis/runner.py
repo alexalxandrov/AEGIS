@@ -619,11 +619,17 @@ def _run_source_checks(
                         )
                         if is_new:
                             stats["assets_new"] += 1
-                        if _observe(conn, asset_id, record_key, normalized_ip, normalized_ip):
+                        if _observe(
+                            conn, asset_id, record_key, normalized_ip, normalized_ip,
+                            ttl=item.get("ttl"),
+                        ):
                             stats["obs_new"] += 1
                         store.edge(conn, asset_id, ip_asset_id, "resolves_to")
                 elif value_data not in (None, [], {}, ""):
-                    if _observe(conn, asset_id, "dns", key, value_data):
+                    if _observe(
+                        conn, asset_id, "dns", key, value_data,
+                        ttl=item.get("ttl"),
+                    ):
                         stats["obs_new"] += 1
         except Exception as e:
             source_failed("dns", e, f"Passive DNS record collection failed for {value}")
