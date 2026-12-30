@@ -34,6 +34,15 @@ export function OverviewPage() {
     },
   });
 
+  const baselineModel = useQuery({
+    queryKey: ["baseline-model", orgId],
+    queryFn: () => api.getBaselineModel(orgId),
+  });
+  const buildBaseline = useMutation({
+    mutationFn: () => api.createBaselineModel(orgId, 14),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["baseline-model", orgId] }),
+  });
+
   if (isLoading) {
     return (
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
@@ -99,6 +108,61 @@ export function OverviewPage() {
             <p className="text-xs text-[var(--text-muted)] mt-1">{data.ollama.warning ?? "Check Ollama"}</p>
           )}
         </div>
+      </div>
+
+      <div className="panel p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-semibold">Statistical baseline</h2>
+            <p className="mt-1 text-xs text-[var(--text-muted)]">
+              Robust median/MAD model from successfully completed scan days. At least five sampled days are required.
+            </p>
+          </div>
+          <button
+            type="button"
+            className="btn-ghost"
+            disabled={buildBaseline.isPending}
+            onClick={() => buildBaseline.mutate()}
+          >
+            {buildBaseline.isPending ? "Building…" : "Build 14-day baseline"}
+          </button>
+        </div>
+        {baselineModel.isLoading && <Skeleton className="h-16" />}
+        {baselineModel.isError && <p className="text-xs text-red-400">Baseline model could not be loaded.</p>}
+        {baselineModel.data?.status === "not_initialized" && (
+          <p className="text-sm text-[var(--text-muted)]">
+            No statistical model exists yet. Build one after several days of completed passive scans.
+          </p>
+        )}
+        {baselineModel.data?.snapshot && (
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge>{baselineModel.data.status.replace(/_/g, " ")}</Badge>
+              <span className="text-xs text-[var(--text-muted)]">
+                {baselineModel.data.snapshot.sample_days.length} sample days · evaluation{" "}
+                {baselineModel.data.snapshot.metrics.evaluation_day ?? "unavailable"}
+              </span>
+            </div>
+            <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-2">
+              {Object.entries(baselineModel.data.snapshot.metrics.anomalies).map(([metric, item]) => (
+                <div key={metric} className="rounded border border-[var(--border)] p-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs">{metric.replace(/_/g, " ")}</span>
+                    <Badge className={item.status === "anomaly" ? "text-amber-400" : ""}>
+                      {item.status.replace(/_/g, " ")}
+                    </Badge>
+                  </div>
+                  <p className="mt-1 text-lg font-semibold tabular-nums">{item.value ?? "—"}</p>
+                  {item.median != null && (
+                    <p className="text-xs text-[var(--text-muted)]">median {item.median.toFixed(2)} · MAD {item.mad?.toFixed(2) ?? "—"}</p>
+                  )}
+                  {item.message && <p className="mt-1 text-xs text-[var(--text-muted)]">{item.message}</p>}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+        {buildBaseline.isError && <p className="text-xs text-red-400">Could not capture baseline snapshot.</p>}
       </div>
 
       <div className="grid lg:grid-cols-2 gap-4">
