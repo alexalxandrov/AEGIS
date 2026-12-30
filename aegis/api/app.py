@@ -913,6 +913,151 @@ def create_app() -> FastAPI:
             "next_before_id": next_before_id,
         }
 
+    @app.post("/api/findings/{finding_id}/revalidate", status_code=202)
+    def revalidate_finding(
+        finding_id: int, connection=Depends(get_db)
+    ):
+        """Queue a passive, exact-asset revalidation for a finding's verified sources.
+
+        Unsupported/active-only evidence sources are reported, never silently
+        promoted to active scans. This request does not itself mutate finding
+        state; only a registered source-specific lifecycle proof may resolve it.
+        """
+        finding = _finding_or_404(connection, finding_id)
+        if finding["state"] not in {"open", "baseline"}:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "message": "Only open or baseline findings can be revalidated automatically.",
+                    "state": finding["state"],
+                },
+            )
+        asset_id = int(finding["asset_id"])
+        asset_kind = str(finding["asset_kind"] or "").strip().lower()
+        asset_scope = str(finding["asset_scope"] or "CANDIDATE").strip().upper()
+        if asset_kind not in {"domain", "ip"}:
+            raise HTTPException(
+                status_code=409,
+                detail={"message": "Only domain and IP findings support passive revalidation."},
+            )
+        if asset_scope == scope.OUT_OF_SCOPE:
+            raise HTTPException(
+                status_code=409,
+                detail={"message": "Out-of-scope assets cannot be revalidated."},
+            )
+
+        finding_detail = _finding_dict(connection, finding, include_observations=False)
+        if not finding_detail.get("evidence_refs_complete"):
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "message": "Evidence references are incomplete or invalid; review the finding before revalidation.",
+                    "evidence_ids_total": finding_detail.get("evidence_ids_total", 0),
+                    "evidence_count": finding_detail.get("evidence_count", 0),
+                    "evidence_ids_invalid": finding_detail.get("evidence_ids_invalid", 0),
+                },
+            )
+        evidence_refs = finding_detail.get("evidence_refs") or []
+        if not evidence_refs:
+            raise HTTPException(
+                status_code=409,
+                detail={"message": "The finding has no verified observation sources to revalidate."},
+            )
+
+        source_aliases = {
+            "dns_a": "dns",
+            "dns_aaaa": "dns",
+            "email": "email_policy",
+            "ct": "crt.sh",
+        }
+        passive_sources = set(jobs.default_sources("passive"))
+        selected_sources = set()
+        unsupported_sources = set()
+        for reference in evidence_refs:
+            source_name = str(reference.get("source") or "").strip().lower()
+            mapped = source_aliases.get(source_name, source_name)
+            if mapped in passive_sources:
+                selected_sources.add(mapped)
+            else:
+                unsupported_sources.add(source_name or "(unknown)")
+        if not selected_sources:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "message": "This finding only references active-only or unsupported sources. Use the explicit scan workflow to revalidate them.",
+                    "unsupported_sources": sorted(unsupported_sources),
+                    "active_scans_started": False,
+                },
+            )
+
+        requested_sources = sorted(selected_sources)
+        pending = connection.execute(
+            """SELECT r.id,r.sources_json,t.payload
+               FROM scan_run r
+               JOIN task t ON t.run_id=r.id AND t.kind='scan'
+               WHERE r.org_id=? AND r.status IN ('queued','running')
+                 AND t.status IN ('queued','running')
+               ORDER BY r.id DESC LIMIT 100""",
+            (int(finding["org_id"]),),
+        ).fetchall()
+        for row in pending:
+            try:
+                payload = json.loads(row["payload"] or "{}")
+            except (TypeError, ValueError, json.JSONDecodeError):
+                payload = {}
+            if (
+                isinstance(payload, dict)
+                and payload.get("revalidation_finding_id") == finding_id
+            ):
+                try:
+                    existing_sources = json.loads(row["sources_json"] or "[]")
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    existing_sources = requested_sources
+                return {
+                    "finding_id": finding_id,
+                    "run_id": int(row["id"]),
+                    "asset_id": asset_id,
+                    "status": "queued_or_running",
+                    "mode": "passive",
+                    "sources": existing_sources,
+                    "unsupported_sources": sorted(unsupported_sources),
+                    "already_queued": True,
+                    "active_scans_started": False,
+                }
+
+        try:
+            run_id = jobs.create_run(
+                connection,
+                int(finding["org_id"]),
+                mode="passive",
+                source_names=requested_sources,
+                limit=1,
+                hours=48,
+                asset_ids=[asset_id],
+                revalidation_finding_id=finding_id,
+                commit=False,
+            )
+            connection.commit()
+        except ValueError as exc:
+            connection.rollback()
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        jobs.start_run_async(run_id)
+        return {
+            "finding_id": finding_id,
+            "run_id": int(run_id),
+            "asset_id": asset_id,
+            "status": "queued",
+            "mode": "passive",
+            "sources": requested_sources,
+            "unsupported_sources": sorted(unsupported_sources),
+            "already_queued": False,
+            "active_scans_started": False,
+            "lifecycle_note": (
+                "TTL expiry only requests revalidation. Finding state changes "
+                "only when an applicable source-specific proof policy succeeds."
+            ),
+        }
+
     @app.post("/api/findings/{finding_id}/state")
     def set_finding_state(
         finding_id: int, payload: FindingStateUpdate, connection=Depends(get_db)
