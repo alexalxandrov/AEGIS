@@ -34,18 +34,40 @@ def _asset_id_list(asset_ids: Any) -> list[int]:
     return sorted(result)
 
 
+def _source_registry_metadata(conn, source: str) -> dict[str, Any]:
+    """Resolve a source slug to its registry row without weakening dataset gates.
+
+    Some registry entries use a human-readable display name (for example
+    "Email policy") while scan tasks persist the normalized slug
+    ("email_policy"). Compare only the explicit space/underscore form.
+    """
+    target = str(source or "").strip().lower()
+    if not target:
+        return {}
+    rows = conn.execute(
+        "SELECT name,meta_json FROM source_registry ORDER BY name"
+    ).fetchall()
+    for row in rows:
+        if str(row["name"] or "").strip().lower() == target:
+            try:
+                value = json.loads(row["meta_json"] or "{}")
+            except (TypeError, ValueError, json.JSONDecodeError):
+                return {}
+            return value if isinstance(value, dict) else {}
+    normalized_target = target.replace("_", " ")
+    for row in rows:
+        if str(row["name"] or "").strip().lower().replace("_", " ") == normalized_target:
+            try:
+                value = json.loads(row["meta_json"] or "{}")
+            except (TypeError, ValueError, json.JSONDecodeError):
+                return {}
+            return value if isinstance(value, dict) else {}
+    return {}
+
+
 def _source_authoritative_negative_proofs(conn, source: str) -> frozenset[str]:
-    row = conn.execute(
-        "SELECT meta_json FROM source_registry WHERE LOWER(name)=?",
-        (source,),
-    ).fetchone()
-    if row is None:
-        return frozenset()
-    try:
-        metadata = json.loads(row["meta_json"] or "{}")
-    except (TypeError, ValueError, json.JSONDecodeError):
-        return frozenset()
-    if not isinstance(metadata, dict) or metadata.get("absence_authoritative") is not True:
+    metadata = _source_registry_metadata(conn, source)
+    if not metadata or metadata.get("absence_authoritative") is not True:
         return frozenset()
     values = metadata.get("negative_proof_classes")
     if not isinstance(values, list):
@@ -58,17 +80,8 @@ def _source_authoritative_negative_proofs(conn, source: str) -> frozenset[str]:
 
 
 def _source_authoritative_datasets(conn, source: str) -> frozenset[str]:
-    row = conn.execute(
-        "SELECT meta_json FROM source_registry WHERE LOWER(name)=?",
-        (source,),
-    ).fetchone()
-    if row is None:
-        return frozenset()
-    try:
-        metadata = json.loads(row["meta_json"] or "{}")
-    except (TypeError, ValueError, json.JSONDecodeError):
-        return frozenset()
-    if not isinstance(metadata, dict) or metadata.get("absence_authoritative") is not True:
+    metadata = _source_registry_metadata(conn, source)
+    if not metadata or metadata.get("absence_authoritative") is not True:
         return frozenset()
     values = metadata.get("absence_authoritative_datasets")
     if not isinstance(values, list):
