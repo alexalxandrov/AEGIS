@@ -245,23 +245,32 @@ def test_complete_missing_policy_consensus_reopens_same_auto_resolved_identity(
 
 
 @pytest.mark.parametrize(
+    ("task_status", "run_status", "resolver_count", "cache_hit"),
+    [
+        ("partial", "partial", 2, False),
+        ("done", "done", 1, False),
+        ("done", "done", 2, True),
+    ],
+)
+@pytest.mark.parametrize(
     ("policy_key", "expected_kind"),
     [("spf", "NO_SPF"), ("dmarc", "NO_DMARC")],
 )
-def test_partial_or_cached_policy_results_never_resolve_finding(
-    policy_key, expected_kind,
+def test_partial_single_resolver_or_cached_policy_results_never_resolve_finding(
+    policy_key, expected_kind, task_status, run_status, resolver_count, cache_hit,
 ):
     connection, org_id, asset_id, _observation_id, finding_id = _fixture(policy_key)
     try:
         _observation(
             connection, asset_id, policy_key,
             "v=spf1 -all" if policy_key == "spf" else "v=DMARC1; p=reject",
-            300.5, f"incomplete-{policy_key}",
+            300.5, f"incomplete-{policy_key}-{resolver_count}-{cache_hit}",
         )
         evaluation_id = _evaluation(
             connection, org_id, asset_id, policy_key,
             started=300, finished=301, policy_present=True,
-            task_status="partial", run_status="partial",
+            task_status=task_status, run_status=run_status,
+            resolver_count=resolver_count, cache_hit=cache_hit,
         )
         result = apply_email_policy_lifecycle_policy(connection, evaluation_id)
         assert result["applied"] is False
@@ -271,6 +280,13 @@ def test_partial_or_cached_policy_results_never_resolve_finding(
         ).fetchone()
         assert finding["state"] == "open"
         assert finding["resolution_source_evaluation_id"] is None
+        evaluation = connection.execute(
+            """SELECT coverage_complete,absence_authoritative
+               FROM source_evaluation WHERE id=?""",
+            (evaluation_id,),
+        ).fetchone()
+        assert evaluation["coverage_complete"] == 0
+        assert evaluation["absence_authoritative"] == 0
     finally:
         connection.close()
 
