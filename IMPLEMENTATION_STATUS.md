@@ -659,3 +659,11 @@ No TTL is synthesized when resolvers disagree, the RRset TTL is missing, or the 
 - `tests/test_source_evidence.py` now parses the runner AST and extracts every literal source scope passed to `record_source_scope()`, assigned through `source_asset_ids[...]`, or added through `source_asset_ids.setdefault()`.
 - The test asserts that every runner-emitted scope exists in `jobs._SOURCE_EVALUATION_DATASETS`; adding a new scope without an exact source/task/dataset mapping fails CI.
 - It complements the per-dataset execution-only coverage tests and prevents silent omission from the source-evaluation audit. It does not grant any adapter authority by itself.
+## Email-policy TXT TTL propagation (2026-12-30; branch `aegis/finding-lifecycle-history`)
+
+- `Email.check()` now retains the resolver-provided TTL for positive SPF and DMARC TXT answers and the minimum TTL across positive DKIM selector answers.
+- The helper returns these values in a private `_ttls` map; `runner._run_source_checks()` consumes it as observation metadata and does not persist the helper field as an observation.
+- Missing/unknown SPF or DMARC answers receive no synthetic negative TTL. The DKIM aggregate TTL is unknown if any positive selector response lacks a TTL.
+- Regression tests cover positive SPF/DMARC/DKIM values, min-DKIM-TTL aggregation, missing/unknown TTL handling and persistence into the email observations.
+
+Email-policy source evaluation deliberately remains `coverage_complete=false` and `absence_authoritative=false`; TXT TTL freshness does not make absence authoritative, especially for the bounded DKIM selector list.
