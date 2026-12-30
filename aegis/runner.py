@@ -631,6 +631,10 @@ def _run_source_checks(
             dns_evaluation = classify_dns_rrset_result(
                 dns_result, cache_info=dns_cache_info
             )
+            # A cache hit is useful for inventory continuity, but it is not a
+            # fresh confirmation and must not move observation.last_confirmed
+            # or restart its TTL clock.
+            dns_is_fresh = dns_cache_info.get("cache_hit") is False
             dns_a_values = []
             for candidate in dns_result.get("values", []):
                 try:
@@ -646,14 +650,18 @@ def _run_source_checks(
                 "values": sorted(set(dns_a_values)),
                 "observed_at": dns_cache_info.get("observed_at"),
                 "cache_age_seconds": dns_cache_info.get("cache_age_seconds"),
+                "ttl": dns_result.get("ttl"),
             }
-            for ip in dns_result.get("values", []):
+            for ip in dns_a_values:
                 ip_asset_id, is_new = _insert_asset(
                     conn, org_id, "ip", ip, scope="THIRD_PARTY"
                 )
                 if is_new:
                     stats["assets_new"] += 1
-                if _observe(conn, asset_id, "dns_A", ip, ip):
+                if dns_is_fresh and _observe(
+                    conn, asset_id, "dns_A", ip, ip,
+                    ttl=dns_result.get("ttl"),
+                ):
                     stats["obs_new"] += 1
                 store.edge(conn, asset_id, ip_asset_id, "resolves_to")
         except Exception:
@@ -669,6 +677,7 @@ def _run_source_checks(
             dns_evaluation = classify_dns_rrset_result(
                 dns_result, cache_info=dns_cache_info
             )
+            dns_is_fresh = dns_cache_info.get("cache_hit") is False
             dns_aaaa_values = []
             for candidate in dns_result.get("values", []):
                 try:
@@ -684,6 +693,7 @@ def _run_source_checks(
                 "values": sorted(set(dns_aaaa_values)),
                 "observed_at": dns_cache_info.get("observed_at"),
                 "cache_age_seconds": dns_cache_info.get("cache_age_seconds"),
+                "ttl": dns_result.get("ttl"),
             }
             for ip in dns_aaaa_values:
                 ip_asset_id, is_new = _insert_asset(
@@ -691,7 +701,10 @@ def _run_source_checks(
                 )
                 if is_new:
                     stats["assets_new"] += 1
-                if _observe(conn, asset_id, "dns_AAAA", ip, ip):
+                if dns_is_fresh and _observe(
+                    conn, asset_id, "dns_AAAA", ip, ip,
+                    ttl=dns_result.get("ttl"),
+                ):
                     stats["obs_new"] += 1
                 store.edge(conn, asset_id, ip_asset_id, "resolves_to")
         except Exception:
