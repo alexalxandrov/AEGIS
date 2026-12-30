@@ -200,3 +200,13 @@ Remaining operational gaps:
 - No external or third-party target was probed during implementation.
 - UDP service monitoring, operator-host live validation and a week-long unattended soak remain outside this implementation. Scan worker lease/heartbeat/retry recovery remains a separate open gap.
 
+## 14. Finding lifecycle history update (2026-12-30)
+
+Branch `aegis/finding-lifecycle-history` adds an append-only timeline for finding mutations.
+
+- SQLite `finding_event` triggers capture finding creation, state changes, reopening, evidence reference changes and note changes in the same transaction as the underlying row update.
+- `GET /api/findings/{finding_id}/history` exposes the ordered event history and observation IDs.
+- Existing findings are backfilled with one `legacy_snapshot` at migration time and marked `legacy_state_snapshot`; the previous transition history is not available and is not invented.
+- Tests cover the event sequence, timestamp ordering, legacy backfill idempotency and API response.
+
+Still open: a formal finding identity/recurrence/reopen/stale/expiry model, rule-version provenance, enforced transition policy (including verification before resolved), suppression/false-positive policy and full false-positive/adversarial regression fixtures.
