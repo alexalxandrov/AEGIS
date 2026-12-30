@@ -118,7 +118,7 @@ def test_dns_aaaa_finding_resolves_only_on_authoritative_negative_and_reopens_on
             outcome="negative", negative_proof="nodata_consensus",
         )
         negative = apply_dns_aaaa_lifecycle_policy(connection, negative_evaluation)
-        assert negative["applied"] is True
+        assert negative["applied"] is True, negative
         assert negative["resolved_finding_ids"] == [finding_id]
         assert negative["reopened_finding_ids"] == []
 
@@ -243,7 +243,7 @@ def test_replaying_older_dns_aaaa_negative_evaluation_cannot_close_after_newer_p
             outcome="positive",
         )
         result = apply_dns_aaaa_lifecycle_policy(connection, negative_evaluation)
-        assert result["applied"] is True
+        assert result["applied"] is True, result
         assert result["resolved_finding_ids"] == []
         assert result["skipped_findings"] == 1
         assert connection.execute(
