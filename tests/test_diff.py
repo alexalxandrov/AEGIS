@@ -556,5 +556,17 @@ class T(unittest.TestCase):
             resolve_classification("DNS_CHANGE", classification="exploit")
         with self.assertRaises(ValueError):
             resolve_classification("DNS_CHANGE", is_hypothesis="yes")
+        self.assertEqual(
+            resolve_classification(
+                "CUSTOM_RULE", classification="warning"
+            )["proof_class"],
+            "rule_derived_from_observation",
+        )
+        self.assertEqual(
+            resolve_classification(
+                "DNS_CHANGE", classification="unclassified"
+            )["proof_class"],
+            "unclassified",
+        )
 
 if __name__ == "__main__": unittest.main()
