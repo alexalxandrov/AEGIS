@@ -541,3 +541,21 @@ This is a freshness metadata foundation, not automated finding expiry or closure
 - Add adapter-specific regression fixtures as additional sources and finding rules are integrated.
 
 This is the base classification contract, not completion of every future finding rule.
+
+## Source coverage and authoritative-negative evidence contract (2026-12-30; schema v5, branch `aegis/finding-lifecycle-history`)
+
+- New append-only SQLite `source_evaluation` rows record the exact `run_id`, organisation, source, dataset key, asset ID set, terminal source-task status, `coverage_complete`, `absence_authoritative`, task timestamps and result details.
+- Recording validates that the source was selected in `scan_run.sources_json`, the matching `scan_task` exists, task status matches the recorded status and the task has persisted terminal timestamps. Caller-supplied times cannot override the persisted task times.
+- Every asset ID must belong to the run's organisation; wildcard dataset keys, non-terminal states, empty/duplicate/invalid asset IDs and incomplete authoritative claims are rejected.
+- Absence authority is opt-in only: `source_registry.meta_json` must explicitly contain `absence_authoritative: true`; the source task must be `done`, coverage must be explicitly complete, and the global scan run must also be `done`.
+- `evaluate_absence_authority()` returns an explainable decision for one exact asset/source/dataset. A later partial/failed/skipped result covering that same asset/dataset supersedes an older successful result. A result that does not cover the asset does not supersede its earlier evaluation.
+- SQLite guards reject UPDATE/DELETE on the ledger. `jobs.get_run()` exposes parsed `source_evaluations` on scan detail.
+- No collector currently writes an authoritative absence claim automatically. The ledger is an audit/eligibility contract only; it does not change finding state or close findings.
+
+### Remaining integration work
+
+- Extend actual collector result models to provide explicit exact dataset coverage and per-asset completeness before writing any evaluation rows.
+- Keep `absence_authoritative` false for sources that cannot prove a negative result. No source registry entry is opted in by default.
+- Implement stale/resolved policy only after real adapter contracts and disappeared-evidence/partial-coverage regression fixtures are in place.
+
+This is a source-completeness foundation, not an automated finding closure implementation.
