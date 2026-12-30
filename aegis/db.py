@@ -320,7 +320,7 @@ def _ensure_finding_identity(conn: sqlite3.Connection) -> None:
     )
     groups = conn.execute(
         """SELECT asset_id,COALESCE(kind,type,'legacy') kind
-           FROM finding WHERE identity_key IS NULL
+           FROM finding WHERE identity_key IS NULL AND asset_id IS NOT NULL
            GROUP BY asset_id,COALESCE(kind,type,'legacy')"""
     ).fetchall()
     for group in groups:
