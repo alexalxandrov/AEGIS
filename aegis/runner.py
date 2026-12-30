@@ -557,8 +557,18 @@ def _run_source_checks(
         record_source_scope("email_policy")
         try:
             email_res = email_fn(value)
+            if not isinstance(email_res, dict):
+                raise ValueError("email policy collector must return an object")
+            email_ttls = email_res.get("_ttls")
+            if not isinstance(email_ttls, dict):
+                email_ttls = {}
             for k, v in email_res.items():
-                if _observe(conn, asset_id, "email", k, v):
+                if k == "_ttls":
+                    continue
+                if _observe(
+                    conn, asset_id, "email", k, v,
+                    ttl=email_ttls.get(k),
+                ):
                     stats["obs_new"] += 1
         except Exception as e:  # pragma: no cover - defensive
             source_failed("email_policy", e, f"Email check failed for {value}")
