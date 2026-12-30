@@ -28,7 +28,7 @@ def _fixture():
         """INSERT INTO source_registry(name,meta_json)
            VALUES(
                'trusted_dns',
-               '{"absence_authoritative":true,"absence_authoritative_datasets":["dns_MX"],"negative_proof_classes":["nxdomain_consensus","nodata_consensus"]}'
+               '{"absence_authoritative":true,"absence_authoritative_datasets":["dns_A","dns_AAAA","dns_MX"],"negative_proof_classes":["nxdomain_consensus","nodata_consensus"]}'
            )"""
     )
     connection.execute(
