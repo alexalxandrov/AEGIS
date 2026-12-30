@@ -388,7 +388,7 @@ def _latest_evaluation_matches_asset(
 
 
 def _dns_a_observation_for_finding(conn, *, asset_id: int, finding_row):
-    """Return the one exact A-record observation that defines a DNS_A_PRESENT identity."""
+    """Return the one exact AAAA-record observation that defines a DNS_A_PRESENT identity."""
     try:
         obs_ids = json.loads(finding_row["obs_ids"] or "[]")
     except (TypeError, ValueError, json.JSONDecodeError):
@@ -440,7 +440,7 @@ def _normalise_positive_a_values(values: Any) -> list[str] | None:
 
 
 def apply_dns_a_lifecycle_policy(conn, evaluation_id: int) -> dict[str, Any]:
-    """Apply the first narrowly scoped authoritative DNS A lifecycle policy.
+    """Apply the first narrowly scoped authoritative DNS AAAA lifecycle policy.
 
     Only DNS_A_PRESENT facts backed by one exact, same-asset dns_A observation
     are eligible. NXDOMAIN/NODATA consensus resolves them. A later fresh,
@@ -568,7 +568,7 @@ def apply_dns_a_lifecycle_policy(conn, evaluation_id: int) -> dict[str, Any]:
                 evidence = _dns_a_observation_for_finding(
                     conn, asset_id=asset_id, finding_row=finding
                 )
-                # If an A observation was refreshed during/after this negative
+                # If an AAAA observation was refreshed during/after this negative
                 # evaluation, a concurrent positive check supersedes closure.
                 if (
                     evidence is None or evidence.get("last_confirmed") is None
@@ -709,8 +709,8 @@ def apply_dns_a_lifecycle_policy(conn, evaluation_id: int) -> dict[str, Any]:
     return summary
 
 
-def _dns_aaaaaaa_observation_for_finding(conn, *, asset_id: int, finding_row):
-    """Return the one exact AAAA-record observation that defines a DNS_AAAA_PRESENT identity."""
+def _dns_aaaa_observation_for_finding(conn, *, asset_id: int, finding_row):
+    """Return the one exact AAAAAAA-record observation that defines a DNS_AAAA_PRESENT identity."""
     try:
         obs_ids = json.loads(finding_row["obs_ids"] or "[]")
     except (TypeError, ValueError, json.JSONDecodeError):
@@ -761,8 +761,8 @@ def _normalise_positive_aaaa_values(values: Any) -> list[str] | None:
     return sorted(addresses)
 
 
-def apply_dns_aaaaaaa_lifecycle_policy(conn, evaluation_id: int) -> dict[str, Any]:
-    """Apply the first narrowly scoped authoritative DNS AAAAAAA lifecycle policy.
+def apply_dns_aaaa_lifecycle_policy(conn, evaluation_id: int) -> dict[str, Any]:
+    """Apply the first narrowly scoped authoritative DNS AAAAAAAAAA lifecycle policy.
 
     Only DNS_AAAA_PRESENT facts backed by one exact, same-asset dns_AAAA observation
     are eligible. NXDOMAIN/NODATA consensus resolves them. A later fresh,
@@ -792,7 +792,7 @@ def apply_dns_aaaaaaa_lifecycle_policy(conn, evaluation_id: int) -> dict[str, An
         return {**empty, "applied": False, "reason": "source evaluation does not exist"}
     source = str(row["source"] or "").strip().lower()
     dataset = str(row["dataset_key"] or "").strip()
-    if source != "dns" or dataset != "domain_dns_AAAAAAA_rrset":
+    if source != "dns" or dataset != "domain_dns_AAAA_rrset":
         return {**empty, "applied": False, "reason": "no lifecycle policy is registered for this source dataset"}
     if (
         row["status"] != "done" or row["scan_status"] != "done"
@@ -887,10 +887,10 @@ def apply_dns_aaaaaaa_lifecycle_policy(conn, evaluation_id: int) -> dict[str, An
                 (asset_id,),
             ).fetchall()
             for finding in findings:
-                evidence = _dns_aaaaaaa_observation_for_finding(
+                evidence = _dns_aaaa_observation_for_finding(
                     conn, asset_id=asset_id, finding_row=finding
                 )
-                # If an A observation was refreshed during/after this negative
+                # If an AAAA observation was refreshed during/after this negative
                 # evaluation, a concurrent positive check supersedes closure.
                 if (
                     evidence is None or evidence.get("last_confirmed") is None
@@ -963,7 +963,7 @@ def apply_dns_aaaaaaa_lifecycle_policy(conn, evaluation_id: int) -> dict[str, An
                 if (
                     previous_evaluation is None
                     or previous_evaluation["source"] != "dns"
-                    or previous_evaluation["dataset_key"] != "domain_dns_AAAAAAA_rrset"
+                    or previous_evaluation["dataset_key"] != "domain_dns_AAAA_rrset"
                     or previous_evaluation["status"] != "done"
                     or previous_evaluation["scan_status"] != "done"
                     or previous_evaluation["task_status"] != "done"
@@ -1005,7 +1005,7 @@ def apply_dns_aaaaaaa_lifecycle_policy(conn, evaluation_id: int) -> dict[str, An
                 ):
                     summary["skipped_findings"] += 1
                     continue
-                previous_evidence = _dns_aaaaaaa_observation_for_finding(
+                previous_evidence = _dns_aaaa_observation_for_finding(
                     conn, asset_id=asset_id, finding_row=finding
                 )
                 if (
