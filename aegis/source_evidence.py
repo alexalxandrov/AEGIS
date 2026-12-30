@@ -1,0 +1,219 @@
+"""Conservative source-coverage evidence for future finding stale/closure decisions.
+
+This module records whether a source completed a precisely scoped evaluation.
+It does not resolve or mutate findings. Negative-evidence authority is opt-in
+and requires explicit source-registry metadata plus a complete successful run.
+"""
+from __future__ import annotations
+
+import json
+import time
+from typing import Any
+
+
+_TERMINAL_STATUSES = frozenset({
+    "done", "partial", "failed", "skipped", "cancelled",
+})
+
+
+def _asset_id_list(asset_ids: Any) -> list[int]:
+    if not isinstance(asset_ids, (list, tuple, set)):
+        raise ValueError("asset_ids must be a non-empty collection of positive integers")
+    result: list[int] = []
+    for value in asset_ids:
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            raise ValueError("asset_ids must contain only positive integers")
+        if value in result:
+            raise ValueError("asset_ids must be unique")
+        result.append(value)
+    if not result:
+        raise ValueError("asset_ids must be a non-empty collection of positive integers")
+    return sorted(result)
+
+
+def _source_declares_authoritative_absence(conn, source: str) -> bool:
+    row = conn.execute(
+        "SELECT meta_json FROM source_registry WHERE name=?",
+        (source,),
+    ).fetchone()
+    if row is None:
+        return False
+    try:
+        metadata = json.loads(row["meta_json"] or "{}")
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return False
+    return isinstance(metadata, dict) and metadata.get("absence_authoritative") is True
+
+
+def record_source_evaluation(
+    conn,
+    *,
+    run_id: int,
+    source: str,
+    dataset_key: str,
+    asset_ids: Any,
+    status: str,
+    coverage_complete: bool = False,
+    absence_authoritative: bool = False,
+    details: dict[str, Any] | None = None,
+    started: float | None = None,
+    finished: float | None = None,
+) -> int:
+    """Append one exact asset-set evaluation result; never alter a finding.
+
+    absence_authoritative=True is accepted only when the source registry
+    explicitly opts in, the scan run is globally done, and the source reports
+    a complete successful evaluation for every asset in the provided set.
+    Callers must not infer this flag from an empty response or absence of errors.
+    """
+    if isinstance(run_id, bool) or not isinstance(run_id, int) or run_id <= 0:
+        raise ValueError("run_id must be a positive integer")
+    source_name = str(source or "").strip().lower()
+    dataset = str(dataset_key or "").strip()
+    if not source_name or not dataset or dataset == "*":
+        raise ValueError("source and an exact dataset_key are required")
+    status_value = str(status or "").strip().lower()
+    if status_value not in _TERMINAL_STATUSES:
+        raise ValueError("status must be a terminal source-task status")
+    ids = _asset_id_list(asset_ids)
+    if not isinstance(coverage_complete, bool) or not isinstance(absence_authoritative, bool):
+        raise ValueError("coverage_complete and absence_authoritative must be booleans")
+    if coverage_complete and status_value != "done":
+        raise ValueError("only a done source result may claim complete coverage")
+    if absence_authoritative:
+        if not coverage_complete or status_value != "done":
+            raise ValueError("authoritative absence requires a complete done result")
+        if not _source_declares_authoritative_absence(conn, source_name):
+            raise ValueError("source registry does not declare authoritative absence")
+    run = conn.execute(
+        "SELECT org_id,status,started,finished FROM scan_run WHERE id=?",
+        (run_id,),
+    ).fetchone()
+    if run is None:
+        raise ValueError("scan run does not exist")
+    if absence_authoritative and run["status"] != "done":
+        raise ValueError("authoritative absence requires a globally completed scan run")
+    placeholders = ",".join("?" for _ in ids)
+    asset_count = conn.execute(
+        f"SELECT COUNT(*) FROM asset WHERE org_id=? AND id IN ({placeholders})",
+        [int(run["org_id"]), *ids],
+    ).fetchone()[0]
+    if int(asset_count) != len(ids):
+        raise ValueError("every scoped asset must belong to the scan organization")
+
+    now = time.time()
+    start_at = float(started if started is not None else (run["started"] or now))
+    finish_at = float(finished if finished is not None else now)
+    if finish_at < start_at:
+        raise ValueError("finished cannot precede started")
+    details_json = json.dumps(
+        details or {}, sort_keys=True, ensure_ascii=False, default=str
+    )
+    cursor = conn.execute(
+        """INSERT INTO source_evaluation(
+               run_id,org_id,source,dataset_key,asset_ids_json,status,
+               coverage_complete,absence_authoritative,started,finished,
+               details_json,created
+           ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (
+            run_id, int(run["org_id"]), source_name, dataset,
+            json.dumps(ids), status_value, int(coverage_complete),
+            int(absence_authoritative), start_at, finish_at,
+            details_json, now,
+        ),
+    )
+    return int(cursor.lastrowid)
+
+
+def evaluate_absence_authority(
+    conn,
+    *,
+    asset_id: int,
+    source: str,
+    dataset_key: str,
+    run_id: int | None = None,
+) -> dict[str, Any]:
+    """Explain whether the latest matching source evaluation can prove absence.
+
+    This is a gate for a future closure policy, not a resolution operation.
+    A newer partial/failed/skipped result for the same asset/dataset supersedes
+    an older complete result and makes the answer non-authoritative.
+    """
+    if isinstance(asset_id, bool) or not isinstance(asset_id, int) or asset_id <= 0:
+        raise ValueError("asset_id must be a positive integer")
+    source_name = str(source or "").strip().lower()
+    dataset = str(dataset_key or "").strip()
+    if not source_name or not dataset or dataset == "*":
+        raise ValueError("source and an exact dataset_key are required")
+    params: list[Any] = [source_name, dataset]
+    query = (
+        """SELECT e.*,r.status scan_status
+           FROM source_evaluation e
+           JOIN scan_run r ON r.id=e.run_id
+           WHERE e.source=? AND e.dataset_key=?"""
+    )
+    if run_id is not None:
+        if isinstance(run_id, bool) or not isinstance(run_id, int) or run_id <= 0:
+            raise ValueError("run_id must be a positive integer")
+        query += " AND e.run_id=?"
+        params.append(run_id)
+    query += " ORDER BY e.finished DESC,e.id DESC"
+    rows = conn.execute(query, params).fetchall()
+    for row in rows:
+        try:
+            scoped_ids = json.loads(row["asset_ids_json"] or "[]")
+        except (TypeError, ValueError, json.JSONDecodeError):
+            scoped_ids = []
+        if not isinstance(scoped_ids, list) or asset_id not in scoped_ids:
+            continue
+
+        decision = {
+            "authorized": False,
+            "reason": "source evaluation is not authoritative and complete",
+            "evaluation_id": int(row["id"]),
+            "run_id": int(row["run_id"]),
+            "source": source_name,
+            "dataset_key": dataset,
+            "status": row["status"],
+            "scan_status": row["scan_status"],
+            "coverage_complete": bool(row["coverage_complete"]),
+            "absence_authoritative": bool(row["absence_authoritative"]),
+            "asset_ids": scoped_ids,
+        }
+        if row["status"] != "done":
+            decision["reason"] = "source evaluation did not finish successfully"
+            return decision
+        if row["scan_status"] != "done":
+            decision["reason"] = "scan run is not globally complete"
+            return decision
+        if not bool(row["coverage_complete"]):
+            decision["reason"] = "source did not certify complete coverage"
+            return decision
+        if not bool(row["absence_authoritative"]):
+            decision["reason"] = "source result is not marked authoritative"
+            return decision
+        if not _source_declares_authoritative_absence(conn, source_name):
+            decision["reason"] = "source registry does not declare authoritative absence"
+            return decision
+        decision["authorized"] = True
+        decision["reason"] = "complete authoritative source evaluation covers this asset and dataset"
+        return decision
+
+    return {
+        "authorized": False,
+        "reason": "no source evaluation covers this asset and dataset",
+        "evaluation_id": None,
+        "run_id": run_id,
+        "source": source_name,
+        "dataset_key": dataset,
+        "status": None,
+        "scan_status": None,
+        "coverage_complete": False,
+        "absence_authoritative": False,
+        "asset_ids": [],
+    }
+
+
+def source_result_authorizes_absence(conn, **kwargs) -> bool:
+    """Boolean wrapper for policies that need only the conservative gate."""
+    return bool(evaluate_absence_authority(conn, **kwargs)["authorized"])
