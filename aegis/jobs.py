@@ -583,7 +583,8 @@ def _record_source_evaluations(
                 coverage_complete = (
                     globally_done
                     and task_status == "done"
-                    and len(complete_results) == len(asset_ids)
+                    and set(raw_results) == expected
+                    and set(complete_results) == expected
                 )
                 absence_authoritative = coverage_complete
                 details = {
