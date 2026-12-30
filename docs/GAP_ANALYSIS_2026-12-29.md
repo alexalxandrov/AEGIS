@@ -305,10 +305,10 @@ The global government-advisory collector remains intentionally unscoped: it is a
 - Positive answers, timeout, no response, mixed outcomes, disagreement, missing resolver rows and cached negative results never authorize absence.
 - The runner returns exact `domain_dns_A_rrset` results per domain asset with cache provenance. The jobs recorder persists them after both source task and global scan run have completed successfully, in the same SQLite transaction as the terminal run status. Cache-hit/fresh-query provenance is scoped to the worker thread; result maps must equal the exact asset scope with no missing or extra IDs.
 - The DNS registry opts in only for `domain_dns_A_rrset` and only proof classes `nxdomain_consensus` / `nodata_consensus`; other DNS datasets do not inherit that authority.
-- The source-evidence decision remains non-mutating: it identifies whether the exact asset/dataset has an eligible negative proof, but it does not resolve any finding.
+- The source-evidence decision helper remains read-only. After persistence, a separate rule-specific lifecycle policy now consumes only eligible `domain_dns_A_rrset` decisions and resolves the corresponding `DNS_A_PRESENT` identities.
 - Tests cover resolver consensus, negative proof classes, cache rejection, partial outcomes, registry dataset allowlisting, asset-level isolation and completed-run gating.
 
-Still open: per-rule closure semantics and actual stale/resolved transitions, as well as completeness contracts for other DNS RR types and other source adapters. A DNS A negative cannot be reused to close findings that depend on AAAA, MX, TXT, PTR, CT, TLS, services or vulnerability intelligence.
+The narrow DNS A lifecycle is implemented separately below. Still open: generic stale/expiry state machine and authoritative closure contracts for other DNS RR types and other source adapters. A DNS A negative cannot be reused to close findings that depend on AAAA, MX, TXT, PTR, CT, TLS, services or vulnerability intelligence.
 
 ## 24. Read-only finding revalidation status (2026-12-30)
 
@@ -317,4 +317,18 @@ Still open: per-rule closure semantics and actual stale/resolved transitions, as
 - Findings UI shows the revalidation state and explains that expired evidence requires a fresh check, not an automatic resolution. The finding's persisted state and risk score are deliberately unchanged.
 - Regression tests cover incomplete evidence, a mixture of expired/fresh observations and all-expired evidence, along with API/UI production build.
 
-Still open: a stale state machine, scheduling/performing targeted revalidation, and source-authoritative resolution tied to exact finding identities. This is a read-only decision hint, not automated closure.
+The first source-authoritative exception is now implemented only for `DNS_A_PRESENT` on a fresh, complete, per-asset DNS A resolver consensus. All other freshness/revalidation statuses remain read-only: a stale state machine, scheduling/performing targeted revalidation, and closure policies for other exact finding identities remain open.
+
+## 25. Narrow DNS A finding resolution lifecycle (2026-12-30)
+
+Branch `aegis/finding-lifecycle-history` adds the first automatic source-authoritative finding lifecycle transition, limited to one current-state rule.
+
+- `DNS_A_PRESENT` is emitted from a validated IPv4 `dns_A` observation and keyed by domain asset + A-record value. Historical `DNS_NEW` and `DNS_CHANGE` findings are not eligible.
+- A negative DNS A result may resolve only an open/baseline `DNS_A_PRESENT` with one exact same-asset A observation, when the scan and DNS task are globally complete, task/evaluation timestamps match, the exact asset-result set is present, at least two resolvers agree on fresh NXDOMAIN/NODATA, no cache is used, and the DNS registry allowlists that exact dataset and proof class.
+- The closure writes `resolution_source_evaluation_id` and `resolution_proof`; the append-only timeline classifies it as `source_resolved`.
+- A subsequent fresh positive DNS A resolver consensus reopens the same automatically resolved identity only when the same A observation is refreshed during that scan. It increments the occurrence count, clears resolution metadata, and produces a `reopened` event.
+- Before reopening, the policy revalidates the prior source evaluation, prior scan/task terminal statuses, timestamps, negative proof and exact evidence identity. Manual resolutions and operator suppressions are not auto-reopened.
+- Schema v6 adds resolution provenance to finding and event rows. Schema-v5 databases are backed up as `.pre-v6.bak`; old event IDs/rows survive the event-table rebuild.
+- CI and tests passed on implementation head `91538aeb4dda7f11bd0bee3100a3a068f37e2a91`; a further guard now verifies the previous scan/task timestamps before reopening and has its own regression test.
+
+Still open: generic stale/expiry scheduling and evidence disappearance; authoritative completeness contracts for AAAA/MX/TXT/PTR, CT, TLS/services, vulnerability sources and feeds; broader rule catalog/proof governance. Time-based TTL expiry or an unavailable source does not close a finding.
