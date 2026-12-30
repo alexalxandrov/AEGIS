@@ -59,6 +59,29 @@ class Graph:
             """CREATE INDEX IF NOT EXISTS ix_graph_asset_event_lookup
                ON graph_asset_event(asset_id,observed_at,id)"""
         )
+        self.conn.execute(
+            """CREATE TABLE IF NOT EXISTS graph_history_state (
+                key TEXT PRIMARY KEY,
+                completed_at REAL NOT NULL
+            )"""
+        )
+        asset_table = self.conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='asset'"
+        ).fetchone()
+        if asset_table:
+            self.conn.execute(
+                """CREATE TRIGGER IF NOT EXISTS trg_graph_asset_created
+                   AFTER INSERT ON asset
+                   BEGIN
+                       INSERT INTO graph_asset_event(
+                           asset_id,observed_at,event_type,active,reason,history_precision
+                       ) VALUES(
+                           NEW.id,
+                           COALESCE(NEW.first_seen,CAST(strftime('%s','now') AS REAL)),
+                           'created',1,'Asset row inserted','observed'
+                       );
+                   END"""
+            )
         self._backfill_legacy_assets()
         self._backfill_legacy_edges()
 
@@ -68,6 +91,11 @@ class Graph:
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='asset'"
         ).fetchone()
         if not exists:
+            return
+        completed = self.conn.execute(
+            "SELECT 1 FROM graph_history_state WHERE key='asset_lifecycle_v1'"
+        ).fetchone()
+        if completed:
             return
         rows = self.conn.execute(
             """SELECT asset.id,asset.first_seen,asset.last_seen,asset.is_alive
@@ -106,6 +134,10 @@ class Graph:
                         "Legacy is_alive=0; exact disappearance time is unavailable",
                     ),
                 )
+        self.conn.execute(
+            "INSERT OR REPLACE INTO graph_history_state(key,completed_at) VALUES('asset_lifecycle_v1',?)",
+            (backfill_at,),
+        )
 
     def _backfill_legacy_edges(self) -> None:
         """Backfill current relationships recorded before temporal events existed."""
@@ -113,6 +145,11 @@ class Graph:
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='edge'"
         ).fetchone()
         if not edge_table:
+            return
+        completed = self.conn.execute(
+            "SELECT 1 FROM graph_history_state WHERE key='edge_history_v1'"
+        ).fetchone()
+        if completed:
             return
         self.conn.execute(
             """INSERT INTO graph_edge_event(
@@ -126,6 +163,10 @@ class Graph:
                    SELECT 1 FROM graph_edge_event event
                    WHERE event.src=edge.src AND event.dst=edge.dst AND event.rel=edge.rel
                )"""
+        )
+        self.conn.execute(
+            "INSERT OR REPLACE INTO graph_history_state(key,completed_at) VALUES('edge_history_v1',?)",
+            (time.time(),),
         )
 
     def record_asset_event(
