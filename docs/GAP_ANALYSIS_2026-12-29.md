@@ -388,3 +388,9 @@ Missing TTL and resolver disagreement remain `unknown`; no value is synthesized.
 - Regression tests cover asset-scope isolation in `runner.run_org()` and verify the ledger's exact dataset, asset set and non-authoritative flags.
 
 Remaining work is a trustworthy per-record completeness and negative-proof contract for SPF, DMARC and DKIM before any mail-policy finding can be resolved automatically.
+## 31. Runner-to-ledger source-scope consistency guard (2026-12-30)
+
+- Added an AST regression that discovers literal scope keys emitted by the runner through `record_source_scope()`, `source_asset_ids[...]` and `source_asset_ids.setdefault()`.
+- Every discovered runner scope must exist in `jobs._SOURCE_EVALUATION_DATASETS`; otherwise the source-evidence test fails. This prevents a collector from being integrated into runner execution but silently omitted from the durable coverage ledger.
+- The test is intentionally one-way: job-owned or service-level datasets may exist in the ledger without being emitted by `runner.py`, but every runner-emitted scope needs a registered exact source/task/dataset mapping.
+- The guard complements email-policy execution-only coverage and does not upgrade coverage/absence-authority flags for any adapter.
