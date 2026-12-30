@@ -250,6 +250,23 @@ class AssetLifecycleTests(unittest.TestCase):
             (domain_id, ip_id),
         ).fetchone())
 
+        # A delayed positive result from before the disappearance must not
+        # revive the current inventory row or resurrect historical edges.
+        stale_id, _ = store.upsert_asset(
+            self.connection, 1, "domain", "example.com", observed_at=150
+        )
+        self.assertEqual(stale_id, domain_id)
+        self.assertEqual(
+            self.connection.execute(
+                "SELECT is_alive FROM asset WHERE id=?", (domain_id,)
+            ).fetchone()["is_alive"],
+            0,
+        )
+        self.assertEqual(
+            {row["id"] for row in history.assets_at(200, org_id=1)},
+            {ip_id},
+        )
+
         asset_id, was_created = store.upsert_asset(
             self.connection, 1, "domain", "example.com", observed_at=300
         )
