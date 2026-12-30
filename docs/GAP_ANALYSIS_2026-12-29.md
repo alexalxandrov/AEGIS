@@ -332,3 +332,15 @@ Branch `aegis/finding-lifecycle-history` adds the first automatic source-authori
 - CI and tests passed on implementation head `91538aeb4dda7f11bd0bee3100a3a068f37e2a91`; a further guard now verifies the previous scan/task timestamps before reopening and has its own regression test.
 
 Still open: generic stale/expiry scheduling and evidence disappearance; authoritative completeness contracts for AAAA/MX/TXT/PTR, CT, TLS/services, vulnerability sources and feeds; broader rule catalog/proof governance. Time-based TTL expiry or an unavailable source does not close a finding.
+## 26. DNS AAAA authoritative finding lifecycle (2026-12-30)
+
+Branch `aegis/finding-lifecycle-history` extends the narrow DNS-A lifecycle to an independent IPv6 RRset.
+
+- The runner resolves AAAA separately, validates/canonicalizes IPv6-only responses, records `dns_AAAA` observations and creates IPv6 inventory/edges.
+- The source evaluation ledger carries a distinct `domain_dns_AAAA_rrset` dataset and scope. The DNS registry allowlists that dataset independently; the shared task must complete successfully, otherwise neither A nor AAAA negative evidence can close findings.
+- `DNS_AAAA_PRESENT` uses a separate rule identity based on domain asset and canonical IPv6 value.
+- A fresh, non-cached, complete resolver consensus NXDOMAIN/NODATA evaluation closes only the corresponding same-asset AAAA finding. A later fresh positive consensus reopens the same identity and increments occurrence count.
+- `source_resolved` history preserves the source evaluation ID and proof class through the later reopen. A and AAAA proofs are never interchanged.
+- Tests cover independent runner scopes, IPv6 consensus classification, AAAA closure/reopen, cache/failed-result denial and stale negative replay. Full tests and CI passed on implementation/test head `aaa4ec711bad91ab47e47a13a2f8475c7b180529`.
+
+Still open: authoritative resolution contracts for MX/TXT/NS/SRV/CAA/PTR, CT, TLS/services, vulnerability sources and feeds.
