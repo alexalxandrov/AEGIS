@@ -79,7 +79,9 @@ def resolve_classification(
         resolved_class = str(classification).strip().lower()
     if resolved_class not in CLASSIFICATIONS:
         raise ValueError(f"Unsupported finding classification: {resolved_class}")
-    if is_hypothesis:
+    if not isinstance(is_hypothesis, bool) and is_hypothesis not in (0, 1):
+        raise ValueError("is_hypothesis must be a boolean")
+    if bool(is_hypothesis):
         resolved_class = "hypothesis"
 
     rule = get_rule(kind)
