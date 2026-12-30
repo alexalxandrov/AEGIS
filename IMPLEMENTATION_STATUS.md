@@ -474,8 +474,9 @@ A SQLite append-only `finding_event` timeline records changes to finding records
 - Triggers make the audit path independent of whether a state/evidence update originates in the API or another SQL caller. Events are written in the same transaction as the finding mutation.
 - Separate SQLite guards reject UPDATE and DELETE on `finding_event`; only INSERT is allowed, preserving the append-only audit contract.
 - `GET /api/findings/{finding_id}/history` returns the finding's ordered event timeline and parsed observation IDs with bounded keyset pagination (`after_id`, `limit`, `next_after_id`).
+- `GET /api/findings/{id}` and the organisation findings list expose compact `evidence_refs` (`id`, `source`, `key`, timestamps) and distinct source names. Every returned reference is revalidated against the finding's asset ID; foreign-asset and invalid IDs are omitted. Full observation payloads remain detail-only.
 - Existing findings receive one `legacy_snapshot` with `history_precision=legacy_state_snapshot` at migration time. The migration does not fabricate prior state transitions; a marker prevents duplicate snapshots.
-- Regression tests cover create, accepted, reopened, evidence update, note update, legacy backfill idempotency, timestamp ordering, event immutability and multi-page read-only API history.
+- Regression tests cover create, accepted, reopened, evidence update, note/detail/rule updates, legacy backfill idempotency, timestamp ordering, event immutability, foreign-evidence filtering and multi-page read-only API history.
 
 ### Remaining Stage 07 work
 
