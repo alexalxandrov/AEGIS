@@ -562,8 +562,10 @@ def _run_source_checks(
             email_ttls = email_res.get("_ttls")
             if not isinstance(email_ttls, dict):
                 email_ttls = {}
+            # Collector-only proof metadata is consumed by the source-evaluation
+            # pipeline, never stored as a separate email observation.
             for k, v in email_res.items():
-                if k == "_ttls":
+                if k in {"_ttls", "_evaluations"}:
                     continue
                 if _observe(
                     conn, asset_id, "email", k, v,
