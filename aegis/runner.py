@@ -771,6 +771,7 @@ def run_org(
                 [org_id, *selected_asset_ids],
             ).fetchall()
     total_stats: Dict[str, Any] = {"obs_new": 0, "assets_new": 0, "source_errors": []}
+    source_asset_ids: dict[str, list[int]] = {}
     evaluated_domain_asset_ids: list[int] = []
     for asset_row in assets:
         asset_id, kind, value, asset_scope = asset_row["id"], asset_row["kind"], asset_row["value"], asset_row["scope"]
@@ -898,6 +899,8 @@ def run_org(
         if not local_ip_rows:
             total_stats.setdefault("source_skipped", []).append("local_ip2asn")
         else:
+            source_asset_ids["local_ip2asn"] = sorted(int(row["id"]) for row in local_ip_rows)
+        else:
             try:
                 result = collectors.local_ip_asn_mappings(
                     [row["value"] for row in local_ip_rows]
@@ -939,6 +942,8 @@ def run_org(
         if not rir_ip_rows:
             total_stats.setdefault("source_skipped", []).append("local_rir_stats")
         else:
+            source_asset_ids["local_rir_stats"] = sorted(int(row["id"]) for row in rir_ip_rows)
+        else:
             try:
                 rir_result = collectors.local_rir_stats_mappings(
                     [row["value"] for row in rir_ip_rows]
@@ -976,6 +981,8 @@ def run_org(
         geo_ip_rows = _inventory_asset_rows(conn, org_id, "ip", asset_ids)
         if not geo_ip_rows:
             total_stats.setdefault("source_skipped", []).append("local_geoip")
+        else:
+            source_asset_ids["local_geoip"] = sorted(int(row["id"]) for row in geo_ip_rows)
         else:
             try:
                 geo_result = collectors.local_geoip_mappings(
@@ -1661,7 +1668,6 @@ def run_org(
     # Exact passive domain scopes actually traversed by this runner invocation.
     # The downstream ledger records execution only; it deliberately does not
     # certify dataset completeness or authoritative absence for these adapters.
-    source_asset_ids = {}
     if _source_enabled(enabled_sources, "dns") and evaluated_domain_asset_ids:
         source_asset_ids["dns"] = sorted(set(evaluated_domain_asset_ids))
     if _source_enabled(enabled_sources, "crt.sh") and evaluated_domain_asset_ids:
