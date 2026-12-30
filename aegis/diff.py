@@ -5,6 +5,19 @@ from .finding_identity import DEFAULT_RULE_VERSION, finding_identity_key
 from .finding_rules import is_source_diagnostic, resolve_classification
 from datetime import datetime, timezone
 
+# Inventory of the current event producers in classify(), compute() and
+# static_checks(). The rule catalogue is tested against this set so a new
+# producer cannot silently fall back to an unclassified/missing rule.
+PRODUCER_RULE_KINDS = frozenset({
+    "DNS_NEW", "DNS_CHANGE", "NS_CHANGE", "MX_CHANGE", "TXT_CHANGE",
+    "CNAME_CHANGE", "PORTS_SEEN", "NEW_PORT", "PORT_CLOSED", "NEW_VULN",
+    "ASN_CHANGE", "RDAP_NS_CHANGE", "RDAP_STATUS", "CERT_ISSUER_CHANGE",
+    "CERT_CHANGE", "HEADER_REMOVED", "HTTP_STATUS_CHANGE", "SERVER_CHANGE",
+    "NEW_CERTS", "DNS_A_PRESENT", "DNS_AAAA_PRESENT", "NO_SPF", "NO_DMARC",
+    "DOMAIN_EXPIRING", "TLS_INVALID", "CERT_EXPIRING", "NO_HSTS",
+    "NO_HTTPS_REDIRECT", "NEW_ASSET",
+})
+
 def _j(v):
     try: return json.loads(v)
     except Exception: return v
