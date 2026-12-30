@@ -812,6 +812,8 @@ def create_app() -> FastAPI:
                     and value > 0 and value not in candidates
                 ):
                     candidates.append(value)
+            evidence_ids_total = len(candidates)
+            evidence_refs_truncated = evidence_ids_total > 250
             candidates = candidates[:250]
             refs = []
             if candidates and asset_id is not None:
@@ -826,8 +828,8 @@ def create_app() -> FastAPI:
                 refs = [dict(value) for value in valid_rows]
             item["evidence_obs_ids"] = [int(value["id"]) for value in refs]
             item["evidence_refs"] = refs
-            item["evidence_ids_total"] = len(candidates)
-            item["evidence_refs_truncated"] = len(candidates) >= 250
+            item["evidence_ids_total"] = evidence_ids_total
+            item["evidence_refs_truncated"] = evidence_refs_truncated
             items.append(item)
         next_after_id = items[-1]["id"] if has_more and items else None
         return {
