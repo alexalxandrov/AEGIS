@@ -36,7 +36,7 @@ RULES: dict[str, FindingRule] = {}
 RULES.update(_rules(
     "fact", "source_observation",
     (
-        "DNS_NEW", "DNS_CHANGE", "DNS_A_PRESENT", "NS_CHANGE", "MX_CHANGE", "TXT_CHANGE",
+        "DNS_NEW", "DNS_CHANGE", "DNS_A_PRESENT", "DNS_AAAA_PRESENT", "NS_CHANGE", "MX_CHANGE", "TXT_CHANGE",
         "CNAME_CHANGE", "PORTS_SEEN", "PORT_CLOSED", "ASN_CHANGE", "NEW_ASSET",
         "RDAP_NS_CHANGE", "RDAP_STATUS", "CERT_ISSUER_CHANGE",
         "CERT_CHANGE", "HTTP_STATUS_CHANGE", "SERVER_CHANGE", "NEW_CERTS",
