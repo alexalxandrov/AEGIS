@@ -627,3 +627,14 @@ Only A and AAAA have authoritative DNS lifecycle policies. Other DNS RRsets and 
 - Tests cover exact asset scoping, passive-only source selection, active-only rejection, duplicate request reuse, closed/suppressed state rejection and foreign-evidence rejection.
 
 This adds an operator-assisted refresh path; it does not implement generic stale-state automation or broaden authoritative closure beyond the DNS A/AAAA contracts.
+
+## Canonical engine finding persistence and producer audit (2026-12-30; branch `aegis/finding-lifecycle-history`)
+
+- The remaining production finding writer outside the scan diff path was `AEGISEngine.add_finding()`. It previously inserted directly into `finding`, so it could bypass canonical stable identity, deduplication/recurrence and the expected event timeline.
+- The engine method now routes through `diff.save()`. It verifies that the asset belongs to the engine's organization, filters observation references to the exact same asset, and rejects findings without at least one valid observation.
+- The method accepts an optional deterministic `identity` object for multiple instances of one rule on the same asset. Existing positional parameters remain unchanged; confidence remains persisted after canonical row selection, and suppressed findings are not modified.
+- Engine regression tests cover foreign-observation filtering, same-identity idempotency, evidence update, recurrence after resolution, per-instance discriminator stability, missing-evidence rejection and cross-organization asset rejection.
+- `tests/test_diff.py` now parses the AST for `classify()`, `compute()` and `static_checks()` to extract literal finding kinds and asserts they are included in the producer inventory and registered rule catalogue. The computed DNS A/AAAA event kinds are additionally asserted explicitly because their names are constructed from validated RR types.
+- Dynamic caller-supplied or legacy rule kinds remain `unclassified` unless separately registered; the AST test does not claim to catalogue arbitrary future adapter behavior.
+
+This closes the direct legacy engine-writer bypass and makes new static diff producer omissions fail CI. Exhaustive adapter-level semantic proof review and full future rule catalogue governance remain open.
