@@ -638,3 +638,12 @@ This adds an operator-assisted refresh path; it does not implement generic stale
 - Dynamic caller-supplied or legacy rule kinds remain `unclassified` unless separately registered; the AST test does not claim to catalogue arbitrary future adapter behavior.
 
 This closes the direct legacy engine-writer bypass and makes new static diff producer omissions fail CI. Exhaustive adapter-level semantic proof review and full future rule catalogue governance remain open.
+## Primary DNS A/AAAA TTL and cache freshness (2026-12-30; branch `aegis/finding-lifecycle-history`)
+
+- The primary resolver already returns the minimum RRset TTL only when resolver answers agree and every responding resolver supplies TTL. The domain runner now persists this value on the exact `dns_A` / `dns_AAAA` observation.
+- A cache miss/fresh resolver response updates the observation's `last_confirmed` and TTL. A cache hit remains useful for inventory and graph continuity, but it does not call `store.observe()`; it therefore cannot move `last_confirmed` forward or restart the TTL clock.
+- DNS A/AAAA source-evaluation details now also retain the returned TTL alongside cache provenance.
+- The existing DNS-record collector path continues to pass source-provided TTLs, while the DNS history collector continues to retain positive RRset TTL and RFC 2308 negative SOA TTL when available.
+- Regression tests verify A and AAAA minimum TTL persistence on fresh queries and prove cache hits leave both the TTL and confirmation timestamp unchanged.
+
+No TTL is synthesized when resolvers disagree, the RRset TTL is missing, or the result comes only from a cached lookup. Freshness remains unknown rather than being guessed.
