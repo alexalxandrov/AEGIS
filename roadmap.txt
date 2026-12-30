@@ -1,7 +1,7 @@
 # AEGIS — общий план разработки (Roadmap v3)
 
 Дата актуализации: 2026-12-30  
-Базовая ревизия: `c8fc23b38ea7c8585b5615c84863edd309f90c68` (PR #54).  
+Базовая ревизия: `d553066a2f27f4739d8ed6f259a31452ef3b9f89` (PR #55).  
 Архитектурный источник истины: `concept.txt`; текущие подтверждённые пробелы: `docs/GAP_ANALYSIS_2026-12-29.md`; фактологический журнал реализации: `IMPLEMENTATION_STATUS.md`.
 
 Roadmap v3 разбивает прежние 11 крупных фаз на 18 небольших этапов. Этапы можно поручать разным агентам, но объединять их можно только через общий review и проверяемые критерии приёмки. Порядок — рекомендуемый по зависимостям, а не запрет на независимую работу.
@@ -10,7 +10,7 @@ Roadmap v3 разбивает прежние 11 крупных фаз на 18 н
 
 - **Ремонтная карта Issue #5: 22/22 пунктов закрыты (100%); 8/8 критериев ремонтной серии выполнены.** Это восстановление целостности, scope-контроля, единого pipeline и мониторинга.
 - **Продуктовые этапы Roadmap v3: 0/18 приняты полностью.** Это новая, более детальная разбивка прежнего продуктового плана. Наличие реализованных компонентов не означает приёмку всего этапа.
-- **Последний подтверждённый main на момент этой редакции:** `c8fc23b38ea7c8585b5615c84863edd309f90c68`.
+- **Последний подтверждённый main на момент этой редакции:** `d553066a2f27f4739d8ed6f259a31452ef3b9f89`.
 - **В main интегрированы:** PR #43 (scan-worker leases/recovery), replacement PR #48 (UnifiedOllamaAgent claim guard), #49 (canonical Risk Engine), #50 (temporal asset graph), #51 (finding lifecycle/source evidence), #52 (remediation workflow), #53 (statistical baseline), #54 (offline doctor и verified SQLite backup/restore).
 - **Пять исходных PR #43–#47 не были влиты вслепую:** #44–#47 перенесены в согласованные replacement PR #48–#51 поверх актуальных миграций и закрыты как superseded.
 - **Не заявлять как выполненное:** clean install и upgrade на операторском компьютере; live Ollama/model smoke; проверка живых внешних источников на разрешённой цели; реальные Telegram/SMTP/webhook доставки; недельный unattended soak; source-adapter retries; полное покрытие baseline; универсальная remediation verification; полноценное security/legal release acceptance.
@@ -178,7 +178,8 @@ Issue #5 repair остаётся 22/22 и 8/8. Продуктовая приём
 Работы:
 - [x] Утвердить одну модель per-finding score и одну модель organization score.
 - [ ] Полностью удалить/изолировать legacy `diff.risk` helper; organization risk API уже использует canonical Risk Engine.
-- [x] Автоматически сохранять initial risk snapshot для новых evidence-backed findings; довести пересчёт для каждого материального изменения existing finding.
+- [x] Сохранять initial risk snapshot для новых evidence-backed findings.
+- [ ] Автоматически переоценивать существующий finding при каждом материальном изменении severity/evidence/rule version.
 - [ ] Подключать CVSS/EPSS/KEV только при наличии source-backed observations; отсутствующие значения оставлять null.
 - [ ] Включить exposure, asset criticality и confidence с явным вкладом каждого фактора.
 - [ ] Разделить CONFIRMED/PROBABLE/POSSIBLE и не повышать версию-only hint до подтверждённой уязвимости.
