@@ -1161,12 +1161,15 @@ def _previous_email_policy_resolution_is_valid(
         if isinstance(details, dict) and isinstance(details.get("asset_results"), dict)
         else None
     )
+    resolver_count = result.get("resolver_count") if isinstance(result, dict) else None
     return (
         isinstance(result, dict)
         and result.get("coverage_complete") is True
         and result.get("outcome") == "negative"
         and result.get("negative_proof") == expected_proof
-        and result.get("resolver_count", 0) >= 2
+        and isinstance(resolver_count, int)
+        and not isinstance(resolver_count, bool)
+        and resolver_count >= 2
         and result.get("cache_hit") is False
     )
 
@@ -1346,7 +1349,7 @@ def apply_email_policy_lifecycle_policy(conn, evaluation_id: int) -> dict[str, A
                 continue
             findings = conn.execute(
                 """SELECT id,obs_ids,identity_key,occurrence_count,
-                          resolution_source_evaluation_id
+                          resolution_source_evaluation_id,resolution_proof
                    FROM finding
                    WHERE asset_id=? AND UPPER(kind)=?
                      AND state='resolved'
@@ -1362,6 +1365,9 @@ def apply_email_policy_lifecycle_policy(conn, evaluation_id: int) -> dict[str, A
                     summary["skipped_findings"] += 1
                     continue
                 previous_id = finding["resolution_source_evaluation_id"]
+                if finding["resolution_proof"] != expected_proof:
+                    summary["skipped_findings"] += 1
+                    continue
                 if not _previous_email_policy_resolution_is_valid(
                     conn, evaluation_id=int(previous_id), asset_id=asset_id,
                     dataset_key=dataset_key, expected_proof=expected_proof,
