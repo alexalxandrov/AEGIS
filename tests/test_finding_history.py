@@ -200,7 +200,7 @@ def test_schema_v5_database_is_backed_up_before_v6_migration(tmp_path):
     finally:
         migrated.close()
 
-    backup_path = tmp_path / "aegis-v5.sqlite3.pre-v6.bak"
+    backup_path = tmp_path / "aegis-v5.sqlite3.pre-v5.bak"
     assert backup_path.is_file()
     backup = sqlite3.connect(backup_path)
     try:
