@@ -524,10 +524,25 @@ def test_finding_history_api_returns_state_timeline():
                     },
                 )
                 assert prior_history.status_code == 200
-                assert [item["event_type"] for item in prior_history.json()["items"]] == [
+                prior_page = prior_history.json()
+                assert [item["event_type"] for item in prior_page["items"]] == [
+                    "evidence_updated"
+                ]
+                assert prior_page["has_more"] is True
+                oldest_history = client.get(
+                    f"/api/findings/{finding_id}/history",
+                    params={
+                        "order": "desc",
+                        "limit": 1,
+                        "before_id": prior_page["next_before_id"],
+                    },
+                )
+                assert oldest_history.status_code == 200
+                oldest_page = oldest_history.json()
+                assert [item["event_type"] for item in oldest_page["items"]] == [
                     "created"
                 ]
-                assert prior_history.json()["has_more"] is False
+                assert oldest_page["has_more"] is False
     finally:
         config.DB_PATH = old_db_path
         config.DATA_DIR = old_data_dir
