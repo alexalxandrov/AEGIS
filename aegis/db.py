@@ -15,7 +15,7 @@ log = logging.getLogger("aegis.db")
 from . import config
 from .finding_identity import DEFAULT_RULE_VERSION, finding_identity_key
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS organization (
