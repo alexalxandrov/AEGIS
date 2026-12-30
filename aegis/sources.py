@@ -49,7 +49,9 @@ REGISTRY: List[Dict[str, Any]] = [
         "meta": {
             "fixture": "example.com",
             "absence_authoritative": True,
-            "absence_authoritative_datasets": ["domain_dns_A_rrset"],
+            "absence_authoritative_datasets": [
+                "domain_dns_A_rrset", "domain_dns_AAAA_rrset"
+            ],
             "negative_proof_classes": ["nxdomain_consensus", "nodata_consensus"],
         },
     },
