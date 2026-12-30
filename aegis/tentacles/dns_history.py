@@ -320,7 +320,10 @@ def _apply_result(
         changed = db.insert_observation(
             conn, source_id, "dns_history", rrtype, observation_value,
             source_class="passive", confidence=0.95,
-            evidence_ref=f"dns://{qname}/{rrtype}", ttl=ttl,
+            evidence_ref=f"dns://{qname}/{rrtype}",
+            # A negative answer currently has no captured SOA negative-cache
+            # TTL. Do not turn the adapter's zero sentinel into immediate expiry.
+            ttl=ttl if outcome == "success" else None,
         )
         if changed and records:
             obs = conn.execute(
