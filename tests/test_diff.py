@@ -556,12 +556,34 @@ class T(unittest.TestCase):
             resolve_classification("DNS_CHANGE", classification="exploit")
         with self.assertRaises(ValueError):
             resolve_classification("DNS_CHANGE", is_hypothesis="yes")
+        with self.assertRaises(ValueError):
+            resolve_classification("CUSTOM_RULE", classification="warning")
+        with self.assertRaises(ValueError):
+            resolve_classification(
+                "CUSTOM_RULE", classification="fact",
+                proof_class="source_observation",
+            )
+        self.assertEqual(
+            resolve_classification("CUSTOM_RULE"),
+            {
+                "classification": "unclassified",
+                "proof_class": "unclassified",
+                "rule_version": "1",
+                "is_hypothesis": False,
+            },
+        )
         self.assertEqual(
             resolve_classification(
-                "CUSTOM_RULE", classification="warning"
+                "CUSTOM_RULE", is_hypothesis=True
             )["proof_class"],
-            "rule_derived_from_observation",
+            "inferred",
         )
+        with self.assertRaises(ValueError):
+            resolve_classification("DNS_CHANGE", classification="warning")
+        with self.assertRaises(ValueError):
+            resolve_classification("NEW_PORT", classification="fact")
+        with self.assertRaises(ValueError):
+            resolve_classification("DNS_CHANGE", proof_class="inferred")
         self.assertEqual(
             resolve_classification(
                 "DNS_CHANGE", classification="unclassified"
@@ -647,5 +669,50 @@ class T(unittest.TestCase):
         self.assertEqual(len(saved), 2)
         self.assertEqual(len({item["finding_id"] for item in saved}), 2)
         self.assertEqual(diff.save(c, events), [])
+
+
+    def test_rule_catalog_covers_every_current_diff_producer(self):
+        expected = {
+            "DNS_NEW", "DNS_CHANGE", "NS_CHANGE", "MX_CHANGE", "TXT_CHANGE",
+            "CNAME_CHANGE", "PORTS_SEEN", "NEW_PORT", "PORT_CLOSED", "NEW_VULN",
+            "ASN_CHANGE", "RDAP_NS_CHANGE", "RDAP_STATUS", "CERT_ISSUER_CHANGE",
+            "CERT_CHANGE", "HEADER_REMOVED", "HTTP_STATUS_CHANGE", "SERVER_CHANGE",
+            "NEW_CERTS", "DNS_A_PRESENT", "DNS_AAAA_PRESENT", "NO_SPF", "NO_DMARC",
+            "DOMAIN_EXPIRING", "TLS_INVALID", "CERT_EXPIRING", "NO_HSTS",
+            "NO_HTTPS_REDIRECT", "NEW_ASSET",
+        }
+        self.assertEqual(set(diff.PRODUCER_RULE_KINDS), expected)
+        self.assertEqual(
+            set(diff.PRODUCER_RULE_KINDS) - set(__import__(
+                "aegis.finding_rules", fromlist=["registered_rule_kinds"]
+            ).registered_rule_kinds()),
+            set(),
+        )
+        self.assertEqual(
+            set(diff.PRODUCER_RULE_KINDS),
+            set(__import__(
+                "aegis.finding_rules", fromlist=["registered_rule_kinds"]
+            ).registered_rule_kinds()),
+        )
+
+    def test_diff_save_rejects_unregistered_rule_self_promotion(self):
+        c = db.connect(":memory:")
+        c.execute("INSERT INTO organization(name) VALUES('o')")
+        asset_id, _ = store.upsert_asset(c, 1, "domain", "unregistered.example")
+        observation_id = c.execute(
+            """INSERT INTO observation(asset_id,source,key,value,first_seen,last_confirmed)
+               VALUES(?,'test','custom','1',1,1)""",
+            (asset_id,),
+        ).lastrowid
+        with self.assertRaises(ValueError):
+            diff.save(c, [{
+                "asset_id": asset_id, "kind": "CUSTOM_RULE",
+                "classification": "fact", "proof_class": "source_observation",
+                "severity": "critical", "text": "Self-promoted rule",
+                "obs": [observation_id],
+            }])
+        self.assertEqual(
+            c.execute("SELECT COUNT(*) FROM finding").fetchone()[0], 0
+        )
 
 if __name__ == "__main__": unittest.main()
