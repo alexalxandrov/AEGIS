@@ -17,7 +17,7 @@ from . import config
 from .finding_identity import DEFAULT_RULE_VERSION, finding_identity_key
 from .finding_rules import resolve_classification
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS organization (
@@ -66,11 +66,48 @@ CREATE TABLE IF NOT EXISTS task (
 CREATE TABLE IF NOT EXISTS source_health (
     source TEXT PRIMARY KEY, ok INTEGER, checked REAL, note TEXT
 );
+CREATE TABLE IF NOT EXISTS source_evaluation (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id INTEGER NOT NULL,
+    org_id INTEGER NOT NULL,
+    source TEXT NOT NULL,
+    dataset_key TEXT NOT NULL,
+    asset_ids_json TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN (
+        'done','partial','failed','skipped','cancelled'
+    )),
+    coverage_complete INTEGER NOT NULL DEFAULT 0
+        CHECK(coverage_complete IN (0,1)),
+    absence_authoritative INTEGER NOT NULL DEFAULT 0
+        CHECK(absence_authoritative IN (0,1)),
+    started REAL,
+    finished REAL NOT NULL,
+    details_json TEXT NOT NULL DEFAULT '{}',
+    created REAL NOT NULL,
+    CHECK(coverage_complete=0 OR status='done'),
+    CHECK(absence_authoritative=0 OR
+          (status='done' AND coverage_complete=1)),
+    UNIQUE(run_id,source,dataset_key)
+);
+CREATE INDEX IF NOT EXISTS ix_source_evaluation_lookup
+    ON source_evaluation(source,dataset_key,finished DESC,id DESC);
+CREATE INDEX IF NOT EXISTS ix_source_evaluation_run
+    ON source_evaluation(run_id,source,dataset_key);
 CREATE TABLE IF NOT EXISTS source_registry (
     name TEXT PRIMARY KEY, category TEXT, mode TEXT, available INTEGER NOT NULL DEFAULT 0,
     version TEXT, last_ok REAL, last_error TEXT, requires_key INTEGER NOT NULL DEFAULT 0,
     license_note TEXT, capabilities TEXT, meta_json TEXT
 );
+CREATE TRIGGER IF NOT EXISTS trg_source_evaluation_immutable_update
+BEFORE UPDATE ON source_evaluation
+BEGIN
+    SELECT RAISE(ABORT,'source_evaluation is append-only');
+END;
+CREATE TRIGGER IF NOT EXISTS trg_source_evaluation_immutable_delete
+BEFORE DELETE ON source_evaluation
+BEGIN
+    SELECT RAISE(ABORT,'source_evaluation is append-only');
+END;
 CREATE TABLE IF NOT EXISTS action_log (
     id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, actor TEXT, action TEXT,
     target TEXT, allowed INTEGER NOT NULL, reason TEXT
