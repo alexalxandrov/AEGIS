@@ -504,6 +504,9 @@ def _task_status(c, run_id, source, status, message=""):
 _SOURCE_EVALUATION_DATASETS = {
     "dns": "domain_dns_records",
     "crt.sh": "ct_certificate_names",
+    "local_ip2asn": "ip_asn_metadata",
+    "local_rir_stats": "ip_rir_allocation",
+    "local_geoip": "ip_geolocation",
 }
 
 
