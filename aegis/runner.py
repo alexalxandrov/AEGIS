@@ -562,6 +562,16 @@ def _run_source_checks(
             email_ttls = email_res.get("_ttls")
             if not isinstance(email_ttls, dict):
                 email_ttls = {}
+            email_evaluations = email_res.get("_evaluations")
+            if isinstance(email_evaluations, dict):
+                policy_results = {
+                    policy: detail
+                    for policy, detail in email_evaluations.items()
+                    if policy in {"spf", "dmarc"} and isinstance(detail, dict)
+                }
+                stats["source_asset_results"].setdefault(
+                    "domain_email_policy", {}
+                )[str(int(asset_id))] = policy_results
             # Collector-only proof metadata is consumed by the source-evaluation
             # pipeline, never stored as a separate email observation.
             for k, v in email_res.items():
