@@ -596,3 +596,43 @@ def test_local_ip_enrichment_evaluation_uses_exact_asset_scope_and_no_authority(
         assert wrong_asset["evaluation_id"] is None
     finally:
         connection.close()
+
+
+def test_dns_ptr_and_network_scan_use_distinct_exact_evaluation_datasets():
+    connection, org_id, first_asset, second_asset = _fixture()
+    try:
+        dns_run = _run(connection, org_id, status="done", source="dns")
+        dns_result = jobs._record_source_evaluations(
+            connection, dns_run, {"dns_ptr": [first_asset]}
+        )
+        assert len(dns_result["recorded"]) == 1
+        dns_entry = connection.execute(
+            "SELECT source,dataset_key,asset_ids_json,coverage_complete,absence_authoritative "
+            "FROM source_evaluation WHERE id=?",
+            (dns_result["recorded"][0]["id"],),
+        ).fetchone()
+        assert dns_entry["source"] == "dns"
+        assert dns_entry["dataset_key"] == "ip_reverse_dns_records"
+        assert json.loads(dns_entry["asset_ids_json"]) == [first_asset]
+        assert dns_entry["coverage_complete"] == 0
+        assert dns_entry["absence_authoritative"] == 0
+
+        scan_run = _run(
+            connection, org_id, status="done", source="network_scan"
+        )
+        scan_result = jobs._record_source_evaluations(
+            connection, scan_run, {"network_scan_ip": [second_asset]}
+        )
+        assert len(scan_result["recorded"]) == 1
+        scan_entry = connection.execute(
+            "SELECT source,dataset_key,asset_ids_json,coverage_complete,absence_authoritative "
+            "FROM source_evaluation WHERE id=?",
+            (scan_result["recorded"][0]["id"],),
+        ).fetchone()
+        assert scan_entry["source"] == "network_scan"
+        assert scan_entry["dataset_key"] == "ip_network_scan"
+        assert json.loads(scan_entry["asset_ids_json"]) == [second_asset]
+        assert scan_entry["coverage_complete"] == 0
+        assert scan_entry["absence_authoritative"] == 0
+    finally:
+        connection.close()
