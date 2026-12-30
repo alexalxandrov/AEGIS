@@ -15,8 +15,9 @@ log = logging.getLogger("aegis.db")
 
 from . import config
 from .finding_identity import DEFAULT_RULE_VERSION, finding_identity_key
+from .finding_rules import resolve_classification
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS organization (
@@ -54,7 +55,8 @@ CREATE TABLE IF NOT EXISTS finding (
     created_at TEXT, confidence REAL, evidence TEXT, rationale TEXT, recommendation TEXT,
     note TEXT, is_hypothesis INTEGER NOT NULL DEFAULT 0, proof_class TEXT,
     identity_key TEXT, rule_version TEXT NOT NULL DEFAULT '1',
-    occurrence_count INTEGER NOT NULL DEFAULT 1, first_seen REAL, last_seen REAL
+    occurrence_count INTEGER NOT NULL DEFAULT 1, first_seen REAL, last_seen REAL,
+    classification TEXT NOT NULL DEFAULT 'unclassified'
 );
 CREATE TABLE IF NOT EXISTS task (
     id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, payload TEXT,
@@ -373,7 +375,9 @@ def _ensure_finding_event_table(conn: sqlite3.Connection) -> None:
         text TEXT,
         identity_key TEXT,
         rule_version TEXT NOT NULL DEFAULT '1',
-        occurrence_count INTEGER NOT NULL DEFAULT 1
+        occurrence_count INTEGER NOT NULL DEFAULT 1,
+        classification TEXT NOT NULL DEFAULT 'unclassified',
+        proof_class TEXT
     )"""
     if existing is None:
         conn.execute(new_schema)
@@ -386,6 +390,8 @@ def _ensure_finding_event_table(conn: sqlite3.Connection) -> None:
         or "severity TEXT" not in old_sql
         or "text TEXT" not in old_sql
         or "rule_version TEXT" not in old_sql
+        or "classification TEXT" not in old_sql
+        or "proof_class TEXT" not in old_sql
     )
     if needs_rebuild:
         for trigger in (
@@ -404,7 +410,7 @@ def _ensure_finding_event_table(conn: sqlite3.Connection) -> None:
             "id", "finding_id", "observed_at", "event_type",
             "previous_state", "new_state", "obs_ids", "actor", "note",
             "history_precision", "severity", "text", "identity_key",
-            "rule_version", "occurrence_count",
+            "rule_version", "occurrence_count", "classification", "proof_class",
         ]
         defaults = {
             "obs_ids": "'[]'",
@@ -416,6 +422,8 @@ def _ensure_finding_event_table(conn: sqlite3.Connection) -> None:
             "identity_key": "NULL",
             "rule_version": "'1'",
             "occurrence_count": "1",
+            "classification": "'unclassified'",
+            "proof_class": "NULL",
         }
         select_exprs = [
             name if name in old_columns else defaults.get(name, "NULL")
@@ -435,6 +443,8 @@ def _ensure_finding_event_table(conn: sqlite3.Connection) -> None:
         "identity_key": "TEXT",
         "rule_version": "TEXT NOT NULL DEFAULT '1'",
         "occurrence_count": "INTEGER NOT NULL DEFAULT 1",
+        "classification": "TEXT NOT NULL DEFAULT 'unclassified'",
+        "proof_class": "TEXT",
     })
 
 
