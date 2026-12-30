@@ -572,6 +572,18 @@ def _run_source_checks(
                 stats["source_asset_results"].setdefault(
                     "domain_email_policy", {}
                 )[str(int(asset_id))] = policy_results
+                for policy in ("spf", "dmarc"):
+                    detail = policy_results.get(policy)
+                    if isinstance(detail, dict):
+                        # Split policy datasets allow an exact, narrowly scoped
+                        # lifecycle decision without treating bounded DKIM
+                        # selector enumeration as a complete email-policy scan.
+                        scope_key = f"email_policy_{policy}"
+                        dataset_key = f"domain_email_{policy}"
+                        record_source_scope(scope_key)
+                        stats["source_asset_results"].setdefault(
+                            dataset_key, {}
+                        )[str(int(asset_id))] = detail
             # Collector-only proof metadata is consumed by the source-evaluation
             # pipeline, never stored as a separate email observation.
             for k, v in email_res.items():
