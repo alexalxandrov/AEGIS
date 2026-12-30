@@ -42,6 +42,16 @@ class FindingStateUpdate(BaseModel):
     note: str = Field(default="", max_length=500)
 
 
+class RemediationCreate(BaseModel):
+    owner: str = Field(default="", max_length=120)
+    proposed_action: str = Field(min_length=1, max_length=4000)
+
+
+class RemediationStatusUpdate(BaseModel):
+    status: str = Field(min_length=1, max_length=32)
+    note: str = Field(default="", max_length=1000)
+
+
 class ScanCreate(BaseModel):
     org_id: int
     mode: str = "passive"
@@ -214,6 +224,28 @@ def _finding_dict(connection, row, include_observations=False):
             detail_items.append(item)
         result["observations"] = detail_items
     return result
+
+
+def _append_remediation_event(
+    connection, remediation_id: int, event_type: str,
+    previous_status: str | None, new_status: str, *,
+    actor: str = "operator", note: str = "", run_id: int | None = None,
+    details: dict | None = None,
+):
+    cursor = connection.execute(
+        """INSERT INTO remediation_event(
+               remediation_id,observed_at,event_type,previous_status,new_status,
+               actor,note,run_id,details_json
+           ) VALUES(?,?,?,?,?,?,?,?,?)""",
+        (
+            int(remediation_id), time.time(), str(event_type),
+            previous_status, str(new_status), str(actor or "operator")[:80],
+            str(note or "")[:1000],
+            int(run_id) if run_id is not None else None,
+            json.dumps(details or {}, ensure_ascii=False, sort_keys=True),
+        ),
+    )
+    return int(cursor.lastrowid)
 
 
 def _run_level(score: float) -> str:
@@ -944,7 +976,9 @@ def create_app() -> FastAPI:
 
     @app.post("/api/findings/{finding_id}/revalidate", status_code=202)
     def revalidate_finding(
-        finding_id: int, connection=Depends(get_db)
+        finding_id: int,
+        remediation_id: int | None = Query(default=None, ge=1),
+        connection=Depends(get_db),
     ):
         """Queue a passive, exact-asset revalidation for a finding's verified sources.
 
@@ -953,6 +987,22 @@ def create_app() -> FastAPI:
         state; only a registered source-specific lifecycle proof may resolve it.
         """
         finding = _finding_or_404(connection, finding_id)
+        remediation = None
+        if remediation_id is not None:
+            remediation = connection.execute(
+                "SELECT * FROM remediation WHERE id=? AND finding_id=?",
+                (int(remediation_id), int(finding_id)),
+            ).fetchone()
+            if remediation is None:
+                raise HTTPException(status_code=404, detail="Remediation not found for this finding.")
+            if remediation["status"] != "fixed_unverified":
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "message": "Only fixed_unverified remediation records can start verification.",
+                        "status": remediation["status"],
+                    },
+                )
         if finding["state"] not in {"open", "baseline"}:
             raise HTTPException(
                 status_code=409,
@@ -1056,6 +1106,7 @@ def create_app() -> FastAPI:
                 if (
                     isinstance(payload, dict)
                     and payload.get("revalidation_finding_id") == finding_id
+                    and payload.get("remediation_id") == remediation_id
                 ):
                     try:
                         existing_sources = json.loads(row["sources_json"] or "[]")
@@ -1083,8 +1134,25 @@ def create_app() -> FastAPI:
                 hours=48,
                 asset_ids=[asset_id],
                 revalidation_finding_id=finding_id,
+                remediation_id=remediation_id,
                 commit=False,
             )
+            if remediation_id is not None:
+                now = time.time()
+                connection.execute(
+                    """UPDATE remediation
+                       SET status='verification_pending',updated=?,verification_run_id=?,
+                           verified_source_evaluation_id=NULL,verification_note=NULL
+                       WHERE id=? AND status='fixed_unverified'""",
+                    (now, int(run_id), int(remediation_id)),
+                )
+                _append_remediation_event(
+                    connection, int(remediation_id), "verification_started",
+                    "fixed_unverified", "verification_pending",
+                    note="Passive source-specific verification queued.",
+                    run_id=int(run_id),
+                    details={"sources": requested_sources, "asset_id": asset_id},
+                )
             connection.commit()
         except ValueError as exc:
             connection.rollback()
@@ -1108,6 +1176,164 @@ def create_app() -> FastAPI:
                 "only when an applicable source-specific proof policy succeeds."
             ),
         }
+
+    @app.post("/api/findings/{finding_id}/remediations", status_code=201)
+    def create_remediation(
+        finding_id: int, payload: RemediationCreate, connection=Depends(get_db)
+    ):
+        finding = _finding_or_404(connection, finding_id)
+        if finding["state"] not in {"open", "baseline"}:
+            raise HTTPException(
+                status_code=409,
+                detail={"message": "Only open or baseline findings can receive a remediation plan.", "state": finding["state"]},
+            )
+        now = time.time()
+        try:
+            cursor = connection.execute(
+                """INSERT INTO remediation(
+                       org_id,finding_id,owner,proposed_action,status,created,updated
+                   ) VALUES(?,?,?,?, 'planned',?,?)""",
+                (
+                    int(finding["org_id"]), int(finding_id),
+                    payload.owner.strip() or None,
+                    payload.proposed_action.strip(), now, now,
+                ),
+            )
+            remediation_id = int(cursor.lastrowid)
+            _append_remediation_event(
+                connection, remediation_id, "created", None, "planned",
+                note="Remediation plan created.",
+                details={"owner": payload.owner.strip() or None},
+            )
+            connection.commit()
+        except sqlite3.IntegrityError as exc:
+            connection.rollback()
+            raise HTTPException(
+                status_code=409,
+                detail="An active remediation already exists for this finding.",
+            ) from exc
+        return {
+            "id": remediation_id,
+            "finding_id": int(finding_id),
+            "org_id": int(finding["org_id"]),
+            "owner": payload.owner.strip() or None,
+            "proposed_action": payload.proposed_action.strip(),
+            "status": "planned",
+            "created": now,
+            "updated": now,
+            "verification_run_id": None,
+            "verified_source_evaluation_id": None,
+        }
+
+    @app.get("/api/findings/{finding_id}/remediations")
+    def list_finding_remediations(finding_id: int, connection=Depends(get_db)):
+        _finding_or_404(connection, finding_id)
+        rows = connection.execute(
+            """SELECT id,org_id,finding_id,owner,proposed_action,status,created,
+                      updated,verification_run_id,verified_source_evaluation_id,
+                      verification_note
+               FROM remediation WHERE finding_id=? ORDER BY created DESC,id DESC""",
+            (int(finding_id),),
+        ).fetchall()
+        return {"items": [dict(row) for row in rows]}
+
+    @app.get("/api/remediations/{remediation_id}/history")
+    def get_remediation_history(
+        remediation_id: int,
+        after_id: int = Query(default=0, ge=0),
+        limit: int = Query(default=200, ge=1, le=1000),
+        connection=Depends(get_db),
+    ):
+        remediation = connection.execute(
+            "SELECT id FROM remediation WHERE id=?", (int(remediation_id),)
+        ).fetchone()
+        if remediation is None:
+            raise HTTPException(status_code=404, detail="Remediation not found")
+        rows = connection.execute(
+            """SELECT id,remediation_id,observed_at,event_type,previous_status,
+                      new_status,actor,note,run_id,source_evaluation_ids_json,
+                      evidence_ids_json,details_json
+               FROM remediation_event
+               WHERE remediation_id=? AND id>? ORDER BY id ASC LIMIT ?""",
+            (int(remediation_id), int(after_id), int(limit) + 1),
+        ).fetchall()
+        has_more = len(rows) > limit
+        items = []
+        for row in rows[:limit]:
+            item = dict(row)
+            for field in ("source_evaluation_ids_json", "evidence_ids_json", "details_json"):
+                raw_field = field.removesuffix("_json")
+                try:
+                    item[raw_field] = json.loads(item.pop(field) or ("{}" if raw_field == "details" else "[]"))
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    item[raw_field] = {} if raw_field == "details" else []
+            items.append(item)
+        return {
+            "remediation_id": int(remediation_id), "items": items,
+            "limit": int(limit), "has_more": has_more,
+            "next_after_id": items[-1]["id"] if has_more and items else None,
+        }
+
+    @app.patch("/api/remediations/{remediation_id}")
+    def update_remediation_status(
+        remediation_id: int,
+        payload: RemediationStatusUpdate,
+        connection=Depends(get_db),
+    ):
+        remediation = connection.execute(
+            "SELECT * FROM remediation WHERE id=?", (int(remediation_id),)
+        ).fetchone()
+        if remediation is None:
+            raise HTTPException(status_code=404, detail="Remediation not found")
+        previous = str(remediation["status"])
+        requested = str(payload.status).strip().lower()
+        transitions = {
+            "planned": {"fixed_unverified", "cancelled"},
+            "fixed_unverified": {"planned", "cancelled"},
+            "failed": {"planned", "fixed_unverified", "cancelled"},
+            "stale": {"planned", "fixed_unverified", "cancelled"},
+        }
+        if requested not in transitions.get(previous, set()):
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "message": "Invalid remediation transition. Verification states are system-controlled.",
+                    "current_status": previous,
+                    "requested_status": requested,
+                    "allowed": sorted(transitions.get(previous, set())),
+                },
+            )
+        now = time.time()
+        connection.execute(
+            """UPDATE remediation
+               SET status=?,updated=?,verification_note=?,verification_run_id=NULL,
+                   verified_source_evaluation_id=NULL
+               WHERE id=? AND status=?""",
+            (requested, now, payload.note.strip() or None, int(remediation_id), previous),
+        )
+        _append_remediation_event(
+            connection, int(remediation_id), "status_changed",
+            previous, requested, note=payload.note.strip(),
+        )
+        connection.commit()
+        return {
+            "id": int(remediation_id), "status": requested,
+            "updated": now, "verification_note": payload.note.strip() or None,
+        }
+
+    @app.post("/api/remediations/{remediation_id}/verify", status_code=202)
+    def verify_remediation(remediation_id: int, connection=Depends(get_db)):
+        remediation = connection.execute(
+            "SELECT finding_id,status FROM remediation WHERE id=?",
+            (int(remediation_id),),
+        ).fetchone()
+        if remediation is None:
+            raise HTTPException(status_code=404, detail="Remediation not found")
+        return revalidate_finding(
+            int(remediation["finding_id"]),
+            remediation_id=int(remediation_id),
+            connection=connection,
+        )
 
     @app.post("/api/findings/{finding_id}/state")
     def set_finding_state(
