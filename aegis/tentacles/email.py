@@ -31,7 +31,11 @@ class Email(Tentacle):
             if not complete:
                 value = {
                     "status": "unknown",
-                    "reason": resolution.get("reason") or "TXT resolver coverage is incomplete",
+                    "reason": (
+                        "resolver_disagreement"
+                        if result.get("agree") is False
+                        else resolution.get("reason") or "TXT resolver coverage is incomplete"
+                    ),
                     "errors": result.get("errors") or {},
                 }
             elif policy_present:
