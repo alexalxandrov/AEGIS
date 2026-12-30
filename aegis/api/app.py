@@ -1007,41 +1007,45 @@ def create_app() -> FastAPI:
             )
 
         requested_sources = sorted(selected_sources)
-        pending = connection.execute(
-            """SELECT r.id,r.sources_json,t.payload
-               FROM scan_run r
-               JOIN task t ON t.run_id=r.id AND t.kind='scan'
-               WHERE r.org_id=? AND r.status IN ('queued','running')
-                 AND t.status IN ('queued','running')
-               ORDER BY r.id DESC LIMIT 100""",
-            (int(finding["org_id"]),),
-        ).fetchall()
-        for row in pending:
-            try:
-                payload = json.loads(row["payload"] or "{}")
-            except (TypeError, ValueError, json.JSONDecodeError):
-                payload = {}
-            if (
-                isinstance(payload, dict)
-                and payload.get("revalidation_finding_id") == finding_id
-            ):
-                try:
-                    existing_sources = json.loads(row["sources_json"] or "[]")
-                except (TypeError, ValueError, json.JSONDecodeError):
-                    existing_sources = requested_sources
-                return {
-                    "finding_id": finding_id,
-                    "run_id": int(row["id"]),
-                    "asset_id": asset_id,
-                    "status": "queued_or_running",
-                    "mode": "passive",
-                    "sources": existing_sources,
-                    "unsupported_sources": sorted(unsupported_sources),
-                    "already_queued": True,
-                    "active_scans_started": False,
-                }
-
+        # Serialize deduplication and queue insertion so concurrent button
+        # presses cannot create two revalidation runs for the same finding.
+        connection.execute("BEGIN IMMEDIATE")
         try:
+            pending = connection.execute(
+                """SELECT r.id,r.sources_json,t.payload
+                   FROM scan_run r
+                   JOIN task t ON t.run_id=r.id AND t.kind='scan'
+                   WHERE r.org_id=? AND r.status IN ('queued','running')
+                     AND t.status IN ('queued','running')
+                   ORDER BY r.id DESC LIMIT 100""",
+                (int(finding["org_id"]),),
+            ).fetchall()
+            for row in pending:
+                try:
+                    payload = json.loads(row["payload"] or "{}")
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    payload = {}
+                if (
+                    isinstance(payload, dict)
+                    and payload.get("revalidation_finding_id") == finding_id
+                ):
+                    try:
+                        existing_sources = json.loads(row["sources_json"] or "[]")
+                    except (TypeError, ValueError, json.JSONDecodeError):
+                        existing_sources = requested_sources
+                    connection.commit()
+                    return {
+                        "finding_id": finding_id,
+                        "run_id": int(row["id"]),
+                        "asset_id": asset_id,
+                        "status": "queued_or_running",
+                        "mode": "passive",
+                        "sources": existing_sources,
+                        "unsupported_sources": sorted(unsupported_sources),
+                        "already_queued": True,
+                        "active_scans_started": False,
+                    }
+
             run_id = jobs.create_run(
                 connection,
                 int(finding["org_id"]),
@@ -1057,6 +1061,9 @@ def create_app() -> FastAPI:
         except ValueError as exc:
             connection.rollback()
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except Exception:
+            connection.rollback()
+            raise
         jobs.start_run_async(run_id)
         return {
             "finding_id": finding_id,
