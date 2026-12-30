@@ -45,6 +45,39 @@ def _source_declares_authoritative_absence(conn, source: str) -> bool:
     return isinstance(metadata, dict) and metadata.get("absence_authoritative") is True
 
 
+def _asset_result_proofs(
+    ids: list[int], details: dict[str, Any] | None
+) -> dict[str, dict[str, Any]]:
+    """Validate a complete per-asset result map before absence authority is stored."""
+    if not isinstance(details, dict):
+        raise ValueError("authoritative absence requires per-asset result details")
+    results = details.get("asset_results")
+    if not isinstance(results, dict):
+        raise ValueError("authoritative absence requires details.asset_results")
+    expected = {str(value) for value in ids}
+    if set(results) != expected:
+        raise ValueError("asset_results must cover exactly the evaluated asset set")
+    normalized: dict[str, dict[str, Any]] = {}
+    for asset_key in sorted(expected, key=int):
+        result = results[asset_key]
+        if not isinstance(result, dict):
+            raise ValueError("each asset result must be an object")
+        if result.get("coverage_complete") is not True:
+            raise ValueError("each asset result must certify complete coverage")
+        outcome = str(result.get("outcome") or "").strip().lower()
+        if outcome not in {"positive", "negative"}:
+            raise ValueError("each asset result outcome must be positive or negative")
+        proof = str(result.get("negative_proof") or "").strip()
+        if outcome == "negative" and not proof:
+            raise ValueError("negative asset result requires an explicit negative_proof")
+        normalized[asset_key] = {
+            **result,
+            "outcome": outcome,
+            "negative_proof": proof or None,
+        }
+    return normalized
+
+
 def record_source_evaluation(
     conn,
     *,
@@ -85,6 +118,8 @@ def record_source_evaluation(
             raise ValueError("authoritative absence requires a complete done result")
         if not _source_declares_authoritative_absence(conn, source_name):
             raise ValueError("source registry does not declare authoritative absence")
+        asset_results = _asset_result_proofs(ids, details)
+        details = {**(details or {}), "asset_results": asset_results}
     run = conn.execute(
         "SELECT org_id,status,started,finished,sources_json FROM scan_run WHERE id=?",
         (run_id,),
@@ -222,8 +257,38 @@ def evaluate_absence_authority(
         if not _source_declares_authoritative_absence(conn, source_name):
             decision["reason"] = "source registry does not declare authoritative absence"
             return decision
+        try:
+            details = json.loads(row["details_json"] or "{}")
+        except (TypeError, ValueError, json.JSONDecodeError):
+            details = {}
+        asset_results = details.get("asset_results") if isinstance(details, dict) else None
+        asset_result = (
+            asset_results.get(str(asset_id))
+            if isinstance(asset_results, dict) else None
+        )
+        if not isinstance(asset_result, dict):
+            decision["reason"] = "no per-asset result is recorded for this evaluation"
+            return decision
+        if asset_result.get("coverage_complete") is not True:
+            decision["reason"] = "per-asset result did not certify complete coverage"
+            decision["asset_result"] = asset_result
+            return decision
+        outcome = str(asset_result.get("outcome") or "").strip().lower()
+        decision["asset_result"] = asset_result
+        if outcome != "negative":
+            decision["reason"] = (
+                "source returned a positive result; there is no absence to resolve"
+                if outcome == "positive"
+                else "per-asset result is not a conclusive negative"
+            )
+            return decision
+        negative_proof = str(asset_result.get("negative_proof") or "").strip()
+        if not negative_proof:
+            decision["reason"] = "negative result has no explicit proof marker"
+            return decision
         decision["authorized"] = True
-        decision["reason"] = "complete authoritative source evaluation covers this asset and dataset"
+        decision["negative_proof"] = negative_proof
+        decision["reason"] = "complete authoritative negative result covers this asset and dataset"
         return decision
 
     return {
