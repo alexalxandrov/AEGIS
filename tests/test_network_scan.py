@@ -13,13 +13,35 @@ from aegis.tentacles.port_scan import PortScanTentacle
 
 def test_run_network_scan_single_ip_is_mocked():
     completed = subprocess.CompletedProcess(
-        args=["nmap"], returncode=0, stdout="<nmaprun></nmaprun>", stderr=""
+        args=["nmap"], returncode=0, stdout="<nmaprun><runstats><finished exit='success' /></runstats></nmaprun>", stderr=""
     )
     with patch(
         "aegis.tentacles.network_scan._which",
         side_effect=lambda tool: "/usr/bin/nmap" if tool == "nmap" else None,
     ), patch("aegis.tentacles.network_scan.subprocess.run", return_value=completed):
         assert network_scan.run_network_scan("192.0.2.10") == []
+
+
+def test_nmap_malformed_xml_is_not_reported_as_a_complete_empty_scan():
+    with pytest.raises(ValueError, match="malformed XML"):
+        network_scan._parse_nmap_xml("<nmaprun><host>")
+
+
+def test_nmap_xml_without_successful_completion_marker_is_rejected():
+    with pytest.raises(ValueError, match="completion marker"):
+        network_scan._parse_nmap_xml("<nmaprun><host /></nmaprun>")
+
+
+def test_naabu_malformed_json_is_not_reported_as_a_complete_empty_scan():
+    completed = subprocess.CompletedProcess(
+        args=["naabu"], returncode=0, stdout="not-json\\n", stderr=""
+    )
+    with patch(
+        "aegis.tentacles.network_scan._which",
+        side_effect=lambda tool: "/usr/bin/naabu" if tool == "naabu" else None,
+    ), patch("aegis.tentacles.network_scan.subprocess.run", return_value=completed):
+        with pytest.raises(ValueError, match="malformed JSON"):
+            network_scan.run_network_scan("192.0.2.10")
 
 
 def test_detect_subnet_truncation():
