@@ -516,6 +516,8 @@ _SOURCE_EVALUATION_DATASETS = {
     "dns_AAAA_authority": ("dns", "domain_dns_AAAA_rrset"),
     "dns_ptr": ("dns", "ip_reverse_dns_records"),
     "email_policy": ("email_policy", "domain_email_policy"),
+    "email_policy_spf": ("email_policy", "domain_email_spf"),
+    "email_policy_dmarc": ("email_policy", "domain_email_dmarc"),
     "crt.sh": ("crt.sh", "ct_certificate_names"),
     "local_ip2asn": ("local_ip2asn", "ip_asn_metadata"),
     "local_rir_stats": ("local_rir_stats", "ip_rir_allocation"),
@@ -616,6 +618,60 @@ def _record_source_evaluations(
                     "evaluation_mode": "per_asset_resolver_consensus",
                     "reason": "The exact source scope has no matching per-asset DNS A results.",
                 }
+        elif scope_key in {"email_policy_spf", "email_policy_dmarc"}:
+            policy_key = "spf" if scope_key.endswith("_spf") else "dmarc"
+            expected_proof = f"{policy_key}_policy_present_consensus"
+            raw_results = source_asset_results.get(dataset_key)
+            expected = {str(value) for value in asset_ids}
+            per_asset_results = {}
+            if isinstance(raw_results, dict) and set(raw_results) == expected:
+                for asset_id in asset_ids:
+                    result = raw_results.get(str(asset_id))
+                    if not isinstance(result, dict):
+                        continue
+                    if (
+                        result.get("coverage_complete") is not True
+                        or result.get("outcome") not in {"positive", "negative"}
+                        or isinstance(result.get("resolver_count"), bool)
+                        or not isinstance(result.get("resolver_count"), int)
+                        or result.get("resolver_count") < 2
+                        or result.get("cache_hit") is not False
+                    ):
+                        continue
+                    policy_present = result.get("policy_present")
+                    if result["outcome"] == "negative":
+                        if policy_present is not True or result.get("negative_proof") != expected_proof:
+                            continue
+                    elif policy_present is not False or result.get("negative_proof") is not None:
+                        continue
+                    per_asset_results[str(asset_id)] = {
+                        **result,
+                        "coverage_complete": True,
+                        "outcome": result["outcome"],
+                        "negative_proof": (
+                            expected_proof if result["outcome"] == "negative" else None
+                        ),
+                    }
+            coverage_complete = (
+                globally_done
+                and task_status == "done"
+                and set(per_asset_results) == expected
+            )
+            absence_authoritative = coverage_complete
+            details = {
+                "collector": "aegis.runner.run_org",
+                "scope_key": scope_key,
+                "policy_key": policy_key,
+                "evaluation_mode": "per_asset_policy_resolver_consensus",
+                "coverage_certified": coverage_complete,
+                "absence_authority": absence_authoritative,
+                "asset_results": per_asset_results,
+                "reason": (
+                    f"Every scoped asset has a complete {policy_key.upper()} resolver-consensus result."
+                    if coverage_complete
+                    else f"At least one scoped asset lacks a complete {policy_key.upper()} resolver-consensus result."
+                ),
+            }
         elif scope_key == "email_policy":
             raw_results = source_asset_results.get(dataset_key)
             expected = {str(value) for value in asset_ids}
