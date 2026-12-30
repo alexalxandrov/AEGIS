@@ -391,7 +391,8 @@ def save(c, events):
             """UPDATE finding
                SET state=?,severity=?,obs_ids=?,text=?,description=?,
                    rule_version=?,occurrence_count=?,last_seen=?,
-                   classification=?,proof_class=?,is_hypothesis=?
+                   classification=?,proof_class=?,is_hypothesis=?,
+                   resolution_source_evaluation_id=NULL,resolution_proof=NULL
                WHERE id=?""",
             (
                 next_state, event["severity"], evidence_json,
