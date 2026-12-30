@@ -26,7 +26,10 @@ def _fixture():
     )
     connection.execute(
         """INSERT INTO source_registry(name,meta_json)
-           VALUES('trusted_dns','{"absence_authoritative":true}')"""
+           VALUES(
+               'trusted_dns',
+               '{"absence_authoritative":true,"negative_proof_classes":["nxdomain_consensus","nodata_consensus"]}'
+           )"""
     )
     connection.execute(
         """INSERT INTO source_registry(name,meta_json)
@@ -247,6 +250,34 @@ def test_positive_or_incomplete_per_asset_result_never_authorizes_absence():
         )
         assert incomplete["authorized"] is False
         assert incomplete["reason"] == "per-asset result did not certify complete coverage"
+    finally:
+        connection.close()
+
+
+def test_negative_proof_must_be_declared_by_source_registry():
+    connection, org_id, first_asset, _ = _fixture()
+    try:
+        run_id = _run(connection, org_id, status="done")
+        with pytest.raises(ValueError, match="not declared by the source registry"):
+            record_source_evaluation(
+                connection,
+                run_id=run_id,
+                source="trusted_dns",
+                dataset_key="dns_A",
+                asset_ids=[first_asset],
+                status="done",
+                coverage_complete=True,
+                absence_authoritative=True,
+                details={
+                    "asset_results": {
+                        str(first_asset): {
+                            "outcome": "negative",
+                            "coverage_complete": True,
+                            "negative_proof": "empty_result_list",
+                        }
+                    }
+                },
+            )
     finally:
         connection.close()
 
