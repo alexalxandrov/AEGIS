@@ -304,8 +304,8 @@ def test_fresh_positive_dns_a_consensus_reopens_the_same_auto_resolved_finding()
             (finding_id,),
         ).fetchone()
         assert event["event_type"] == "reopened"
-        assert event["source_evaluation_id"] is None
-        assert event["resolution_proof"] is None
+        assert event["source_evaluation_id"] == negative_id
+        assert event["resolution_proof"] == "nxdomain_consensus"
         assert event["occurrence_count"] == 2
     finally:
         connection.close()
