@@ -17,16 +17,28 @@ class Email(Tentacle):
     def check(name):
         def policy_record(query_name, prefix):
             result = dnsmod.resolve(query_name, "TXT", config.DNS_RESOLVERS)
-            for value in result.get("values", []):
+            if result.get("agree") is not True:
+                # A record seen by only a subset of resolvers is not a stable
+                # policy fact. Keep it unknown instead of promoting a partial
+                # resolver answer into a finding or a fresh observation.
+                return {
+                    "status": "unknown",
+                    "reason": "resolver_disagreement",
+                    "errors": result.get("errors") or {},
+                }, None
+            values = result.get("values", [])
+            for value in values:
                 normalized = value.strip('"')
                 if normalized.lower().startswith(prefix):
                     return normalized, result.get("ttl")
             errors = result.get("errors") or {}
             # A timeout, NXDOMAIN or resolver failure is not evidence that a
-            # policy is absent. Only a completed TXT lookup can prove absence.
+            # policy is absent. Only an agreed complete TXT lookup can prove
+            # absence. When unrelated TXT records exist, their RRset TTL bounds
+            # the lifetime of the "policy missing" observation.
             if any(error != "no_answer" for error in errors.values()):
                 return {"status": "unknown", "errors": errors}, None
-            return {"status": "missing"}, None
+            return {"status": "missing"}, result.get("ttl") if values else None
 
         spf, spf_ttl = policy_record(name, "v=spf1")
         dmarc, dmarc_ttl = policy_record("_dmarc." + name, "v=dmarc1")
@@ -36,7 +48,7 @@ class Email(Tentacle):
             result = dnsmod.resolve(
                 f"{selector}._domainkey.{name}", "TXT", config.DNS_RESOLVERS
             )
-            if result.get("values"):
+            if result.get("agree") is True and result.get("values"):
                 dkim.append(selector)
                 dkim_ttls.append(result.get("ttl"))
 
