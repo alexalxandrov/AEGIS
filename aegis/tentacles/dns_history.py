@@ -174,10 +174,14 @@ def _query(
                 values = result.get("records") or []
                 raw_ttl = result.get("ttl")
                 ttl = None if raw_ttl is None else max(0, int(raw_ttl))
+                if outcome == "negative" and ttl == 0:
+                    ttl = None  # callback zero is the legacy "not supplied" sentinel
                 error = result.get("error")
             else:
                 outcome, values, raw_ttl = result[:3]
                 ttl = None if raw_ttl is None else max(0, int(raw_ttl))
+                if str(outcome) == "negative" and ttl == 0:
+                    ttl = None
                 error = result[3] if len(result) > 3 else None
             return str(outcome), sorted({str(item).strip() for item in values if str(item).strip()}), ttl, error
         except Exception as exc:
