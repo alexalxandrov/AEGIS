@@ -799,21 +799,40 @@ def create_app() -> FastAPI:
     def get_finding_history(
         finding_id: int,
         after_id: int = Query(default=0, ge=0),
+        before_id: int = Query(default=0, ge=0),
+        order: str = Query(default="asc", pattern="^(asc|desc)$"),
         limit: int = Query(default=200, ge=1, le=1000),
         connection=Depends(get_db),
     ):
         """Return a keyset-paginated append-only finding timeline."""
         finding_row = _finding_or_404(connection, finding_id)
         asset_id = finding_row["asset_id"]
-        rows = connection.execute(
-            """SELECT id,finding_id,observed_at,event_type,previous_state,
-                      new_state,obs_ids,actor,note,history_precision,
-                      severity,text,identity_key,rule_version,occurrence_count,
-                      classification,proof_class
-               FROM finding_event WHERE finding_id=? AND id>?
-               ORDER BY id ASC LIMIT ?""",
-            (finding_id, after_id, limit + 1),
-        ).fetchall()
+        if order == "desc":
+            if after_id:
+                raise HTTPException(status_code=422, detail="after_id cannot be combined with descending order")
+            cursor_clause = " AND id<?" if before_id else ""
+            params = (finding_id, before_id, limit + 1) if before_id else (finding_id, limit + 1)
+            rows = connection.execute(
+                f"""SELECT id,finding_id,observed_at,event_type,previous_state,
+                           new_state,obs_ids,actor,note,history_precision,
+                           severity,text,identity_key,rule_version,occurrence_count,
+                           classification,proof_class
+                    FROM finding_event WHERE finding_id=?{cursor_clause}
+                    ORDER BY id DESC LIMIT ?""",
+                params,
+            ).fetchall()
+        else:
+            if before_id:
+                raise HTTPException(status_code=422, detail="before_id requires descending order")
+            rows = connection.execute(
+                """SELECT id,finding_id,observed_at,event_type,previous_state,
+                          new_state,obs_ids,actor,note,history_precision,
+                          severity,text,identity_key,rule_version,occurrence_count,
+                          classification,proof_class
+                   FROM finding_event WHERE finding_id=? AND id>?
+                   ORDER BY id ASC LIMIT ?""",
+                (finding_id, after_id, limit + 1),
+            ).fetchall()
         has_more = len(rows) > limit
         items = []
         for row in rows[:limit]:
@@ -851,13 +870,20 @@ def create_app() -> FastAPI:
             item["evidence_ids_total"] = evidence_ids_total
             item["evidence_refs_truncated"] = evidence_refs_truncated
             items.append(item)
-        next_after_id = items[-1]["id"] if has_more and items else None
+        next_after_id = (
+            items[-1]["id"] if order == "asc" and has_more and items else None
+        )
+        next_before_id = (
+            items[-1]["id"] if order == "desc" and has_more and items else None
+        )
         return {
             "finding_id": finding_id,
             "items": items,
             "limit": limit,
+            "order": order,
             "has_more": has_more,
             "next_after_id": next_after_id,
+            "next_before_id": next_before_id,
         }
 
     @app.post("/api/findings/{finding_id}/state")
