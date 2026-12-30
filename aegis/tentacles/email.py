@@ -27,18 +27,18 @@ class Email(Tentacle):
                 if value.strip('"').lower().startswith(prefix)
             ]
             policy_present = bool(matches)
-            if policy_present:
-                value = matches[0]
-            elif resolution["coverage_complete"]:
-                value = {"status": "missing"}
-            else:
+            complete = resolution["coverage_complete"] is True
+            if not complete:
                 value = {
                     "status": "unknown",
                     "reason": resolution.get("reason") or "TXT resolver coverage is incomplete",
                     "errors": result.get("errors") or {},
                 }
+            elif policy_present:
+                value = matches[0]
+            else:
+                value = {"status": "missing"}
 
-            complete = resolution["coverage_complete"] is True
             evaluation = {
                 "coverage_complete": complete,
                 # The evaluation is about the target finding: a policy present
