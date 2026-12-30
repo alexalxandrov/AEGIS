@@ -14,8 +14,7 @@ class Graph:
 
     def _create_tables(self) -> None:
         # Use individual execute calls: executescript() commits an open SQLite
-        # transaction before running DDL, which could split a core-edge upsert
-        # from its corresponding history event.
+        # transaction before running DDL, which could split a graph write.
         self.conn.execute(
             """CREATE TABLE IF NOT EXISTS graph_edge_history (
                 id INTEGER PRIMARY KEY,
@@ -43,23 +42,166 @@ class Graph:
             """CREATE INDEX IF NOT EXISTS ix_graph_edge_event_lookup
                ON graph_edge_event(src,dst,rel,observed_at,id)"""
         )
-        # Backfill legacy/current edges once so that the time machine can
-        # reconstruct relationships recorded before event history existed.
+        self.conn.execute(
+            """CREATE TABLE IF NOT EXISTS graph_asset_event (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                asset_id INTEGER NOT NULL,
+                observed_at REAL NOT NULL,
+                event_type TEXT NOT NULL CHECK(
+                    event_type IN ('created','disappeared','reappeared')
+                ),
+                active INTEGER NOT NULL CHECK(active IN (0,1)),
+                reason TEXT,
+                history_precision TEXT NOT NULL DEFAULT 'observed'
+            )"""
+        )
+        self.conn.execute(
+            """CREATE INDEX IF NOT EXISTS ix_graph_asset_event_lookup
+               ON graph_asset_event(asset_id,observed_at,id)"""
+        )
+        self._backfill_legacy_assets()
+        self._backfill_legacy_edges()
+
+    def _backfill_legacy_assets(self) -> None:
+        """Seed a clearly marked, lower-precision lifecycle for pre-event assets."""
+        exists = self.conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='asset'"
+        ).fetchone()
+        if not exists:
+            return
+        rows = self.conn.execute(
+            """SELECT asset.id,asset.first_seen,asset.last_seen,asset.is_alive
+               FROM asset
+               WHERE NOT EXISTS (
+                   SELECT 1 FROM graph_asset_event event
+                   WHERE event.asset_id=asset.id
+               )
+               ORDER BY asset.id"""
+        ).fetchall()
+        backfill_at = time.time()
+        for row in rows:
+            created_at = row["first_seen"]
+            if created_at is None:
+                created_at = row["last_seen"]
+            if created_at is None:
+                created_at = backfill_at
+            self.conn.execute(
+                """INSERT INTO graph_asset_event(
+                       asset_id,observed_at,event_type,active,reason,history_precision
+                   ) VALUES(?,?,'created',1,?,'legacy_backfill')""",
+                (
+                    row["id"], float(created_at),
+                    "Created from legacy asset.first_seen; earlier lifecycle is unavailable",
+                ),
+            )
+            if not bool(row["is_alive"]):
+                # Legacy storage has no disappearance timestamp. Record the
+                # known current state now rather than inventing an old date.
+                self.conn.execute(
+                    """INSERT INTO graph_asset_event(
+                           asset_id,observed_at,event_type,active,reason,history_precision
+                       ) VALUES(?,?,'disappeared',0,?,'legacy_state_snapshot')""",
+                    (
+                        row["id"], backfill_at,
+                        "Legacy is_alive=0; exact disappearance time is unavailable",
+                    ),
+                )
+
+    def _backfill_legacy_edges(self) -> None:
+        """Backfill current relationships recorded before temporal events existed."""
         edge_table = self.conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='edge'"
         ).fetchone()
-        if edge_table:
-            self.conn.execute(
-                """INSERT INTO graph_edge_event(src,dst,rel,observed_at,active,confidence,obs_ids)
-                   SELECT edge.src,edge.dst,edge.rel,
-                          COALESCE(edge.last_seen,edge.first_seen,0),1,
-                          COALESCE(edge.confidence,0.5),COALESCE(edge.obs_ids,'[]')
-                   FROM edge
-                   WHERE NOT EXISTS (
-                       SELECT 1 FROM graph_edge_event event
-                       WHERE event.src=edge.src AND event.dst=edge.dst AND event.rel=edge.rel
-                   )"""
-            )
+        if not edge_table:
+            return
+        self.conn.execute(
+            """INSERT INTO graph_edge_event(
+                   src,dst,rel,observed_at,active,confidence,obs_ids
+               )
+               SELECT edge.src,edge.dst,edge.rel,
+                      COALESCE(edge.last_seen,edge.first_seen,0),1,
+                      COALESCE(edge.confidence,0.5),COALESCE(edge.obs_ids,'[]')
+               FROM edge
+               WHERE NOT EXISTS (
+                   SELECT 1 FROM graph_edge_event event
+                   WHERE event.src=edge.src AND event.dst=edge.dst AND event.rel=edge.rel
+               )"""
+        )
+
+    def record_asset_event(
+        self,
+        asset_id: int,
+        event_type: str,
+        *,
+        observed_at: float | None = None,
+        reason: str | None = None,
+        history_precision: str = "observed",
+        commit: bool = False,
+    ) -> bool:
+        """Append an asset lifecycle transition without inventing implicit absence.
+
+        Returns False when the requested active state is already the latest
+        recorded state. By default, the caller owns the surrounding transaction.
+        """
+        states = {"created": 1, "reappeared": 1, "disappeared": 0}
+        if event_type not in states:
+            raise ValueError(f"Unsupported asset lifecycle event: {event_type}")
+        active = states[event_type]
+        timestamp = time.time() if observed_at is None else float(observed_at)
+        latest = self.conn.execute(
+            """SELECT active FROM graph_asset_event
+               WHERE asset_id=? ORDER BY observed_at DESC,id DESC LIMIT 1""",
+            (int(asset_id),),
+        ).fetchone()
+        if latest is not None and int(latest["active"]) == active:
+            return False
+        changed = self.conn.execute(
+            """INSERT INTO graph_asset_event(
+                   asset_id,observed_at,event_type,active,reason,history_precision
+               ) VALUES(?,?,?,?,?,?)""",
+            (
+                int(asset_id), timestamp, event_type, active,
+                (str(reason).strip()[:1000] if reason else None),
+                str(history_precision)[:40],
+            ),
+        ).rowcount
+        if commit and changed:
+            self.conn.commit()
+        return changed == 1
+
+    def assets_at(
+        self,
+        timestamp: float,
+        *,
+        org_id: int | None = None,
+        limit: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """Reconstruct assets known to be active at a Unix timestamp."""
+        query = """SELECT asset.id,asset.org_id,asset.kind,asset.value,asset.scope,
+                          asset.first_seen,asset.last_seen,
+                          event.event_type AS lifecycle_event,
+                          event.observed_at AS lifecycle_observed_at,
+                          event.reason AS lifecycle_reason,
+                          event.history_precision
+                   FROM graph_asset_event AS event
+                   JOIN asset ON asset.id=event.asset_id
+                   WHERE event.id=(
+                       SELECT latest.id FROM graph_asset_event AS latest
+                       WHERE latest.asset_id=event.asset_id
+                         AND latest.observed_at<=?
+                       ORDER BY latest.observed_at DESC,latest.id DESC LIMIT 1
+                   ) AND event.active=1"""
+        params: list[Any] = [float(timestamp)]
+        if org_id is not None:
+            query += " AND asset.org_id=?"
+            params.append(int(org_id))
+        query += " ORDER BY asset.id"
+        if limit is not None:
+            bounded_limit = max(1, min(int(limit), 10000))
+            query += " LIMIT ?"
+            params.append(bounded_limit)
+        rows = self.conn.execute(query, params).fetchall()
+        return [dict(row) for row in rows]
 
     def add_edge(
         self, src: int, dst: int, rel: str, *, confidence: float = 0.5,
@@ -68,39 +210,60 @@ class Graph:
         """Record an edge sighting and update its latest-known timestamp."""
         timestamp = time.time() if observed_at is None else float(observed_at)
         confidence = max(0.0, min(1.0, float(confidence)))
-        evidence = json.dumps(sorted({int(value) for value in (obs_ids or [])}), separators=(",", ":"))
+        evidence = json.dumps(
+            sorted({int(value) for value in (obs_ids or [])}),
+            separators=(",", ":"),
+        )
         self.conn.execute(
             """INSERT INTO graph_edge_history(src,dst,rel,first_seen,last_seen)
                VALUES(?,?,?,?,?)
-               ON CONFLICT(src,dst,rel) DO UPDATE SET last_seen=MAX(last_seen,excluded.last_seen)""",
+               ON CONFLICT(src,dst,rel) DO UPDATE SET
+                   last_seen=MAX(last_seen,excluded.last_seen)""",
             (src, dst, rel, timestamp, timestamp),
         )
         self.conn.execute(
-            """INSERT INTO graph_edge_event(src,dst,rel,observed_at,active,confidence,obs_ids)
-               VALUES(?,?,?,?,1,?,?)""",
+            """INSERT INTO graph_edge_event(
+                   src,dst,rel,observed_at,active,confidence,obs_ids
+               ) VALUES(?,?,?,?,1,?,?)""",
             (src, dst, rel, timestamp, confidence, evidence),
         )
         self.conn.commit()
 
-    def remove_edge(self, src: int, dst: int, rel: str, *, observed_at: float | None = None) -> None:
+    def remove_edge(
+        self,
+        src: int,
+        dst: int,
+        rel: str,
+        *,
+        observed_at: float | None = None,
+        commit: bool = True,
+    ) -> bool:
         """Record that a previously observed relation is no longer present."""
         timestamp = time.time() if observed_at is None else float(observed_at)
         current = self.conn.execute(
-            "SELECT 1 FROM edge WHERE src=? AND dst=? AND rel=?", (src, dst, rel)
-        ).fetchone()
-        historical = self.conn.execute(
-            "SELECT 1 FROM graph_edge_event WHERE src=? AND dst=? AND rel=? AND active=1 LIMIT 1",
+            "SELECT 1 FROM edge WHERE src=? AND dst=? AND rel=?",
             (src, dst, rel),
         ).fetchone()
-        if not current and not historical:
-            return
+        latest = self.conn.execute(
+            """SELECT active FROM graph_edge_event
+               WHERE src=? AND dst=? AND rel=?
+               ORDER BY observed_at DESC,id DESC LIMIT 1""",
+            (src, dst, rel),
+        ).fetchone()
+        if not current and (latest is None or not bool(latest["active"])):
+            return False
         self.conn.execute(
             """INSERT INTO graph_edge_event(src,dst,rel,observed_at,active)
                VALUES(?,?,?,?,0)""",
             (src, dst, rel, timestamp),
         )
-        self.conn.execute("DELETE FROM edge WHERE src=? AND dst=? AND rel=?", (src, dst, rel))
-        self.conn.commit()
+        self.conn.execute(
+            "DELETE FROM edge WHERE src=? AND dst=? AND rel=?",
+            (src, dst, rel),
+        )
+        if commit:
+            self.conn.commit()
+        return True
 
     def edges_at(self, timestamp: float) -> list[dict[str, Any]]:
         """Reconstruct the set of active edges at a Unix timestamp."""
@@ -122,7 +285,7 @@ class Graph:
             item = dict(row)
             try:
                 item["obs_ids"] = json.loads(item.get("obs_ids") or "[]")
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, json.JSONDecodeError):
                 item["obs_ids"] = []
             result.append(item)
         return result
