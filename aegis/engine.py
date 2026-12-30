@@ -5,6 +5,7 @@ import importlib
 import ipaddress
 import json
 import logging
+import math
 import pkgutil
 import time
 from pathlib import Path
@@ -13,6 +14,7 @@ from typing import Any
 from . import scope
 from .db import connect, init_schema, insert_asset, insert_observation
 from .tentacles import BaseTentacle
+from .finding_identity import finding_identity_key
 
 log = logging.getLogger("aegis.engine")
 
@@ -100,19 +102,30 @@ class AEGISEngine:
     def add_finding(
         self, asset_id: int, type_: str, description: str,
         evidence: str = "[]", confidence: float = 0.0,
+        identity: dict[str, Any] | None = None,
     ) -> int:
+        """Persist an engine finding through the canonical lifecycle pipeline.
+
+        Findings require at least one verified observation belonging to the
+        same asset. Identity, classification, recurrence and append-only event
+        history are handled by diff.save(), just as they are for scan findings.
+        """
         try:
             cites = json.loads(evidence) if isinstance(evidence, str) else evidence
         except (TypeError, json.JSONDecodeError):
             cites = []
         if not isinstance(cites, list):
             cites = []
-        # Evidence must exist and belong to the finding's own asset. A caller
-        # cannot attach unrelated observation IDs or arbitrary references.
+
+        # Validate the target asset before looking up or mutating its evidence.
+        asset = self.db.execute(
+            "SELECT id,org_id FROM asset WHERE id=?", (asset_id,)
+        ).fetchone()
+        if asset is None or int(asset["org_id"]) != self.org_id:
+            raise ValueError("finding asset must belong to this engine organization")
+
         valid_cites = []
         for candidate in cites:
-            if isinstance(candidate, bool):
-                continue
             if isinstance(candidate, bool):
                 continue
             if isinstance(candidate, int):
@@ -126,17 +139,56 @@ class AEGISEngine:
                 (observation_id, asset_id),
             ).fetchone() and observation_id not in valid_cites:
                 valid_cites.append(observation_id)
-        cursor = self.db.execute(
-            """INSERT INTO finding
-               (asset_id,kind,type,severity,state,text,description,obs_ids,confidence,created)
-               VALUES(?,?,?,'info','open',?,?,?,?,?)""",
-            (
-                asset_id, type_, type_, description, description,
-                json.dumps(valid_cites, ensure_ascii=False), confidence, time.time(),
-            ),
-        )
+        if not valid_cites:
+            raise ValueError(
+                "finding requires at least one valid observation from the same asset"
+            )
+
+        try:
+            confidence_value = float(confidence)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("confidence must be a finite number from 0 to 1") from exc
+        if not math.isfinite(confidence_value) or not 0.0 <= confidence_value <= 1.0:
+            raise ValueError("confidence must be a finite number from 0 to 1")
+
+        kind = str(type_ or "legacy").strip().upper()
+        text = str(description or "").strip()
+        if not kind or not text:
+            raise ValueError("finding kind and description are required")
+        if identity is not None and not isinstance(identity, dict):
+            raise ValueError("finding identity must be a JSON object")
+
+        # This shared path validates evidence again at the persistence boundary,
+        # applies the registered rule's immutable classification contract,
+        # and enforces stable identity/recurrence plus finding_event history.
+        from . import diff
+
+        diff.save(self.db, [{
+            "asset_id": int(asset_id),
+            "kind": kind,
+            "severity": "info",
+            "text": text,
+            "obs": valid_cites,
+            "identity": identity,
+        }])
+        identity_key = finding_identity_key(int(asset_id), kind, identity)
+        row = self.db.execute(
+            """SELECT id,state FROM finding
+               WHERE asset_id=? AND identity_key=? LIMIT 1""",
+            (asset_id, identity_key),
+        ).fetchone()
+        if row is None:
+            raise RuntimeError("canonical finding persistence did not create or find a row")
+
+        # Preserve the legacy engine confidence field without bypassing canonical
+        # finding identity/state handling. Suppressed findings stay untouched.
+        if str(row["state"] or "open") not in {"accepted", "false_positive"}:
+            self.db.execute(
+                "UPDATE finding SET confidence=? WHERE id=?",
+                (confidence_value, int(row["id"])),
+            )
         self.db.commit()
-        return int(cursor.lastrowid)
+        return int(row["id"])
 
     def run_step(self, step: dict[str, Any]) -> bool:
         import sqlite3
