@@ -21,6 +21,11 @@ export function MonitoringPage() {
     queryFn: () => api.listMonitoringSchedules(orgId),
     refetchInterval: 30000,
   });
+  const workerHealth = useQuery({
+    queryKey: ["worker-health"],
+    queryFn: () => api.workerHealth(),
+    refetchInterval: 5000,
+  });
   const selectedAsset = assets.data?.items.find((asset) => asset.id === Number(selectedAssetId));
   const endpointSchedule = selectedAsset?.kind === "service" || selectedAsset?.kind === "certificate";
   const createSchedule = useMutation({
@@ -54,6 +59,14 @@ export function MonitoringPage() {
       qc.invalidateQueries({ queryKey: ["overview", orgId] });
     },
   });
+  const oldestQueuedAge = workerHealth.data?.queue.oldest_queued_age_seconds;
+  const oldestQueuedLabel = oldestQueuedAge == null
+    ? "—"
+    : oldestQueuedAge < 60
+      ? `${Math.round(oldestQueuedAge)}s`
+      : oldestQueuedAge < 3600
+        ? `${Math.floor(oldestQueuedAge / 60)}m`
+        : `${Math.floor(oldestQueuedAge / 3600)}h ${Math.floor((oldestQueuedAge % 3600) / 60)}m`;
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-end justify-between gap-3">
@@ -72,6 +85,66 @@ export function MonitoringPage() {
       </div>
       {baseline.isSuccess && <p className="text-xs text-accent">Baseline saved. Findings updated: {baseline.data.baselined}</p>}
       {baseline.isError && <p className="text-xs text-red-400">Could not save baseline.</p>}
+      <section className="panel p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-base font-semibold">Scheduler and worker health</h2>
+            <p className="text-xs text-[var(--text-muted)]">Local process · refreshes every 5 seconds</p>
+          </div>
+          {workerHealth.data && (
+            <Badge className={workerHealth.data.scheduler.running ? "text-accent" : "text-red-400"}>
+              {workerHealth.data.scheduler.running ? "Scheduler running" : "Scheduler stopped"}
+            </Badge>
+          )}
+        </div>
+        {workerHealth.isLoading && <Skeleton className="h-20" />}
+        {workerHealth.isError && (
+          <ErrorState message="Could not load worker health" onRetry={() => workerHealth.refetch()} />
+        )}
+        {workerHealth.data && (
+          <>
+            <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
+              <div>
+                <p className="label">Active workers</p>
+                <p className="text-xl font-semibold tabular-nums">{workerHealth.data.workers.active_count}</p>
+              </div>
+              <div>
+                <p className="label">Queued / due scans</p>
+                <p className="text-xl font-semibold tabular-nums">
+                  {workerHealth.data.queue.queued} / {workerHealth.data.queue.due}
+                </p>
+              </div>
+              <div>
+                <p className="label">Running scans</p>
+                <p className="text-xl font-semibold tabular-nums">{workerHealth.data.queue.running}</p>
+              </div>
+              <div>
+                <p className="label">Expired leases</p>
+                <p className={`text-xl font-semibold tabular-nums ${workerHealth.data.queue.expired_leases ? "text-red-400" : ""}`}>
+                  {workerHealth.data.queue.expired_leases}
+                </p>
+              </div>
+              <div>
+                <p className="label">Oldest queued</p>
+                <p className="text-xl font-semibold tabular-nums">{oldestQueuedLabel}</p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-[var(--border)] pt-3 text-xs text-[var(--text-muted)]">
+              <span>
+                Last scheduler tick: {workerHealth.data.scheduler.last_success_at
+                  ? formatTs(workerHealth.data.scheduler.last_success_at)
+                  : "not yet"}
+              </span>
+              <span>Poll: {workerHealth.data.scheduler.poll_seconds}s</span>
+              {workerHealth.data.scheduler.last_error && (
+                <span className="text-red-400">
+                  Last scheduler error: {workerHealth.data.scheduler.last_error}
+                </span>
+              )}
+            </div>
+          </>
+        )}
+      </section>
       <section className="panel p-4 space-y-3">
         <div>
           <h2 className="text-base font-semibold">Scheduled monitoring</h2>

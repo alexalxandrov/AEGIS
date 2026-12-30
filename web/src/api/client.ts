@@ -21,6 +21,7 @@ import type {
   SystemInfo,
   OllamaStatus,
   MonitoringSchedule,
+  WorkerHealth,
 } from "./types";
 
 export class ApiError extends Error {
@@ -64,6 +65,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   health: () => request<{ ok: boolean; version: string }>("/api/health"),
+  workerHealth: () => request<WorkerHealth>("/api/worker-health"),
   system: () => request<SystemInfo>("/api/system"),
 
   listOrgs: () => request<Org[]>("/api/orgs"),

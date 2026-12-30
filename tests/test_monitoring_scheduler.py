@@ -6,6 +6,7 @@ import os
 import socket
 import ssl
 import tempfile
+import time
 import threading
 from pathlib import Path
 from unittest.mock import patch
@@ -222,6 +223,51 @@ def test_monitoring_schedule_api_enforces_scope_and_supports_crud():
                 assert client.get(
                     f"/api/orgs/{org_id}/monitoring-schedules"
                 ).json() == []
+    finally:
+        config.DB_PATH = old_db_path
+        config.DATA_DIR = old_data_dir
+
+
+def test_worker_health_api_exposes_scheduler_and_oldest_queued_scan():
+    old_db_path, old_data_dir = config.DB_PATH, config.DATA_DIR
+    try:
+        with tempfile.TemporaryDirectory(prefix="aegis-worker-health-api-") as tmp, patch.dict(
+            os.environ, {"AEGIS_DATA": tmp}
+        ):
+            config.DATA_DIR = Path(tmp)
+            config.DB_PATH = Path(tmp) / "aegis.db"
+            with TestClient(create_app()) as client:
+                organization = client.post(
+                    "/api/orgs", json={"name": "Worker health API"}
+                )
+                assert organization.status_code == 201
+                org_id = organization.json()["id"]
+
+                connection = db.connect()
+                try:
+                    run_id = jobs.create_run(
+                        connection, org_id, mode="passive", source_names=["crt.sh"]
+                    )
+                    now = time.time()
+                    connection.execute(
+                        """UPDATE task SET run_after=?,created=?
+                           WHERE run_id=? AND kind='scan'""",
+                        (now + 3600, now - 180, run_id),
+                    )
+                    connection.commit()
+                finally:
+                    connection.close()
+
+                response = client.get("/api/worker-health")
+                assert response.status_code == 200
+                health = response.json()
+                assert health["scheduler"]["running"] is True
+                assert health["workers"]["active_count"] == 0
+                assert health["queue"]["queued"] == 1
+                assert health["queue"]["due"] == 0
+                assert health["queue"]["running"] == 0
+                assert health["queue"]["expired_leases"] == 0
+                assert health["queue"]["oldest_queued_age_seconds"] >= 170
     finally:
         config.DB_PATH = old_db_path
         config.DATA_DIR = old_data_dir

@@ -200,3 +200,25 @@ Remaining operational gaps:
 - No external or third-party target was probed during implementation.
 - UDP service monitoring, operator-host live validation and a week-long unattended soak remain outside this implementation. Scan worker lease/heartbeat/retry recovery remains a separate open gap.
 
+## 10. Scan-worker lease/retry implementation update (2026-12-29)
+
+The earlier section 4 describes the pre-implementation state. A dedicated implementation branch `aegis/stage-06-scan-worker-leases` now addresses part of that gap; the work remains in review and does not yet satisfy every stage-06 acceptance criterion.
+
+### Implemented in branch
+
+- Additive SQLite schema v2 for scan-task lease expiry, heartbeat, attempt budget and persisted retry time.
+- Atomic task claim with unique fencing token; heartbeat renewal is restricted to the current unexpired owner.
+- Lease-guarded task completion and worker-side checks prevent a stale worker from finalizing a reclaimed run.
+- Expired scan leases are reclaimed atomically. Retries use bounded jittered exponential backoff; exhausted work becomes terminal failed. Operator cancellation is preserved.
+- Startup recovery drains stale scan work in bounded batches; the scheduler periodically reaps expired work and dispatches only tasks whose `run_after` is due.
+- Shutdown closes new worker dispatch, stops the scheduler and gives active scan threads a bounded drain window. It never force-cancels scans; if shutdown times out, leases remain intact for later recovery.
+- Startup/runtime reapers exclude live in-process worker threads, avoiding duplicate work during same-process lifespan restarts. After a real process exit, no local thread remains and expired leases are recovered normally.
+- Read-only `GET /api/worker-health` and the Monitoring UI expose scheduler state, active workers, queue depth/due count, expired leases and oldest queued-task age.
+- Tests cover claim fencing, expired-lease completion rejection, retry budget, restart recovery, cancellation, duplicate workers, multi-batch startup recovery, shutdown drain/lease preservation and same-process live-thread exclusion.
+
+### Still open
+
+- The recovery policy retries transient exceptions that escape the worker. Source adapters whose errors are caught and returned in `source_errors` continue to yield a partial run; source-level retry is deferred until each adapter has a reliable transient/permanent error contract and idempotency review.
+- Controlled tests cover bounded worker shutdown and lease preservation, but CI is not an unattended soak test. Operator-host validation and a week-long run remain unverified.
+
+The branch must pass CI at its final head, receive review and merge before any Roadmap checkbox or stage status is treated as accepted.

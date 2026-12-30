@@ -123,16 +123,16 @@ Roadmap v3 разбивает прежние 11 крупных фаз на 18 н
 ### Этап 06 — Durable scheduler и worker reliability
 **Статус: PARTIAL; приоритет P0**
 
-Уже есть: SQLite task queue, атомарный claim, scan_run/scan_task, per-asset schedules, catch-up после рестарта, notification outbox с отдельными leases.
+Уже есть: SQLite task queue, атомарный claim, `scan_run/scan_task`, per-asset schedules, catch-up после рестарта, notification outbox с отдельными leases. В рабочей ветке `aegis/stage-06-scan-worker-leases` добавлены schema-v2 scan-task leases, fencing tokens, heartbeat, истечение/reclaim, bounded retry, recovery при старте и read-only worker-health API с UI-панелью.
 
 Работы:
-- [ ] Добавить scan-task lease_until, heartbeat_at, attempts, max_attempts и run_after.
-- [ ] Реализовать атомарное reclaim expired leases и bounded retry.
-- [ ] Разделить transient и permanent errors; backoff с jitter/cap и dead-letter/exhausted state.
-- [ ] Гарантировать, что completed/cancelled tasks не выполняются повторно.
-- [ ] Согласовать отмену run, worker shutdown и рестарт процесса.
-- [ ] Добавить crash/restart/race tests: crash after claim, heartbeat timeout, duplicate workers, exhausted retries, cancel during work.
-- [ ] Отдельно мониторить здоровье scheduler/worker и возраст самой старой queued task.
+- [x] Добавить scan-task `lease_until`, `heartbeat_at`, `attempts`, `max_attempts` и `run_after`.
+- [x] Реализовать атомарное reclaim expired leases и bounded retry.
+- [x] Разделить transient и permanent worker errors; backoff с jitter/cap и terminal `failed/exhausted` state.
+- [x] Гарантировать, что completed/cancelled tasks не выполняются повторно; завершение fenced по lease token.
+- [x] Согласовать отмену run, worker shutdown и рестарт: shutdown закрывает приём новых scans, ограниченно drain-ит активные workers, сохраняет lease при timeout; startup/reaper не fencing-ит живые in-process threads и восстанавливает задачи после завершения процесса.
+- [x] Добавить regression tests: recovery после истёкшего lease/рестарта, heartbeat, duplicate workers, исчерпание retries, cancellation, batch recovery.
+- [x] Отдельно мониторить здоровье scheduler/worker и возраст самой старой queued task через `GET /api/worker-health` и Monitoring UI.
 
 **Приёмка:** после искусственного worker crash задание восстанавливается в рамках retry policy; нет двойного исполнения; permanent failure не зацикливается; cancellation сохраняется. Notification outbox не считается заменой scan-task lease recovery.
 

@@ -154,10 +154,10 @@ def create_app() -> FastAPI:
             jobs.mark_stale_on_boot(connection)
             sources.ensure_registry(connection)
             connection.commit()
-            # Resume durable runs that were queued but not yet started before
-            # the previous process exited. In-flight runs are marked interrupted.
-            jobs.kick_queued(connection)
+            # Re-open worker dispatch before resuming durable queued scans.
+            # Shutdown closes dispatch before draining in-process workers.
             jobs.start_scheduler()
+            jobs.kick_queued(connection)
         finally:
             connection.close()
         try:
@@ -179,6 +179,11 @@ def create_app() -> FastAPI:
     def health(connection=Depends(get_db)):
         connection.execute("SELECT 1")
         return {"ok": True, "version": "0.2.0"}
+
+    @app.get("/api/worker-health")
+    def worker_health(connection=Depends(get_db)):
+        """Read-only scheduler, in-process worker and durable scan-queue metrics."""
+        return jobs.get_worker_health(connection)
 
     @app.get("/api/system")
     def system(connection=Depends(get_db)):
