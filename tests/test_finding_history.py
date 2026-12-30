@@ -159,6 +159,35 @@ def test_legacy_findings_receive_one_limited_precision_snapshot_on_upgrade():
         connection.close()
 
 
+
+def test_schema_v1_database_is_backed_up_before_v2_migration(tmp_path):
+    database_path = tmp_path / "aegis-v1.sqlite3"
+    connection = db.connect(database_path)
+    connection.close()
+
+    raw = sqlite3.connect(database_path)
+    raw.execute("PRAGMA user_version=1")
+    raw.commit()
+    raw.close()
+
+    migrated = db.connect(database_path)
+    try:
+        assert migrated.execute("PRAGMA user_version").fetchone()[0] == 2
+    finally:
+        migrated.close()
+
+    backup_path = tmp_path / "aegis-v1.sqlite3.pre-v2.bak"
+    assert backup_path.is_file()
+    backup = sqlite3.connect(backup_path)
+    try:
+        assert backup.execute("PRAGMA user_version").fetchone()[0] == 1
+        assert backup.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='finding'"
+        ).fetchone() is not None
+    finally:
+        backup.close()
+
+
 def test_finding_history_api_returns_state_timeline():
     old_db_path, old_data_dir = config.DB_PATH, config.DATA_DIR
     try:
