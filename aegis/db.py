@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import json
 import logging
 import os
@@ -778,6 +779,15 @@ def insert_observation(
     Database errors intentionally propagate to the caller. Returning a success
     value after a failed SQLite write would break AEGIS evidence integrity.
     """
+    if ttl is not None:
+        if isinstance(ttl, bool):
+            raise ValueError("observation TTL must be a finite non-negative number of seconds")
+        try:
+            ttl = float(ttl)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("observation TTL must be a finite non-negative number of seconds") from exc
+        if not math.isfinite(ttl) or ttl < 0:
+            raise ValueError("observation TTL must be finite and non-negative")
     serialized = value if isinstance(value, str) else json.dumps(
         value, sort_keys=True, ensure_ascii=False, default=str
     )
@@ -792,10 +802,16 @@ def insert_observation(
         previous["evidence_hash"] == digest
         or (previous["evidence_hash"] is None and previous["value"] == serialized)
     ):
-        conn.execute(
-            "UPDATE observation SET last_confirmed=? WHERE id=?",
-            (now, previous["id"]),
-        )
+        if ttl is None:
+            conn.execute(
+                "UPDATE observation SET last_confirmed=? WHERE id=?",
+                (now, previous["id"]),
+            )
+        else:
+            conn.execute(
+                "UPDATE observation SET last_confirmed=?,ttl=? WHERE id=?",
+                (now, ttl, previous["id"]),
+            )
         return False
     conn.execute(
         """INSERT INTO observation
