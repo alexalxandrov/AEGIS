@@ -98,16 +98,6 @@ CREATE TABLE IF NOT EXISTS source_registry (
     version TEXT, last_ok REAL, last_error TEXT, requires_key INTEGER NOT NULL DEFAULT 0,
     license_note TEXT, capabilities TEXT, meta_json TEXT
 );
-CREATE TRIGGER IF NOT EXISTS trg_source_evaluation_immutable_update
-BEFORE UPDATE ON source_evaluation
-BEGIN
-    SELECT RAISE(ABORT,'source_evaluation is append-only');
-END;
-CREATE TRIGGER IF NOT EXISTS trg_source_evaluation_immutable_delete
-BEFORE DELETE ON source_evaluation
-BEGIN
-    SELECT RAISE(ABORT,'source_evaluation is append-only');
-END;
 CREATE TABLE IF NOT EXISTS action_log (
     id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, actor TEXT, action TEXT,
     target TEXT, allowed INTEGER NOT NULL, reason TEXT
@@ -626,6 +616,24 @@ def _ensure_finding_history(conn: sqlite3.Connection) -> None:
     )
 
 
+def _ensure_source_evaluation_guards(conn: sqlite3.Connection) -> None:
+    """Install append-only guards outside SCHEMA for legacy split-SCHEMA callers."""
+    conn.execute(
+        """CREATE TRIGGER IF NOT EXISTS trg_source_evaluation_immutable_update
+           BEFORE UPDATE ON source_evaluation
+           BEGIN
+               SELECT RAISE(ABORT,'source_evaluation is append-only');
+           END"""
+    )
+    conn.execute(
+        """CREATE TRIGGER IF NOT EXISTS trg_source_evaluation_immutable_delete
+           BEFORE DELETE ON source_evaluation
+           BEGIN
+               SELECT RAISE(ABORT,'source_evaluation is append-only');
+           END"""
+    )
+
+
 def migrate(conn: sqlite3.Connection) -> None:
     """Apply idempotent additive migrations and preserve existing observations/findings."""
     conn.execute("PRAGMA foreign_keys=OFF")
@@ -696,6 +704,7 @@ def migrate(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS ix_task_claim ON task(status,run_after,id)")
     conn.execute("CREATE INDEX IF NOT EXISTS ix_scan_task_run ON scan_task(run_id,id)")
     _ensure_finding_history(conn)
+    _ensure_source_evaluation_guards(conn)
 
     # Migrate old verified_by to NULL (neural decisions don't store operator name)
     conn.execute("UPDATE asset SET verified_by=NULL WHERE verified_by IS NOT NULL")
