@@ -472,6 +472,7 @@ def _run_source_checks(
             record_collector_errors(ct_res, "crt.sh")
             ct_res = ct_res or []
             ct_payloads: Dict[str, Any] = {}
+            ct_edge_targets: Dict[str, set[int]] = {}
             for item in ct_res:
                 key = str(item.get("key") or "ct")
                 discovered = item.get("asset_value")
@@ -483,13 +484,7 @@ def _run_source_checks(
                     )
                     if is_new:
                         stats["assets_new"] += 1
-                    edge_created = conn.execute(
-                        "SELECT 1 FROM edge WHERE src=? AND dst=? AND rel=?",
-                        (asset_id, discovered_id, "certificate_name"),
-                    ).fetchone() is None
-                    store.edge(conn, asset_id, discovered_id, "certificate_name")
-                    if edge_created:
-                        stats["obs_new"] += 1
+                    ct_edge_targets.setdefault(key, set()).add(int(discovered_id))
                 else:
                     if key not in ct_payloads:
                         ct_payloads[key] = item.get("value")
@@ -510,8 +505,17 @@ def _run_source_checks(
                             value, sort_keys=True, ensure_ascii=False, default=str
                         ),
                     )
-                if _observe(conn, asset_id, "ct", key, payload):
+                changed, evidence_id = _observe_with_id(
+                    conn, asset_id, "ct", key, payload, allow_empty=True
+                )
+                if changed:
                     stats["obs_new"] += 1
+                if evidence_id is not None:
+                    for discovered_id in sorted(ct_edge_targets.get(key, set())):
+                        store.edge(
+                            conn, asset_id, discovered_id, "certificate_name",
+                            obs_ids=[evidence_id],
+                        )
         except Exception as e:
             source_failed("crt.sh", e, f"CT collection failed for {value}")
 
@@ -595,9 +599,15 @@ def _run_source_checks(
                 )
                 if is_new:
                     stats["assets_new"] += 1
-                if _observe(conn, asset_id, "dns_A", ip, ip):
+                changed, evidence_id = _observe_with_id(
+                    conn, asset_id, "dns_A", ip, ip, allow_empty=True
+                )
+                if changed:
                     stats["obs_new"] += 1
-                store.edge(conn, asset_id, ip_asset_id, "resolves_to")
+                store.edge(
+                    conn, asset_id, ip_asset_id, "resolves_to",
+                    obs_ids=[evidence_id] if evidence_id is not None else [],
+                )
         except Exception:
             source_failed("dns", RuntimeError("DNS resolver failure"), f"Passive DNS resolution failed for {value}")
 
@@ -630,9 +640,16 @@ def _run_source_checks(
                         )
                         if is_new:
                             stats["assets_new"] += 1
-                        if _observe(conn, asset_id, record_key, normalized_ip, normalized_ip):
+                        changed, evidence_id = _observe_with_id(
+                            conn, asset_id, record_key, normalized_ip,
+                            normalized_ip, allow_empty=True,
+                        )
+                        if changed:
                             stats["obs_new"] += 1
-                        store.edge(conn, asset_id, ip_asset_id, "resolves_to")
+                        store.edge(
+                            conn, asset_id, ip_asset_id, "resolves_to",
+                            obs_ids=[evidence_id] if evidence_id is not None else [],
+                        )
                 elif value_data not in (None, [], {}, ""):
                     if _observe(conn, asset_id, "dns", key, value_data):
                         stats["obs_new"] += 1
@@ -651,9 +668,16 @@ def _run_source_checks(
                         )
                         if is_new:
                             stats["assets_new"] += 1
-                        store.edge(conn, asset_id, discovered_id, "has_subdomain")
-                        if _observe(conn, discovered_id, "dns_brute", "A", result["values"]):
+                        changed, evidence_id = _observe_with_id(
+                            conn, discovered_id, "dns_brute", "A",
+                            result["values"], allow_empty=True,
+                        )
+                        if changed:
                             stats["obs_new"] += 1
+                        store.edge(
+                            conn, asset_id, discovered_id, "has_subdomain",
+                            obs_ids=[evidence_id] if evidence_id is not None else [],
+                        )
                 except Exception:
                     continue
         except Exception as e:
