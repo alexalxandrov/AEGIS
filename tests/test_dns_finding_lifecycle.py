@@ -160,16 +160,21 @@ def test_dns_a_finding_resolves_only_on_authoritative_negative_and_reopens_on_po
         assert json.loads(reopened["obs_ids"]) == [observation_id]
 
         history = connection.execute(
-            """SELECT event_type,new_state,occurrence_count
+            """SELECT event_type,new_state,occurrence_count,
+                      source_evaluation_id,resolution_proof
                FROM finding_event WHERE finding_id=? ORDER BY id""",
             (finding_id,),
         ).fetchall()
         assert [row["event_type"] for row in history] == [
-            "created", "state_changed", "reopened"
+            "created", "source_resolved", "reopened"
         ]
         assert history[1]["new_state"] == "resolved"
+        assert history[1]["source_evaluation_id"] == negative_evaluation
+        assert history[1]["resolution_proof"] == "nodata_consensus"
         assert history[2]["new_state"] == "open"
         assert history[2]["occurrence_count"] == 2
+        assert history[2]["source_evaluation_id"] == negative_evaluation
+        assert history[2]["resolution_proof"] == "nodata_consensus"
     finally:
         connection.close()
 
