@@ -40,6 +40,32 @@ export function severityColor(sev: string): string {
   }
 }
 
+export function classificationColor(value: string | undefined): string {
+  switch (value) {
+    case "fact":
+      return "text-teal-300 border-teal-300/40 bg-teal-300/10";
+    case "warning":
+      return "text-amber-300 border-amber-300/40 bg-amber-300/10";
+    case "hypothesis":
+      return "text-violet-300 border-violet-300/40 bg-violet-300/10";
+    default:
+      return "text-[var(--text-muted)] border-[var(--border)] bg-[var(--bg-elevated)]";
+  }
+}
+
+export function freshnessColor(value: string | undefined): string {
+  switch (value) {
+    case "fresh":
+      return "text-teal-300 border-teal-300/40 bg-teal-300/10";
+    case "expired":
+      return "text-amber-300 border-amber-300/40 bg-amber-300/10";
+    case "mixed":
+      return "text-sky-300 border-sky-300/40 bg-sky-300/10";
+    default:
+      return "text-[var(--text-muted)] border-[var(--border)] bg-[var(--bg-elevated)]";
+  }
+}
+
 export function scopeColor(scope: string): string {
   switch (scope) {
     case "VERIFIED":
