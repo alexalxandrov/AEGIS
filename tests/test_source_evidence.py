@@ -28,7 +28,7 @@ def _fixture():
         """INSERT INTO source_registry(name,meta_json)
            VALUES(
                'trusted_dns',
-               '{"absence_authoritative":true,"negative_proof_classes":["nxdomain_consensus","nodata_consensus"]}'
+               '{"absence_authoritative":true,"absence_authoritative_datasets":["dns_MX"],"negative_proof_classes":["nxdomain_consensus","nodata_consensus"]}'
            )"""
     )
     connection.execute(
@@ -294,6 +294,7 @@ def test_dns_a_runner_per_asset_negative_proof_flows_through_source_ledger():
             (json.dumps({
                 "fixture": "example.com",
                 "absence_authoritative": True,
+                "absence_authoritative_datasets": ["domain_dns_A_rrset"],
                 "negative_proof_classes": [
                     "nxdomain_consensus", "nodata_consensus"
                 ],
@@ -360,6 +361,7 @@ def test_dns_a_authority_requires_globally_done_scan_run():
             (json.dumps({
                 "fixture": "example.com",
                 "absence_authoritative": True,
+                "absence_authoritative_datasets": ["domain_dns_A_rrset"],
                 "negative_proof_classes": [
                     "nxdomain_consensus", "nodata_consensus"
                 ],
@@ -404,6 +406,7 @@ def test_dns_a_jobs_ledger_rejects_positive_cached_and_incomplete_results():
             (json.dumps({
                 "fixture": "example.com",
                 "absence_authoritative": True,
+                "absence_authoritative_datasets": ["domain_dns_A_rrset"],
                 "negative_proof_classes": [
                     "nxdomain_consensus", "nodata_consensus"
                 ],
