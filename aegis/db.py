@@ -595,7 +595,8 @@ def _ensure_finding_history(conn: sqlite3.Connection) -> None:
                    COALESCE(NEW.proof_class,
                        CASE WHEN NEW.is_hypothesis=1 THEN 'inferred'
                             ELSE 'unclassified' END),
-                   NEW.resolution_source_evaluation_id,NEW.resolution_proof
+                   COALESCE(NEW.resolution_source_evaluation_id,OLD.resolution_source_evaluation_id),
+                   COALESCE(NEW.resolution_proof,OLD.resolution_proof)
                );
            END"""
     )
