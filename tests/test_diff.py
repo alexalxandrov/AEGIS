@@ -1,4 +1,5 @@
 import unittest, json, time
+from aegis.finding_rules import get_rule, is_source_diagnostic, resolve_classification
 from aegis import db, store, diff
 class T(unittest.TestCase):
     def test_diff(self):
@@ -452,5 +453,108 @@ class T(unittest.TestCase):
                 store.observe(
                     c, asset_id, "dns", "invalid", "x", ttl=invalid_ttl
                 )
+
+
+    def test_finding_classification_uses_catalogue_and_keeps_unknown_unclassified(self):
+        c = db.connect(":memory:")
+        c.execute("INSERT INTO organization(name) VALUES('o')")
+        asset_id, _ = store.upsert_asset(c, 1, "domain", "classification.example")
+
+        def evidence(key, value):
+            return c.execute(
+                """INSERT INTO observation(asset_id,source,key,value,first_seen,last_confirmed)
+                   VALUES(?,'test',?,?,1,1)""",
+                (asset_id, key, json.dumps(value)),
+            ).lastrowid
+
+        fact_observation = evidence("dns_A", ["192.0.2.1"])
+        warning_observation = evidence("internetdb", {"ports": [443]})
+        unknown_observation = evidence("legacy_custom_rule", {"signal": True})
+        hypothesis_observation = evidence("ai_signal", {"possible": True})
+
+        fact = diff.save(c, [{
+            "asset_id": asset_id, "kind": "DNS_CHANGE",
+            "severity": "medium", "text": "DNS set changed",
+            "obs": [fact_observation],
+        }])[0]
+        warning = diff.save(c, [{
+            "asset_id": asset_id, "kind": "NEW_PORT",
+            "severity": "high", "text": "New port 443",
+            "identity": {"port": 443}, "obs": [warning_observation],
+        }])[0]
+        unknown = diff.save(c, [{
+            "asset_id": asset_id, "kind": "LEGACY_CUSTOM_RULE",
+            "severity": "info", "text": "Unknown legacy rule",
+            "obs": [unknown_observation],
+        }])[0]
+        hypothesis = diff.save(c, [{
+            "asset_id": asset_id, "kind": "AI_SUGGESTION",
+            "severity": "low", "text": "Possible relationship",
+            "is_hypothesis": True, "obs": [hypothesis_observation],
+        }])[0]
+
+        self.assertEqual(
+            (fact["classification"], fact["proof_class"], fact["is_hypothesis"]),
+            ("fact", "source_observation", False),
+        )
+        self.assertEqual(
+            (warning["classification"], warning["proof_class"]),
+            ("warning", "rule_derived_from_observation"),
+        )
+        self.assertEqual(
+            (unknown["classification"], unknown["proof_class"]),
+            ("unclassified", "unclassified"),
+        )
+        self.assertEqual(
+            (hypothesis["classification"], hypothesis["proof_class"], hypothesis["is_hypothesis"]),
+            ("hypothesis", "inferred", True),
+        )
+        rows = c.execute(
+            "SELECT kind,classification,proof_class,is_hypothesis FROM finding ORDER BY id"
+        ).fetchall()
+        self.assertEqual(len(rows), 4)
+        self.assertEqual(
+            [row["classification"] for row in rows],
+            ["fact", "warning", "unclassified", "hypothesis"],
+        )
+        latest = c.execute(
+            "SELECT classification,proof_class FROM finding_event "
+            "WHERE finding_id=? ORDER BY id DESC LIMIT 1",
+            (hypothesis["finding_id"],),
+        ).fetchone()
+        self.assertEqual(latest["classification"], "hypothesis")
+        self.assertEqual(latest["proof_class"], "inferred")
+        self.assertEqual(get_rule("new_port").classification, "warning")
+
+    def test_source_diagnostics_are_not_persisted_as_target_findings(self):
+        c = db.connect(":memory:")
+        c.execute("INSERT INTO organization(name) VALUES('o')")
+        asset_id, _ = store.upsert_asset(c, 1, "domain", "source-error.example")
+        diagnostic = {
+            "asset_id": asset_id,
+            "kind": "source_diagnostic",
+            "classification": "source_diagnostic",
+            "severity": "high",
+            "text": "DNS resolver timed out",
+            "obs": [],
+        }
+        self.assertTrue(is_source_diagnostic(diagnostic))
+        self.assertEqual(diff.save(c, [diagnostic]), [])
+        self.assertEqual(
+            c.execute("SELECT COUNT(*) FROM finding WHERE asset_id=?", (asset_id,)).fetchone()[0],
+            0,
+        )
+        self.assertEqual(
+            c.execute("SELECT COUNT(*) FROM finding_event").fetchone()[0],
+            0,
+        )
+
+    def test_invalid_finding_classification_is_rejected(self):
+        with self.assertRaises(ValueError):
+            resolve_classification("DNS_CHANGE", classification="diagnostic")
+        with self.assertRaises(ValueError):
+            resolve_classification("DNS_CHANGE", classification="exploit")
+        with self.assertRaises(ValueError):
+            resolve_classification("DNS_CHANGE", is_hypothesis="yes")
 
 if __name__ == "__main__": unittest.main()
