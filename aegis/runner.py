@@ -293,7 +293,14 @@ def _run_service_monitoring(conn, org_id: int, asset_ids: list[int] | None) -> d
     import json
     from .tentacles.tls import probe_service
 
-    stats = {"services_checked": 0, "certificates_checked": 0, "obs_new": 0, "assets_new": 0, "source_errors": []}
+    stats = {
+        "services_checked": 0, "certificates_checked": 0, "obs_new": 0,
+        "assets_new": 0, "source_errors": [],
+        "source_asset_ids": {
+            "service_probe_endpoint": [],
+            "service_probe_certificate": [],
+        },
+    }
     if not asset_ids:
         return stats
     selected = sorted({int(value) for value in asset_ids})
@@ -349,6 +356,13 @@ def _run_service_monitoring(conn, org_id: int, asset_ids: list[int] | None) -> d
                 conn, int(parent["id"]), ai_decision="service_monitoring",
                 action="service_parent_ip_probe",
             )
+            endpoint_ids = stats["source_asset_ids"]["service_probe_endpoint"]
+            if service_id not in endpoint_ids:
+                endpoint_ids.append(service_id)
+            if target_kind == "certificate":
+                certificate_ids = stats["source_asset_ids"]["service_probe_certificate"]
+                if target_id not in certificate_ids:
+                    certificate_ids.append(target_id)
             parsed = urllib.parse.urlsplit(str(service["value"]))
             if parsed.scheme != "tcp" or not parsed.hostname or parsed.port is None:
                 raise ValueError("service identity must be tcp://host:port")
