@@ -320,7 +320,7 @@ def _apply_result(
         changed = db.insert_observation(
             conn, source_id, "dns_history", rrtype, observation_value,
             source_class="passive", confidence=0.95,
-            evidence_ref=f"dns://{qname}/{rrtype}",
+            evidence_ref=f"dns://{qname}/{rrtype}", ttl=ttl,
         )
         if changed and records:
             obs = conn.execute(
