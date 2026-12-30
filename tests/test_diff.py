@@ -230,6 +230,10 @@ class T(unittest.TestCase):
                VALUES(?,'LEGACY_RULE','high','resolved','[]',2,'newer legacy row')""",
             (asset_id,),
         ).lastrowid
+        assetless_id = c.execute(
+            """INSERT INTO finding(asset_id,kind,severity,state,obs_ids,created,text)
+               VALUES(NULL,'LEGACY_RULE','info','open','[]',3,'assetless legacy row')"""
+        ).lastrowid
         db._ensure_finding_identity(c)
         rows = c.execute(
             "SELECT id,identity_key FROM finding WHERE asset_id=? ORDER BY id",
@@ -240,6 +244,9 @@ class T(unittest.TestCase):
         self.assertEqual(len(identified), 1)
         self.assertEqual(identified[0]["id"], first_id)
         self.assertIsNone(next(row["identity_key"] for row in rows if row["id"] == second_id))
+        self.assertIsNone(
+            c.execute("SELECT identity_key FROM finding WHERE id=?", (assetless_id,)).fetchone()["identity_key"]
+        )
 
 
     def test_compute_creates_one_identity_per_new_port(self):
