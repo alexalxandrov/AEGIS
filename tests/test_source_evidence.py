@@ -788,3 +788,54 @@ def test_nvd_cve_and_osv_evaluations_have_distinct_exact_asset_datasets():
         assert all(row["absence_authoritative"] == 0 for row in rows)
     finally:
         connection.close()
+
+
+def test_sslbl_and_service_probe_have_separate_scoped_ledger_datasets():
+    connection, org_id, domain_asset, service_asset = _fixture()
+    try:
+        sslbl_run = _run(
+            connection, org_id, status="done", source="sslbl_cert"
+        )
+        sslbl_result = jobs._record_source_evaluations(
+            connection, sslbl_run, {"sslbl_cert": [domain_asset]}
+        )
+        assert len(sslbl_result["recorded"]) == 1
+        sslbl_row = connection.execute(
+            "SELECT source,dataset_key,asset_ids_json,coverage_complete,absence_authoritative "
+            "FROM source_evaluation WHERE id=?",
+            (sslbl_result["recorded"][0]["id"],),
+        ).fetchone()
+        assert sslbl_row["source"] == "sslbl_cert"
+        assert sslbl_row["dataset_key"] == "domain_sslbl_certificate_correlation"
+        assert json.loads(sslbl_row["asset_ids_json"]) == [domain_asset]
+        assert sslbl_row["coverage_complete"] == 0
+        assert sslbl_row["absence_authoritative"] == 0
+
+        service_run = _run(
+            connection, org_id, status="done", source="service_probe"
+        )
+        service_result = jobs._record_source_evaluations(
+            connection,
+            service_run,
+            {
+                "service_probe_endpoint": [service_asset],
+                "service_probe_certificate": [service_asset + 1],
+            },
+        )
+        assert len(service_result["recorded"]) == 2
+        service_rows = connection.execute(
+            "SELECT source,dataset_key,asset_ids_json,coverage_complete,absence_authoritative "
+            "FROM source_evaluation WHERE run_id=? ORDER BY dataset_key",
+            (service_run,),
+        ).fetchall()
+        assert {
+            (row["source"], row["dataset_key"], tuple(json.loads(row["asset_ids_json"])))
+            for row in service_rows
+        } == {
+            ("service_probe", "service_endpoint_tls_probe", (service_asset,)),
+            ("service_probe", "certificate_endpoint_tls_validation", (service_asset + 1,)),
+        }
+        assert all(row["coverage_complete"] == 0 for row in service_rows)
+        assert all(row["absence_authoritative"] == 0 for row in service_rows)
+    finally:
+        connection.close()
