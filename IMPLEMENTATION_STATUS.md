@@ -512,10 +512,10 @@ This is a stable identity/recurrence increment, not full Stage 07 acceptance.
 
 - store.observe() and store.observe_with_id() accept an optional source-provided TTL in seconds. Negative/non-finite TTL values are rejected; zero means expiry at the observation timestamp; None means unknown.
 - Identical-value refreshes preserve an existing source TTL when no replacement is supplied; a changed observation without a new TTL does not inherit the old value's TTL.
-- Runner _observe() accepts and passes an explicit TTL through to the store. The DNS history collector now passes the actual RRset TTL into the primary observation row. Other adapters do not yet set this systematically; the dedicated DNS history tables retain their own RR TTL/event history as well.
+- Runner _observe() accepts and passes an explicit TTL through to the store. The DNS history collector passes positive RRset TTL and, for negative answers, the RFC 2308 SOA negative-cache TTL (min(SOA RRset TTL, SOA.MINIMUM)) into the primary observation row. Other adapters do not yet set this systematically; the dedicated DNS history tables retain their own TTL/event history as well.
 - Finding list/detail APIs expose each evidence reference's TTL, expires_at and freshness (fresh, expired, or unknown), plus aggregate evidence_freshness and the evaluation timestamp.
-- Missing TTL remains unknown; one unknown supporting reference prevents an aggregate claim that all evidence expired. No finding state is mutated and no source outage is interpreted as resolution.
-- Tests cover TTL validation, same-evidence refresh, replacement TTL, changed-evidence TTL reset, freshness boundaries, API freshness output, DNS RR TTL propagation, TTL refresh in place and timeout non-mutation.
+- Missing TTL remains unknown; absent SOA metadata on NXDOMAIN/NODATA and legacy callback negative/zero sentinels remain unknown. Positive RRset TTL=0 remains an explicit immediate expiry. One unknown supporting reference prevents an aggregate claim that all evidence expired. No finding state is mutated and no source outage is interpreted as resolution.
+- Tests cover TTL validation, same-evidence refresh, replacement TTL, changed-evidence TTL reset, freshness boundaries, API freshness output, DNS RR TTL propagation, SOA negative-cache TTL calculation, missing-SOA unknown state, TTL refresh in place and timeout non-mutation.
 
 ### Remaining freshness work
 
