@@ -1,3 +1,4 @@
+import json
 import sqlite3
 from types import SimpleNamespace
 
@@ -34,6 +35,18 @@ class FakeEngine:
         self.db.row_factory = sqlite3.Row
         self.db.execute(
             "CREATE TABLE asset(id INTEGER PRIMARY KEY, org_id INTEGER, kind TEXT, value TEXT, scope TEXT)"
+        )
+        self.db.execute(
+            """CREATE TABLE ai_analysis(
+               id INTEGER PRIMARY KEY, org_id INTEGER, kind TEXT, question TEXT,
+               answer TEXT, cites_json TEXT, model TEXT, created REAL
+            )"""
+        )
+        self.db.execute(
+            """CREATE TABLE finding(
+               id INTEGER PRIMARY KEY, asset_id INTEGER, kind TEXT, severity TEXT,
+               state TEXT, text TEXT
+            )"""
         )
         self.calls = []
 
@@ -101,6 +114,100 @@ def test_active_collection_requires_explicit_flag_and_verified_scope():
     verified = enabled.run_active_collector("example.com", "active_test")
     assert verified["ok"] is True
     assert engine.calls == [{"tentacle": "active_test", "target": "example.com"}]
+
+
+def test_unified_agent_final_report_keeps_only_claims_with_org_scoped_citations():
+    engine = FakeEngine()
+    engine.db.executemany(
+        "INSERT INTO asset(id,org_id,kind,value,scope) VALUES(?,?,?,?,?)",
+        [
+            (1, 1, "domain", "example.com", "CANDIDATE"),
+            (2, 2, "domain", "foreign.example", "CANDIDATE"),
+        ],
+    )
+    engine.db.commit()
+    agent = UnifiedOllamaAgent(engine, ["example.com"])
+    raw = json.dumps({
+        "claims": [
+            {
+                "text": "example.com is present in the inventory.",
+                "kind": "fact",
+                "cites": ["asset:1"],
+            },
+            {
+                "text": "A foreign asset belongs to this organization.",
+                "kind": "fact",
+                "cites": ["asset:2"],
+            },
+            {
+                "text": "The service is vulnerable.",
+                "kind": "fact",
+                "cites": [],
+            },
+            {
+                "text": "An unrelated hypothesis.",
+                "kind": "unsupported-kind",
+                "cites": ["asset:1"],
+            },
+        ],
+        "insufficient": False,
+    })
+
+    answer = agent._validated_final_report("Summarize assets", raw)
+
+    assert "example.com is present in the inventory." in answer
+    assert "foreign asset" not in answer
+    assert "service is vulnerable" not in answer
+    assert "unrelated hypothesis" not in answer
+    assert "Неподтверждённые утверждения/ссылки исключены" in answer
+    saved = engine.db.execute("SELECT * FROM ai_analysis").fetchone()
+    assert saved is not None
+    assert json.loads(saved["cites_json"]) == ["asset:1"]
+    assert "example.com is present" in saved["answer"]
+
+
+def test_unified_agent_fails_closed_for_free_form_final_text():
+    engine = FakeEngine()
+    engine.db.execute(
+        "INSERT INTO asset(id,org_id,kind,value,scope) VALUES(1,1,'domain','example.com','CANDIDATE')"
+    )
+    engine.db.commit()
+    agent = UnifiedOllamaAgent(engine, ["example.com"])
+
+    answer = agent._validated_final_report(
+        "Summarize assets", "The organization has no vulnerabilities."
+    )
+
+    assert "не прошёл проверку формата доказательств" in answer
+    saved = engine.db.execute("SELECT * FROM ai_analysis").fetchone()
+    assert saved is not None
+    assert json.loads(saved["cites_json"]) == []
+
+
+def test_unified_agent_think_and_act_uses_claim_validator():
+    engine = FakeEngine()
+    engine.db.execute(
+        "INSERT INTO asset(id,org_id,kind,value,scope) VALUES(1,1,'domain','example.com','CANDIDATE')"
+    )
+    engine.db.commit()
+    agent = UnifiedOllamaAgent(engine, ["example.com"])
+    agent._chat = lambda _messages: {
+        "message": {
+            "content": json.dumps({
+                "claims": [{
+                    "text": "example.com is an inventoried domain.",
+                    "kind": "fact",
+                    "cites": ["asset:1"],
+                }],
+                "insufficient": False,
+            })
+        }
+    }
+
+    answer = agent.think_and_act("Summarize the organization")
+
+    assert "example.com is an inventoried domain." in answer
+    assert "asset:1" in answer
 
 
 def test_tool_call_arguments_are_normalised():
