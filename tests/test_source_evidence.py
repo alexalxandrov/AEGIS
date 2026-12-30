@@ -348,6 +348,50 @@ def test_dns_a_runner_per_asset_negative_proof_flows_through_source_ledger():
         connection.close()
 
 
+def test_dns_a_authority_requires_globally_done_scan_run():
+    from aegis.sources import ensure_registry
+
+    connection, org_id, first_asset, _ = _fixture()
+    try:
+        ensure_registry(connection)
+        connection.execute(
+            """UPDATE source_registry SET meta_json=?
+               WHERE LOWER(name)='dns'""",
+            (json.dumps({
+                "fixture": "example.com",
+                "absence_authoritative": True,
+                "negative_proof_classes": [
+                    "nxdomain_consensus", "nodata_consensus"
+                ],
+            }),),
+        )
+        run_id = _run(connection, org_id, status="partial", source="dns")
+        result = jobs._record_source_evaluations(
+            connection,
+            run_id,
+            {"dns_A_authority": [first_asset]},
+            {"domain_dns_A_rrset": {
+                str(first_asset): {
+                    "coverage_complete": True,
+                    "outcome": "negative",
+                    "negative_proof": "nxdomain_consensus",
+                    "cache_hit": False,
+                }
+            }},
+        )
+        assert len(result["recorded"]) == 1
+        assert result["recorded"][0]["coverage_complete"] is False
+        assert result["recorded"][0]["absence_authoritative"] is False
+        authority = evaluate_absence_authority(
+            connection, asset_id=first_asset, source="dns",
+            dataset_key="domain_dns_A_rrset",
+        )
+        assert authority["authorized"] is False
+        assert authority["scan_status"] == "partial"
+    finally:
+        connection.close()
+
+
 def test_dns_a_jobs_ledger_rejects_positive_cached_and_incomplete_results():
     from aegis.sources import ensure_registry
 
