@@ -178,17 +178,33 @@ def test_finding_history_api_returns_state_timeline():
                 )
                 assert changed.status_code == 200
 
-                history = client.get(f"/api/findings/{finding_id}/history")
+                history = client.get(
+                    f"/api/findings/{finding_id}/history",
+                    params={"limit": 1},
+                )
                 assert history.status_code == 200
-                payload = history.json()
-                assert payload["finding_id"] == finding_id
-                assert [item["event_type"] for item in payload["items"]] == [
-                    "created", "state_changed"
+                first_page = history.json()
+                assert first_page["finding_id"] == finding_id
+                assert [item["event_type"] for item in first_page["items"]] == ["created"]
+                assert first_page["has_more"] is True
+                assert first_page["items"][0]["obs_ids"] == [observation_id]
+
+                second_page_response = client.get(
+                    f"/api/findings/{finding_id}/history",
+                    params={
+                        "limit": 1,
+                        "after_id": first_page["next_after_id"],
+                    },
+                )
+                assert second_page_response.status_code == 200
+                second_page = second_page_response.json()
+                assert [item["event_type"] for item in second_page["items"]] == [
+                    "state_changed"
                 ]
-                assert payload["items"][1]["previous_state"] == "open"
-                assert payload["items"][1]["new_state"] == "resolved"
-                assert payload["items"][1]["note"] == "Verified by operator"
-                assert payload["items"][0]["obs_ids"] == [observation_id]
+                assert second_page["has_more"] is False
+                assert second_page["items"][0]["previous_state"] == "open"
+                assert second_page["items"][0]["new_state"] == "resolved"
+                assert second_page["items"][0]["note"] == "Verified by operator"
     finally:
         config.DB_PATH = old_db_path
         config.DATA_DIR = old_data_dir
