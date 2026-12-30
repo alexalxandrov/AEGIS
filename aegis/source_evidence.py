@@ -1046,3 +1046,341 @@ def apply_dns_aaaa_lifecycle_policy(conn, evaluation_id: int) -> dict[str, Any]:
 def source_result_authorizes_absence(conn, **kwargs) -> bool:
     """Boolean wrapper for policies that need only the conservative gate."""
     return bool(evaluate_absence_authority(conn, **kwargs)["authorized"])
+
+def _email_policy_observation(
+    conn, *, asset_id: int, policy_key: str, policy_present: bool,
+    started: float, finished: float,
+):
+    """Return the latest exact same-asset SPF/DMARC observation in this run."""
+    row = conn.execute(
+        """SELECT id,asset_id,source,key,value,last_confirmed
+           FROM observation
+           WHERE asset_id=? AND source='email' AND key=?
+           ORDER BY id DESC LIMIT 1""",
+        (asset_id, policy_key),
+    ).fetchone()
+    if row is None or row["last_confirmed"] is None:
+        return None
+    observed_at = float(row["last_confirmed"])
+    if observed_at < float(started) or observed_at > float(finished) + 1.0:
+        return None
+    try:
+        value = json.loads(row["value"])
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return None
+    prefix = "v=spf1" if policy_key == "spf" else "v=dmarc1"
+    if policy_present:
+        if not isinstance(value, str) or not value.strip().lower().startswith(prefix):
+            return None
+    elif not isinstance(value, dict) or value.get("status") != "missing":
+        return None
+    return {**dict(row), "decoded_value": value}
+
+
+def _email_policy_finding_matches_missing_observation(
+    conn, *, finding_row, asset_id: int, policy_key: str,
+) -> bool:
+    """Require the finding to be the exact rule backed by a missing-policy observation."""
+    expected_kind = "NO_SPF" if policy_key == "spf" else "NO_DMARC"
+    if (
+        str(finding_row["kind"] or "").upper() != expected_kind
+        or finding_row["identity_key"] != finding_identity_key(asset_id, expected_kind)
+    ):
+        return False
+    try:
+        obs_ids = json.loads(finding_row["obs_ids"] or "[]")
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return False
+    if (
+        not isinstance(obs_ids, list) or len(obs_ids) != 1
+        or isinstance(obs_ids[0], bool) or not isinstance(obs_ids[0], int)
+        or obs_ids[0] <= 0
+    ):
+        return False
+    row = conn.execute(
+        """SELECT asset_id,source,key,value FROM observation
+           WHERE id=? AND asset_id=?""",
+        (obs_ids[0], asset_id),
+    ).fetchone()
+    if (
+        row is None or row["source"] != "email"
+        or row["key"] != policy_key
+    ):
+        return False
+    try:
+        value = json.loads(row["value"])
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return False
+    return isinstance(value, dict) and value.get("status") == "missing"
+
+
+def _previous_email_policy_resolution_is_valid(
+    conn, *, evaluation_id: int, asset_id: int, dataset_key: str,
+    expected_proof: str,
+) -> bool:
+    """A finding may recur only after this exact dataset previously closed it."""
+    row = conn.execute(
+        """SELECT e.*,r.status scan_status,t.status task_status,
+                  t.started task_started,t.finished task_finished
+           FROM source_evaluation e
+           JOIN scan_run r ON r.id=e.run_id
+           LEFT JOIN scan_task t ON t.run_id=e.run_id AND t.source=e.source
+           WHERE e.id=?""",
+        (evaluation_id,),
+    ).fetchone()
+    if (
+        row is None
+        or row["source"] != "email_policy"
+        or row["dataset_key"] != dataset_key
+        or row["status"] != "done"
+        or row["scan_status"] != "done"
+        or row["task_status"] != "done"
+        or row["task_started"] is None
+        or row["task_finished"] is None
+        or row["started"] is None
+        or row["finished"] is None
+        or not bool(row["coverage_complete"])
+        or not bool(row["absence_authoritative"])
+        or abs(float(row["started"]) - float(row["task_started"])) > 0.001
+        or abs(float(row["finished"]) - float(row["task_finished"])) > 0.001
+    ):
+        return False
+    if dataset_key not in _source_authoritative_datasets(conn, "email_policy"):
+        return False
+    if expected_proof not in _source_authoritative_negative_proofs(conn, "email_policy"):
+        return False
+    try:
+        asset_ids = json.loads(row["asset_ids_json"] or "[]")
+        details = json.loads(row["details_json"] or "{}")
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return False
+    if not isinstance(asset_ids, list) or asset_id not in asset_ids:
+        return False
+    result = (
+        details.get("asset_results", {}).get(str(asset_id))
+        if isinstance(details, dict) and isinstance(details.get("asset_results"), dict)
+        else None
+    )
+    return (
+        isinstance(result, dict)
+        and result.get("coverage_complete") is True
+        and result.get("outcome") == "negative"
+        and result.get("negative_proof") == expected_proof
+        and result.get("resolver_count", 0) >= 2
+        and result.get("cache_hit") is False
+    )
+
+
+def apply_email_policy_lifecycle_policy(conn, evaluation_id: int) -> dict[str, Any]:
+    """Resolve/reopen only NO_SPF or NO_DMARC from their exact fresh TXT proof.
+
+    This uses separate per-policy datasets. The aggregate email-policy run and
+    bounded DKIM selector list never grant lifecycle authority. TTL expiry,
+    timeouts, disagreement, partial tasks and missing source evaluations do not
+    close a finding.
+    """
+    if isinstance(evaluation_id, bool) or not isinstance(evaluation_id, int) or evaluation_id <= 0:
+        raise ValueError("evaluation_id must be a positive integer")
+    row = conn.execute(
+        """SELECT e.*,r.status scan_status,r.org_id run_org_id,
+                  t.status task_status,t.started task_started,t.finished task_finished
+           FROM source_evaluation e
+           JOIN scan_run r ON r.id=e.run_id
+           LEFT JOIN scan_task t ON t.run_id=e.run_id AND t.source=e.source
+           WHERE e.id=?""",
+        (evaluation_id,),
+    ).fetchone()
+    summary = {
+        "evaluation_id": evaluation_id,
+        "applied": False,
+        "resolved_finding_ids": [],
+        "reopened_finding_ids": [],
+        "skipped_findings": 0,
+    }
+    if row is None:
+        return {**summary, "reason": "source evaluation does not exist"}
+    source = str(row["source"] or "").strip().lower()
+    dataset_key = str(row["dataset_key"] or "").strip()
+    policy_by_dataset = {
+        "domain_email_spf": ("spf", "NO_SPF", "spf_policy_present_consensus"),
+        "domain_email_dmarc": ("dmarc", "NO_DMARC", "dmarc_policy_present_consensus"),
+    }
+    if source != "email_policy" or dataset_key not in policy_by_dataset:
+        return {**summary, "reason": "no lifecycle policy is registered for this source dataset"}
+    policy_key, finding_kind, expected_proof = policy_by_dataset[dataset_key]
+    if (
+        row["status"] != "done" or row["scan_status"] != "done"
+        or row["task_status"] != "done"
+        or row["task_started"] is None or row["task_finished"] is None
+        or row["started"] is None or row["finished"] is None
+        or not bool(row["coverage_complete"])
+        or not bool(row["absence_authoritative"])
+        or abs(float(row["started"]) - float(row["task_started"])) > 0.001
+        or abs(float(row["finished"]) - float(row["task_finished"])) > 0.001
+    ):
+        return {**summary, "reason": "email policy evaluation is not complete and authoritative"}
+    if (
+        dataset_key not in _source_authoritative_datasets(conn, source)
+        or expected_proof not in _source_authoritative_negative_proofs(conn, source)
+    ):
+        return {**summary, "reason": "source registry does not authorize this policy dataset"}
+    try:
+        asset_ids = json.loads(row["asset_ids_json"] or "[]")
+        details = json.loads(row["details_json"] or "{}")
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return {**summary, "reason": "source evaluation scope/details are malformed"}
+    if (
+        not isinstance(asset_ids, list) or not asset_ids
+        or any(isinstance(value, bool) or not isinstance(value, int) or value <= 0 for value in asset_ids)
+        or len(set(asset_ids)) != len(asset_ids)
+        or not isinstance(details, dict)
+        or not isinstance(details.get("asset_results"), dict)
+        or set(details["asset_results"]) != {str(value) for value in asset_ids}
+    ):
+        return {**summary, "reason": "source evaluation does not contain an exact per-asset result set"}
+
+    started = float(row["task_started"])
+    finished = float(row["task_finished"])
+    proof_allowlist = _source_authoritative_negative_proofs(conn, source)
+    summary["applied"] = True
+    summary["reason"] = "per-policy resolver consensus validated"
+    for asset_id in sorted(asset_ids):
+        asset = conn.execute(
+            "SELECT id,org_id,kind FROM asset WHERE id=?", (asset_id,)
+        ).fetchone()
+        if (
+            asset is None
+            or int(asset["org_id"]) != int(row["org_id"])
+            or str(asset["kind"] or "").lower() != "domain"
+            or not _latest_evaluation_matches_asset(
+                conn, evaluation_id=evaluation_id, asset_id=asset_id,
+                source=source, dataset_key=dataset_key,
+            )
+        ):
+            summary["skipped_findings"] += 1
+            continue
+        result = details["asset_results"].get(str(asset_id))
+        if (
+            not isinstance(result, dict)
+            or result.get("coverage_complete") is not True
+            or result.get("outcome") not in {"positive", "negative"}
+            or isinstance(result.get("resolver_count"), bool)
+            or not isinstance(result.get("resolver_count"), int)
+            or result.get("resolver_count") < 2
+            or result.get("cache_hit") is not False
+        ):
+            summary["skipped_findings"] += 1
+            continue
+        outcome = result["outcome"]
+        if outcome == "negative":
+            if (
+                result.get("policy_present") is not True
+                or result.get("negative_proof") != expected_proof
+                or expected_proof not in proof_allowlist
+            ):
+                summary["skipped_findings"] += 1
+                continue
+            decision = evaluate_absence_authority(
+                conn, asset_id=asset_id, source=source, dataset_key=dataset_key
+            )
+            if (
+                not decision.get("authorized")
+                or int(decision.get("evaluation_id") or 0) != evaluation_id
+                or decision.get("negative_proof") != expected_proof
+            ):
+                summary["skipped_findings"] += 1
+                continue
+            observation = _email_policy_observation(
+                conn, asset_id=asset_id, policy_key=policy_key,
+                policy_present=True, started=started, finished=finished,
+            )
+            if observation is None:
+                summary["skipped_findings"] += 1
+                continue
+            findings = conn.execute(
+                """SELECT id,state,obs_ids,identity_key,classification,proof_class,
+                          is_hypothesis,resolution_source_evaluation_id
+                   FROM finding
+                   WHERE asset_id=? AND UPPER(kind)=?
+                     AND state IN ('open','baseline')
+                     AND classification='warning'
+                     AND proof_class='rule_derived_from_observation'
+                     AND COALESCE(is_hypothesis,0)=0
+                     AND resolution_source_evaluation_id IS NULL
+                   ORDER BY id""",
+                (asset_id, finding_kind),
+            ).fetchall()
+            for finding in findings:
+                if not _email_policy_finding_matches_missing_observation(
+                    conn, finding_row=finding, asset_id=asset_id,
+                    policy_key=policy_key,
+                ):
+                    summary["skipped_findings"] += 1
+                    continue
+                updated = conn.execute(
+                    """UPDATE finding
+                       SET state='resolved',obs_ids=?,
+                           resolution_source_evaluation_id=?,resolution_proof=?
+                       WHERE id=? AND state IN ('open','baseline')
+                         AND resolution_source_evaluation_id IS NULL""",
+                    (
+                        json.dumps([int(observation["id"])]),
+                        evaluation_id, expected_proof, int(finding["id"]),
+                    ),
+                )
+                if updated.rowcount == 1:
+                    summary["resolved_finding_ids"].append(int(finding["id"]))
+        else:
+            if (
+                result.get("policy_present") is not False
+                or result.get("negative_proof") is not None
+            ):
+                summary["skipped_findings"] += 1
+                continue
+            observation = _email_policy_observation(
+                conn, asset_id=asset_id, policy_key=policy_key,
+                policy_present=False, started=started, finished=finished,
+            )
+            if observation is None:
+                summary["skipped_findings"] += 1
+                continue
+            findings = conn.execute(
+                """SELECT id,obs_ids,identity_key,occurrence_count,
+                          resolution_source_evaluation_id
+                   FROM finding
+                   WHERE asset_id=? AND UPPER(kind)=?
+                     AND state='resolved'
+                     AND resolution_source_evaluation_id IS NOT NULL
+                     AND classification='warning'
+                     AND proof_class='rule_derived_from_observation'
+                     AND COALESCE(is_hypothesis,0)=0
+                   ORDER BY id""",
+                (asset_id, finding_kind),
+            ).fetchall()
+            for finding in findings:
+                if finding["identity_key"] != finding_identity_key(asset_id, finding_kind):
+                    summary["skipped_findings"] += 1
+                    continue
+                previous_id = finding["resolution_source_evaluation_id"]
+                if not _previous_email_policy_resolution_is_valid(
+                    conn, evaluation_id=int(previous_id), asset_id=asset_id,
+                    dataset_key=dataset_key, expected_proof=expected_proof,
+                ):
+                    summary["skipped_findings"] += 1
+                    continue
+                occurrence = max(1, int(finding["occurrence_count"] or 1)) + 1
+                updated = conn.execute(
+                    """UPDATE finding
+                       SET state='open',obs_ids=?,occurrence_count=?,last_seen=?,
+                           resolution_source_evaluation_id=NULL,resolution_proof=NULL
+                       WHERE id=? AND state='resolved'
+                         AND resolution_source_evaluation_id=?""",
+                    (
+                        json.dumps([int(observation["id"])]),
+                        occurrence, float(observation["last_confirmed"]),
+                        int(finding["id"]), int(previous_id),
+                    ),
+                )
+                if updated.rowcount == 1:
+                    summary["reopened_finding_ids"].append(int(finding["id"]))
+    return summary
