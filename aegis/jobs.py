@@ -851,6 +851,13 @@ def execute_run(run_id: int):
                         run_id, time.time(),
                     ),
                 )
+            evaluation_result = _record_source_evaluations(
+                c, int(run_id), source_asset_scopes
+            )
+            stats["source_evaluations_recorded"] = evaluation_result["recorded"]
+            if evaluation_result["errors"]:
+                stats["source_evaluation_errors"] = evaluation_result["errors"]
+
             status = "partial" if stats["partial"] else "done"
             c.execute(
                 """UPDATE scan_run SET status=?, stage=?, progress_done=?, progress_total=?,
@@ -860,12 +867,6 @@ def execute_run(run_id: int):
                     "completed with source errors" if stats["partial"] else "ok", run_id,
                 ),
             )
-            evaluation_result = _record_source_evaluations(
-                c, int(run_id), source_asset_scopes
-            )
-            stats["source_evaluations_recorded"] = evaluation_result["recorded"]
-            if evaluation_result["errors"]:
-                stats["source_evaluation_errors"] = evaluation_result["errors"]
             db.finish(c, payload_row["id"])
             c.commit()
         except InterruptedError:
