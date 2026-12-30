@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sqlite3
 import time
 
 import pytest
@@ -59,7 +60,7 @@ def test_capture_baseline_uses_completed_scan_days_and_holds_out_latest_day(tmp_
         )
         for day in range(90, 96):
             _add_day(connection, 1, day, assets=1, observations=1)
-        _add_day(connection, 1, 96, assets=8, observations=1)
+        _add_day(connection, 1, 96, assets=8, observations=0)
 
         snapshot = baseline.capture_snapshot(
             connection, 1, window_days=14, now=100 * 86400 + 3600
@@ -88,7 +89,7 @@ def test_capture_baseline_marks_sparse_history_insufficient_and_snapshot_is_appe
         )
         assert snapshot["status"] == "insufficient_data"
         assert snapshot["metrics"]["profiles"]["assets_added"]["status"] == "insufficient_data"
-        with pytest.raises(Exception):
+        with pytest.raises(sqlite3.IntegrityError):
             connection.execute(
                 "UPDATE baseline_snapshot SET status='ready' WHERE id=?",
                 (snapshot["id"],),
