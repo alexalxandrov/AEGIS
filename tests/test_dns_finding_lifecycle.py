@@ -62,6 +62,7 @@ def _connection():
 def _record_dns_run(
     connection, org_id, asset_id, *,
     started, finished, outcome, negative_proof=None,
+    cache_hit=False, coverage_complete=True,
 ):
     cursor = connection.execute(
         """INSERT INTO scan_run(
@@ -75,21 +76,21 @@ def _record_dns_run(
            VALUES(?,'dns','done',?,?)""",
         (run_id, started, finished),
     )
+    asset_result = {
+        "coverage_complete": coverage_complete,
+        "outcome": outcome,
+        "resolver_count": 2,
+        "cache_hit": cache_hit,
+    }
+    if outcome == "negative" and negative_proof:
+        asset_result["negative_proof"] = negative_proof
+    if outcome == "positive":
+        asset_result.update({
+            "positive_proof": "resolver_consensus",
+            "values": ["192.0.2.10"],
+        })
     details = {
-        "asset_results": {
-            str(asset_id): {
-                "coverage_complete": True,
-                "outcome": outcome,
-                "resolver_count": 2,
-                "cache_hit": False,
-                **(
-                    {"negative_proof": negative_proof}
-                    if negative_proof else
-                    {"positive_proof": "resolver_consensus",
-                     "values": ["192.0.2.10"]}
-                ),
-            }
-        },
+        "asset_results": {str(asset_id): asset_result},
         "resolver_errors": [],
     }
     evaluation_id = record_source_evaluation(
@@ -99,8 +100,8 @@ def _record_dns_run(
         dataset_key="domain_dns_A_rrset",
         asset_ids=[asset_id],
         status="done",
-        coverage_complete=True,
-        absence_authoritative=True,
+        coverage_complete=coverage_complete,
+        absence_authoritative=coverage_complete,
         details=details,
         started=started,
         finished=finished,
@@ -185,31 +186,7 @@ def test_dns_a_findings_are_not_resolved_by_cached_negative_or_failed_source():
         cached_run = _record_dns_run(
             connection, org_id, asset_id,
             started=200, finished=201,
-            outcome="negative", negative_proof="nxdomain_consensus",
-        )
-        # The ledger may record a complete per-asset snapshot for diagnostics,
-        # but a cached result must not be marked authoritative. Model this
-        # correctly by downgrading the persisted evaluation flags.
-        connection.execute(
-            """UPDATE source_evaluation
-               SET coverage_complete=0,absence_authoritative=0
-               WHERE id=?""",
-            (cached_run,),
-        )
-        connection.execute(
-            """UPDATE source_evaluation SET details_json=?
-               WHERE id=?""",
-            (json.dumps({
-                "asset_results": {
-                    str(asset_id): {
-                        "coverage_complete": False,
-                        "outcome": "unknown",
-                        "resolver_count": 2,
-                        "cache_hit": True,
-                        "reason": "cached negative DNS data is not a fresh absence proof",
-                    }
-                }
-            }), cached_run),
+            outcome="unknown", cache_hit=True, coverage_complete=False,
         )
         denied = apply_dns_a_lifecycle_policy(connection, cached_run)
         assert denied["applied"] is False
