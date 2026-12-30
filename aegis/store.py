@@ -1,7 +1,47 @@
 """Запись в граф: наблюдение пишется только при изменении, иначе обновляется last_confirmed."""
-import time, json, hashlib
+import time, json, hashlib, math
 
 def now(): return time.time()
+
+
+def _normalise_ttl(ttl):
+    if ttl is None:
+        return None
+    if isinstance(ttl, bool):
+        raise ValueError("observation TTL must be a finite number of seconds")
+    try:
+        value = float(ttl)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("observation TTL must be a finite number of seconds") from exc
+    if not math.isfinite(value) or value < 0:
+        raise ValueError("observation TTL must be finite and non-negative")
+    return value
+
+
+def freshness_status(last_confirmed, ttl, *, as_of=None):
+    """Return fresh/expired/unknown for an observation; TTL units are seconds."""
+    if last_confirmed is None or ttl is None:
+        return {"status": "unknown", "ttl": None, "expires_at": None}
+    try:
+        confirmed_at = float(last_confirmed)
+        ttl_seconds = float(ttl)
+        checked_at = now() if as_of is None else float(as_of)
+    except (TypeError, ValueError):
+        return {"status": "unknown", "ttl": None, "expires_at": None}
+    if (
+        not math.isfinite(confirmed_at)
+        or not math.isfinite(ttl_seconds)
+        or not math.isfinite(checked_at)
+        or ttl_seconds < 0
+    ):
+        return {"status": "unknown", "ttl": None, "expires_at": None}
+    expires_at = confirmed_at + ttl_seconds
+    return {
+        "status": "expired" if checked_at >= expires_at else "fresh",
+        "ttl": ttl_seconds,
+        "expires_at": expires_at,
+    }
+
 
 def upsert_asset(c, org_id, kind, value, existence=0.0, attribution=0.0, scope="CANDIDATE"):
     value = value.strip().lower().rstrip(".")
@@ -15,20 +55,57 @@ def upsert_asset(c, org_id, kind, value, existence=0.0, attribution=0.0, scope="
                     (org_id, kind, value, scope, existence, attribution, t, t))
     return cur.lastrowid, True
 
-def observe(c, asset_id, source, key, value, allow_empty=False):
-    """Возвращает True, если значение изменилось/новое (создана новая запись)."""
+def observe_with_id(
+    c, asset_id, source, key, value, allow_empty=False, *, ttl=None,
+):
+    """Persist an observation and return (changed, stable observation ID).
+
+    TTL is optional and measured in seconds. None means the source did
+    not provide a trustworthy expiry; zero means the evidence expires at the
+    observation timestamp.
+    """
+    ttl_value = _normalise_ttl(ttl)
     v = json.dumps(value, sort_keys=True, ensure_ascii=False)
-    prior = c.execute("SELECT 1 FROM observation WHERE asset_id=? AND source=? AND key=? LIMIT 1", (asset_id, source, key)).fetchone()
-    if not allow_empty and not prior and value in ([], {}, None, ""): return False  # пустое без истории — не пишем
+    prior = c.execute(
+        "SELECT 1 FROM observation WHERE asset_id=? AND source=? AND key=? LIMIT 1",
+        (asset_id, source, key),
+    ).fetchone()
+    if not allow_empty and not prior and value in ([], {}, None, ""):
+        return False, None
     h = hashlib.sha256(v.encode()).hexdigest()[:16]
     t = now()
-    last = c.execute("SELECT id,evidence_hash FROM observation WHERE asset_id=? AND source=? AND key=? ORDER BY id DESC LIMIT 1",
-                     (asset_id, source, key)).fetchone()
+    last = c.execute(
+        """SELECT id,evidence_hash FROM observation
+           WHERE asset_id=? AND source=? AND key=? ORDER BY id DESC LIMIT 1""",
+        (asset_id, source, key),
+    ).fetchone()
     if last and last["evidence_hash"] == h:
-        c.execute("UPDATE observation SET last_confirmed=? WHERE id=?", (t, last["id"])); return False
-    c.execute("INSERT INTO observation(asset_id,source,key,value,evidence_hash,first_seen,last_confirmed) VALUES(?,?,?,?,?,?,?)",
-              (asset_id, source, key, v, h, t, t))
-    return True
+        if ttl_value is None:
+            c.execute(
+                "UPDATE observation SET last_confirmed=? WHERE id=?",
+                (t, last["id"]),
+            )
+        else:
+            c.execute(
+                "UPDATE observation SET last_confirmed=?,ttl=? WHERE id=?",
+                (t, ttl_value, last["id"]),
+            )
+        return False, int(last["id"])
+    cursor = c.execute(
+        """INSERT INTO observation(
+               asset_id,source,key,value,evidence_hash,first_seen,last_confirmed,ttl
+           ) VALUES(?,?,?,?,?,?,?,?)""",
+        (asset_id, source, key, v, h, t, t, ttl_value),
+    )
+    return True, int(cursor.lastrowid)
+
+
+def observe(c, asset_id, source, key, value, allow_empty=False, *, ttl=None):
+    """Backward-compatible boolean API with optional source-provided TTL."""
+    changed, _observation_id = observe_with_id(
+        c, asset_id, source, key, value, allow_empty=allow_empty, ttl=ttl
+    )
+    return changed
 
 def edge(c, src, dst, rel, confidence=0.5, obs_ids=None):
     """Upsert the current edge and append a temporal graph sighting."""
