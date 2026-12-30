@@ -731,3 +731,60 @@ def test_public_feed_correlation_evaluation_is_exact_scoped_and_non_authoritativ
         )["evaluation_id"] is None
     finally:
         connection.close()
+
+
+def test_nvd_cve_and_osv_evaluations_have_distinct_exact_asset_datasets():
+    connection, org_id, cpe_asset, cve_asset = _fixture()
+    try:
+        now = time.time()
+        package_asset = int(connection.execute(
+            "INSERT INTO asset(org_id,kind,value,scope,first_seen,last_seen) "
+            "VALUES(?,'package','pkg:pypi/example@1.0.0','CANDIDATE',?,?)",
+            (org_id, now, now),
+        ).lastrowid)
+        selected = ["nvd", "vuln_intel", "osv_packages"]
+        run_id = int(connection.execute(
+            """INSERT INTO scan_run(
+                   org_id,mode,status,sources_json,created,started,finished
+               ) VALUES(?,'passive','done',?,?,?,?)""",
+            (org_id, json.dumps(selected), now - 30, now - 30, now),
+        ).lastrowid)
+        for source_name in selected:
+            connection.execute(
+                """INSERT INTO scan_task(run_id,source,status,started,finished)
+                   VALUES(?,?,'done',?,?)""",
+                (run_id, source_name, now - 30, now),
+            )
+        connection.commit()
+
+        result = jobs._record_source_evaluations(
+            connection,
+            run_id,
+            {
+                "nvd": [cpe_asset],
+                "vuln_intel": [cve_asset],
+                "osv_packages": [package_asset],
+            },
+        )
+        assert result["errors"] == []
+        assert len(result["recorded"]) == 3
+        rows = connection.execute(
+            """SELECT source,dataset_key,asset_ids_json,status,
+                      coverage_complete,absence_authoritative
+               FROM source_evaluation WHERE run_id=? ORDER BY source""",
+            (run_id,),
+        ).fetchall()
+        actual = {
+            (row["source"], row["dataset_key"], tuple(json.loads(row["asset_ids_json"])))
+            for row in rows
+        }
+        assert actual == {
+            ("nvd", "cpe_nvd_vulnerability_lookup", (cpe_asset,)),
+            ("vuln_intel", "cve_enrichment_lookup", (cve_asset,)),
+            ("osv_packages", "package_osv_vulnerability_lookup", (package_asset,)),
+        }
+        assert all(row["status"] == "done" for row in rows)
+        assert all(row["coverage_complete"] == 0 for row in rows)
+        assert all(row["absence_authoritative"] == 0 for row in rows)
+    finally:
+        connection.close()
