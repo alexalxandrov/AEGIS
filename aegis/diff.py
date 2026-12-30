@@ -275,9 +275,34 @@ def save(c, events):
             current_evidence = []
 
         same_evidence = current_evidence == evidence_ids
+        metadata_changed = (
+            existing["severity"] != event["severity"]
+            or existing["text"] != event["text"]
+            or (existing["rule_version"] or DEFAULT_RULE_VERSION) != rule_version
+        )
         if same_evidence:
             # Repeated polling of the same observation IDs is not a new
-            # occurrence. Re-evaluation metadata alone cannot reopen a finding.
+            # occurrence. Metadata/rule changes are still audited in place.
+            if not metadata_changed:
+                continue
+            c.execute(
+                """UPDATE finding
+                   SET severity=?,text=?,description=?,rule_version=?
+                   WHERE id=?""",
+                (
+                    event["severity"], event["text"], event["text"],
+                    rule_version, existing["id"],
+                ),
+            )
+            persisted.append({
+                **event,
+                "kind": kind,
+                "obs": evidence_ids,
+                "finding_id": int(existing["id"]),
+                "reopened": False,
+                "occurrence_count": int(existing["occurrence_count"] or 1),
+                "metadata_updated": True,
+            })
             continue
         reopening = current_state in {"resolved", "baseline"}
 
@@ -316,13 +341,13 @@ def visible(c, events):
             asset_id, kind, event.get("identity")
         )
         current = c.execute(
-            """SELECT id,state,obs_ids FROM finding
+            """SELECT id,state,obs_ids,severity,text,rule_version FROM finding
                WHERE asset_id=? AND identity_key=? LIMIT 1""",
             (asset_id, identity_key),
         ).fetchone()
         if current is None and event.get("identity") is None:
             current = c.execute(
-                """SELECT id,state,obs_ids FROM finding
+                """SELECT id,state,obs_ids,severity,text,rule_version FROM finding
                    WHERE asset_id=? AND COALESCE(kind,type,'legacy')=?
                      AND identity_key IS NULL
                    ORDER BY CASE state
@@ -354,7 +379,14 @@ def visible(c, events):
                 if isinstance(value, int) and not isinstance(value, bool)
         })
         if existing_ids == incoming_ids:
-            continue
+            same_metadata = (
+                current["severity"] == event.get("severity")
+                and current["text"] == event.get("text")
+                and (current["rule_version"] or DEFAULT_RULE_VERSION)
+                    == str(event.get("rule_version") or DEFAULT_RULE_VERSION)
+            )
+            if same_metadata:
+                continue
         output.append(event)
     return output
 
