@@ -531,10 +531,6 @@ class PassiveCollectorPipelineTests(unittest.TestCase):
                 ("dns_AAAA", "2001:db8::30", 45.0),
             },
         )
-        original_times = {
-            (row["source"], row["key"]): float(row["last_confirmed"])
-            for row in rows
-        }
         self.connection.execute(
             """UPDATE observation SET last_confirmed=1000
                WHERE asset_id=? AND source IN ('dns_A','dns_AAAA')""",
