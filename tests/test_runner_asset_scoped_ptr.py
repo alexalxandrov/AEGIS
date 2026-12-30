@@ -207,6 +207,17 @@ def test_nvd_cve_and_osv_lookups_expose_only_assets_actually_sent_to_collectors(
         package_id, _ = db.insert_asset(
             connection, 1, "package", "pkg:pypi/example@1.0.0", scope.CANDIDATE
         )
+        db.insert_asset(
+            connection, 1, "cpe_hint",
+            "cpe:2.3:a:other:widget:1.2.3:*:*:*:*:*:*:*",
+            scope.CANDIDATE,
+        )
+        db.insert_asset(
+            connection, 1, "cve_hint", "CVE-2024-54321", scope.THIRD_PARTY
+        )
+        db.insert_asset(
+            connection, 1, "package", "pkg:pypi/other@1.0.0", scope.CANDIDATE
+        )
         connection.commit()
 
         with (
@@ -219,6 +230,7 @@ def test_nvd_cve_and_osv_lookups_expose_only_assets_actually_sent_to_collectors(
                 "Vulnerability scope test",
                 real_sources=True,
                 enabled_sources={"nvd", "vuln_intel", "osv_packages"},
+                asset_ids=[cpe_id, cve_id, package_id],
             )
 
         assert stats["source_asset_ids"] == {
