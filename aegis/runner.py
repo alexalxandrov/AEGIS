@@ -1045,12 +1045,9 @@ def run_org(
     # CPE hints already stored by the public IP-intelligence collector; it
     # never scans hosts or promotes a CVE match to a confirmed finding.
     if real_sources and _source_enabled(enabled_sources, "nvd"):
-        cpe_rows = conn.execute(
-            """SELECT id,value FROM asset
-               WHERE org_id=? AND kind='cpe_hint'
-                 AND UPPER(COALESCE(scope,'CANDIDATE')) <> 'OUT_OF_SCOPE' ORDER BY id""",
-            (org_id,),
-        ).fetchall()
+        cpe_rows = _inventory_asset_rows(
+            conn, org_id, "cpe_hint", asset_ids
+        )
         if not cpe_rows:
             total_stats.setdefault("source_skipped", []).append("nvd")
         else:
@@ -1136,12 +1133,10 @@ def run_org(
     # Public CVE intelligence is attached only to pre-existing CVE hints.
     # EPSS is a prioritization probability, not proof of exploitability.
     if real_sources and _source_enabled(enabled_sources, "vuln_intel"):
-        cve_rows = conn.execute(
-            """SELECT id,value FROM asset
-               WHERE org_id=? AND kind IN ('cve_hint','cve')
-                 AND UPPER(COALESCE(scope,'CANDIDATE')) <> 'OUT_OF_SCOPE' ORDER BY id""",
-            (org_id,),
-        ).fetchall()
+        cve_rows = []
+        for kind in ("cve_hint", "cve"):
+            cve_rows.extend(_inventory_asset_rows(conn, org_id, kind, asset_ids))
+        cve_rows.sort(key=lambda row: int(row["id"]))
         due_rows = []
         for cve_row in cve_rows:
             cached = conn.execute(
@@ -1187,11 +1182,9 @@ def run_org(
     # Local OSV snapshot checks run only when package inventory is present.
     # Values must be package URLs (pkg:...) or recognized package identifiers.
     if real_sources and _source_enabled(enabled_sources, "osv_packages"):
-        package_rows = conn.execute(
-            """SELECT id,value FROM asset WHERE org_id=? AND kind='package'
-                 AND UPPER(COALESCE(scope,'CANDIDATE')) <> 'OUT_OF_SCOPE' ORDER BY id""",
-            (org_id,),
-        ).fetchall()
+        package_rows = _inventory_asset_rows(
+            conn, org_id, "package", asset_ids
+        )
         due_packages = []
         for package_row in package_rows:
             cached = conn.execute(
