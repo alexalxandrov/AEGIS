@@ -352,6 +352,7 @@ Branch `aegis/finding-lifecycle-history` adds an explicit revalidation request p
 - `POST /api/findings/{id}/revalidate` is available only for open/baseline findings on domain/IP assets that are not out of scope.
 - The request requires complete asset-scoped evidence references and derives sources only from an explicit passive-adapter allowlist. Unsupported and active-only sources are returned as unsupported; the endpoint never silently adds active web/TLS, crawler or port-scan sources.
 - The resulting scan carries the exact finding asset ID and a `revalidation_finding_id` marker. Queued/running requests for the same finding are reused; an immediate SQLite write transaction serializes the deduplication check and queue insert.
+- The source allowlist is derived from `jobs.default_sources('passive')`, matching the actual `execute_run()` dispatch path. Runner-only tentacles that are not dispatched independently (`threat_intel`, `passive_dns`) are rejected as unsupported so the operator does not receive a false-positive queued revalidation.
 - Finding detail UI exposes a passive-only revalidation action, shows the run ID and supported/unsupported sources, and refreshes finding/history/scan queries after queue success.
 - Tests cover exact asset scoping, source allowlisting, active-only rejection, duplicate queued-run reuse, closed/suppressed state rejection and foreign evidence rejection.
 
