@@ -258,6 +258,66 @@ def test_newer_incomplete_result_supersedes_older_authoritative_result():
         connection.close()
 
 
+
+def test_evaluation_must_match_persisted_task_status_and_timestamps():
+    connection, org_id, first_asset, _ = _fixture()
+    try:
+        run_id = _run(connection, org_id, status="done")
+        with pytest.raises(ValueError, match="match the persisted scan_task status"):
+            record_source_evaluation(
+                connection,
+                run_id=run_id,
+                source="trusted_dns",
+                dataset_key="dns_A",
+                asset_ids=[first_asset],
+                status="partial",
+                coverage_complete=False,
+            )
+
+        task = connection.execute(
+            "SELECT started,finished FROM scan_task WHERE run_id=? AND source='trusted_dns'",
+            (run_id,),
+        ).fetchone()
+        with pytest.raises(ValueError, match="start time must match"):
+            record_source_evaluation(
+                connection,
+                run_id=run_id,
+                source="trusted_dns",
+                dataset_key="dns_A",
+                asset_ids=[first_asset],
+                status="done",
+                coverage_complete=True,
+                started=float(task["started"]) + 10,
+            )
+        with pytest.raises(ValueError, match="finish time must match"):
+            record_source_evaluation(
+                connection,
+                run_id=run_id,
+                source="trusted_dns",
+                dataset_key="dns_A",
+                asset_ids=[first_asset],
+                status="done",
+                coverage_complete=True,
+                finished=float(task["finished"]) - 10,
+            )
+        connection.execute(
+            "UPDATE scan_task SET finished=NULL WHERE run_id=? AND source='trusted_dns'",
+            (run_id,),
+        )
+        with pytest.raises(ValueError, match="terminal timestamp"):
+            record_source_evaluation(
+                connection,
+                run_id=run_id,
+                source="trusted_dns",
+                dataset_key="dns_A",
+                asset_ids=[first_asset],
+                status="done",
+                coverage_complete=True,
+            )
+    finally:
+        connection.close()
+
+
 def test_source_evaluation_scope_and_audit_are_append_only():
     connection, org_id, first_asset, second_asset = _fixture()
     try:
