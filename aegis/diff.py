@@ -108,8 +108,40 @@ def compute(c, org_id, since):
     for o in rows:
         prev = c.execute("SELECT value FROM observation WHERE asset_id=? AND source=? AND key=? AND id<? ORDER BY id DESC LIMIT 1",
                          (o["asset_id"], o["source"], o["key"], o["id"])).fetchone()
-        r = classify({"value": o["aval"]}, o["key"], _j(prev["value"]) if prev else None, _j(o["value"]))
-        if r: ev.append({"asset_id": o["asset_id"], "kind": r[0], "severity": r[1], "text": r[2], "obs": [o["id"]]})
+        old_value = _j(prev["value"]) if prev else None
+        new_value = _j(o["value"])
+        r = classify({"value": o["aval"]}, o["key"], old_value, new_value)
+        if not r:
+            continue
+        if r[0] == "NEW_PORT" and o["key"] == "internetdb":
+            added_ports = sorted(
+                set(new_value.get("ports", [])) - set((old_value or {}).get("ports", [])),
+                key=lambda value: str(value),
+            )
+            for port in added_ports:
+                ev.append({
+                    "asset_id": o["asset_id"], "kind": "NEW_PORT",
+                    "severity": r[1],
+                    "text": f"{o['aval']}: появился новый порт {port}",
+                    "obs": [o["id"]], "identity": {"port": port},
+                })
+            continue
+        if r[0] == "NEW_VULN" and o["key"] == "internetdb":
+            added_vulns = sorted(
+                set(new_value.get("vulns", [])) - set((old_value or {}).get("vulns", []))
+            )
+            for cve in added_vulns:
+                ev.append({
+                    "asset_id": o["asset_id"], "kind": "NEW_VULN",
+                    "severity": r[1],
+                    "text": f"{o['aval']}: обнаружена новая уязвимость {cve}",
+                    "obs": [o["id"]], "identity": {"cve": cve},
+                })
+            continue
+        ev.append({
+            "asset_id": o["asset_id"], "kind": r[0], "severity": r[1],
+            "text": r[2], "obs": [o["id"]],
+        })
     baseline = c.execute(
         "SELECT value FROM state WHERE key=?", (f"baseline_at:org:{int(org_id)}",)
     ).fetchone()
