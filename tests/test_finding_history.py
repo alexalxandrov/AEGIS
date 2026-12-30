@@ -196,7 +196,7 @@ def test_schema_v5_database_is_backed_up_before_v6_migration(tmp_path):
 
     migrated = db.connect(database_path)
     try:
-        assert migrated.execute("PRAGMA user_version").fetchone()[0] == 8
+        assert migrated.execute("PRAGMA user_version").fetchone()[0] == 9
     finally:
         migrated.close()
 

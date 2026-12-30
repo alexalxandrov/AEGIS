@@ -18,7 +18,7 @@ from . import config
 from .finding_identity import DEFAULT_RULE_VERSION, finding_identity_key
 from .finding_rules import resolve_classification
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS organization (
@@ -100,6 +100,21 @@ CREATE TABLE IF NOT EXISTS remediation_event (
 );
 CREATE INDEX IF NOT EXISTS ix_remediation_event_timeline
     ON remediation_event(remediation_id,observed_at,id);
+
+CREATE TABLE IF NOT EXISTS baseline_snapshot (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    org_id INTEGER NOT NULL,
+    window_days INTEGER NOT NULL CHECK(window_days BETWEEN 7 AND 14),
+    status TEXT NOT NULL CHECK(status IN ('ready','insufficient_data')),
+    evaluation_day INTEGER,
+    sample_days_json TEXT NOT NULL DEFAULT '[]',
+    series_json TEXT NOT NULL DEFAULT '{}',
+    metrics_json TEXT NOT NULL DEFAULT '{}',
+    created REAL NOT NULL,
+    created_by TEXT NOT NULL DEFAULT 'operator'
+);
+CREATE INDEX IF NOT EXISTS ix_baseline_snapshot_org_created
+    ON baseline_snapshot(org_id,created DESC,id DESC);
 
 CREATE TABLE IF NOT EXISTS task (
     id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, payload TEXT,
@@ -802,6 +817,20 @@ def migrate(conn: sqlite3.Connection) -> None:
         """CREATE TRIGGER trg_remediation_event_immutable_delete
            BEFORE DELETE ON remediation_event BEGIN
                SELECT RAISE(ABORT,'remediation_event is append-only');
+           END"""
+    )
+    conn.execute("DROP TRIGGER IF EXISTS trg_baseline_snapshot_immutable_update")
+    conn.execute("DROP TRIGGER IF EXISTS trg_baseline_snapshot_immutable_delete")
+    conn.execute(
+        """CREATE TRIGGER trg_baseline_snapshot_immutable_update
+           BEFORE UPDATE ON baseline_snapshot BEGIN
+               SELECT RAISE(ABORT,'baseline_snapshot is append-only');
+           END"""
+    )
+    conn.execute(
+        """CREATE TRIGGER trg_baseline_snapshot_immutable_delete
+           BEFORE DELETE ON baseline_snapshot BEGIN
+               SELECT RAISE(ABORT,'baseline_snapshot is append-only');
            END"""
     )
 

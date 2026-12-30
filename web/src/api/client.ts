@@ -8,6 +8,7 @@ import type {
   Exclusion,
   Finding,
   FindingHistoryPage,
+  BaselineModelResult,
   FindingRevalidationResult,
   Remediation,
   RemediationHistoryPage,
@@ -151,6 +152,12 @@ export const api = {
     request<DiffResult>(`/api/orgs/${orgId}/diff?hours=${hours}`),
   baseline: (orgId: number) =>
     request<{ baselined: number }>(`/api/orgs/${orgId}/baseline`, { method: "POST" }),
+  getBaselineModel: (orgId: number) =>
+    request<BaselineModelResult>(`/api/orgs/${orgId}/baseline/model`),
+  createBaselineModel: (orgId: number, windowDays = 14) =>
+    request<BaselineModelResult>(`/api/orgs/${orgId}/baseline/model`, {
+      method: "POST", body: JSON.stringify({ window_days: windowDays }),
+    }),
   listMonitoringSchedules: (orgId: number) =>
     request<MonitoringSchedule[]>(`/api/orgs/${orgId}/monitoring-schedules`),
   createMonitoringSchedule: (assetId: number, body: { cadence_tier: string; mode: string }) =>
