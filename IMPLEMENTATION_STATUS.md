@@ -600,3 +600,16 @@ SQLite schema v6 adds `resolution_source_evaluation_id` and `resolution_proof` t
 - Rule catalog coverage, full rule-version governance, and disappeared-evidence fixtures for other datasets remain open. An A-record absence never closes unrelated findings.
 
 This completes one deliberately narrow authoritative DNS A lifecycle path, not general automatic stale/closure acceptance.
+## DNS AAAA authoritative evidence and finding lifecycle (2026-12-30)
+
+The DNS source evaluates A and AAAA as separate exact per-domain RRsets.
+
+- The domain runner performs an independent AAAA lookup, validates IPv6 only, records `dns_AAAA` observations, creates IPv6 IP assets and `resolves_to` edges, and stores per-asset `domain_dns_AAAA_rrset` evidence.
+- The DNS registry allowlists `domain_dns_AAAA_rrset` separately from A. Jobs record separate source scopes/datasets and only persist authority when the shared DNS task and global scan are terminal `done`, with an exact asset-result map. Failure in either lookup makes the shared DNS task partial and prevents negative closure for both datasets.
+- `diff.compute()` emits `DNS_AAAA_PRESENT` only from a valid same-domain IPv6 observation, with a per-record identity that is independent of A findings.
+- `apply_dns_aaaa_lifecycle_policy()` is restricted to `DNS_AAAA_PRESENT`: it checks exact dataset, exact same-asset dns_AAAA evidence, fresh non-cached resolver consensus (at least two resolvers), proof allowlist and persisted task/run timestamps.
+- Fresh authoritative NXDOMAIN/NODATA closes only the matching AAAA finding and records `source_resolved`; a later positive consensus reopens that same identity, increments occurrence count and preserves the prior closure proof/evaluation ID in the immutable event.
+- The A policy cannot close AAAA and vice versa. Cached/partial/failed/disagreeing/malformed results do not resolve findings.
+- Regression tests cover independent A/AAAA runner execution and scopes, IPv6 positive/negative resolver consensus, AAAA closure/reopen, cache/failed-result denial and stale evaluation replay.
+
+Only A and AAAA have authoritative DNS lifecycle policies. Other DNS RRsets and non-DNS sources remain non-authoritative until their per-dataset completeness/proof contracts are implemented.
