@@ -581,9 +581,22 @@ This is a source-completeness foundation, not an automated finding closure imple
 
 ### Remaining DNS/finding lifecycle work
 
-- DNS A negative proof is now available to a future rule-specific resolution policy, but no existing finding is automatically resolved from it.
-- Other DNS RR types and the other adapters remain execution-only until they provide their own exact per-asset proof and coverage contracts.
-- Finding closure must be mapped to an explicit rule identity and positive/negative semantics; an A-record absence must not close unrelated DNS/TLS/service findings.
-- Stale/freshness states and evidence-disappearance resolution remain open. No source outage, incomplete scan or cached negative result is interpreted as a finding disappearing.
+## DNS A authoritative finding lifecycle (2026-12-30; branch `aegis/finding-lifecycle-history`)
 
-This is the first adapter-specific absence-proof integration, not automated stale/closure acceptance.
+SQLite schema v6 adds `resolution_source_evaluation_id` and `resolution_proof` to findings, and corresponding source-evaluation/proof snapshots to the append-only event timeline. `source_resolved` distinguishes evidence-backed closure from a manual `state_changed`. Existing schema-v5 databases are backed up as `.pre-v6.bak` before migration; existing event rows and IDs are preserved during the additive event-table rebuild.
+
+- The first automated policy is intentionally restricted to `DNS_A_PRESENT` facts backed by exactly one validated same-asset `dns_A` observation and identity `(asset, DNS_A_PRESENT, IPv4)`.
+- A `domain_dns_A_rrset` negative result closes only those open/baseline findings when the exact scan run and DNS task are both `done`, timestamps match the persisted task, asset set and per-asset result map are exact, at least two resolvers agree on fresh NXDOMAIN/NODATA, `cache_hit=false`, and source registry/dataset/proof allowlists authorize the result.
+- A later fresh positive resolver consensus reopens the same source-resolved identity only when the same validated A-observation is refreshed during that completed scan. It increments `occurrence_count` and clears resolution provenance; the history trigger records `reopened`.
+- Prior resolution provenance is rechecked against the persisted source evaluation, scan/task completion and timestamps before reopening. Manual `resolved`, `accepted` and `false_positive` states are not automatically reopened.
+- `jobs.execute_run()` applies this narrow policy only after source evaluations are persisted in the same terminal scan transaction. Lifecycle result IDs/errors are included in scan stats.
+- The policy does not close `DNS_NEW`, `DNS_CHANGE`, AAAA/MX/TXT/PTR, TLS, service, port, vulnerability or any other rule kind. TTL expiry, timeout, missing/failed/partial scans, cached negatives and non-authoritative evaluations do not close findings.
+- Regression coverage includes authoritative negative closure, `source_resolved` audit data, partial/cache/single-resolver rejection, foreign-source evidence, accepted suppression, positive recurrence, manual resolution preservation and post-record scan/task timestamp tampering.
+
+### Remaining DNS/finding lifecycle work
+
+- Stale/expiry scheduling and generic resolution for other rule kinds/datasets remain open. Evidence freshness remains a read-only hint outside the DNS A policy.
+- Other DNS RR types and adapters remain execution-only until they provide exact per-asset completeness and positive/negative proof contracts.
+- Rule catalog coverage, full rule-version governance, and disappeared-evidence fixtures for other datasets remain open. An A-record absence never closes unrelated findings.
+
+This completes one deliberately narrow authoritative DNS A lifecycle path, not general automatic stale/closure acceptance.
