@@ -255,11 +255,11 @@ Still open: exhaustive catalog coverage for all current and future finding produ
 - The read-only decision helper checks the newest result covering an asset/dataset; a newer partial/failed result supersedes an older complete result. An evaluation for a different asset set does not supersede a result for the queried asset.
 - Source evaluation rows are immutable; scan detail includes parsed source_evaluations. The ledger does not modify findings.
 
-DNS A and CT (crt.sh) are now wired to append execution-only source_evaluation rows for the exact domain asset IDs traversed by the runner, carrying the persisted terminal task status and a source-specific dataset key.
+DNS A, CT (crt.sh), DNS PTR, local ASN/RIR/GeoIP, HTTP/TLS, crawler, DNS brute and domain/IP network-scan are wired to append execution-only source_evaluation rows. Exact asset sets are recorded separately for each dataset: domain DNS, reverse DNS on actually queried public IPs, local IP enrichments, and explicitly selected active probes after scope approval. Every row retains the persisted terminal task status. The ledger distinguishes source-task identity from dataset scope, so one DNS task can produce both domain DNS and IP PTR evaluations, and one network-scan task can produce domain and IP scan evaluations.
 
-These rows deliberately set coverage_complete=false and absence_authoritative=false; a successful collector invocation is not enough to certify that an empty response means absence. The source registry remains non-authoritative by default.
+All of these rows deliberately set coverage_complete=false and absence_authoritative=false. A successful collector invocation is not enough to certify complete per-asset coverage or prove that an empty response means absence. Active probe scopes are only recorded after the per-target scope gate passes. The source registry remains non-authoritative by default.
 
-Still open: per-asset completeness and authoritative-negative semantics for DNS/CT; exact target/dataset integration for remaining adapters; freshness policy; disappeared-evidence fixtures; and any automatic stale/closure transition. A source outage or incomplete run must never close a finding.
+Still open: adapter-specific completeness and authoritative-negative semantics; remaining adapter integrations (notably vulnerability sources and global feeds); freshness policy; disappeared-evidence fixtures; and any automatic stale/closure transition. A source outage or incomplete run must never close a finding.
 
 ## 19. Findings UI audit/freshness surfacing (2026-12-30)
 
@@ -277,3 +277,14 @@ Still open: per-asset completeness and authoritative-negative semantics for DNS/
 - Regression tests verify exact domain-only scope, asset isolation, successful and partial task recording, and refusal to create an evaluation without an exact scope.
 
 This connects real collectors to the audit ledger but does not yet authorize an absence or mutate a finding.
+
+## 21. Exact-scope execution ledger expansion (2026-12-30)
+
+- DNS PTR is recorded separately from domain DNS. Only globally routable IP rows actually passed to the PTR resolver are included.
+- Local IP-to-ASN, RIR allocation and GeoIP evaluations use only the IP asset IDs passed to those local lookup functions.
+- HTTP/TLS, crawler and DNS-brute evaluations capture the individual domain asset only after the active target has passed the existing scope check and the corresponding adapter branch is entered.
+- Network-scan uses separate dataset keys for domain and IP targets. IP scan IDs are added only after the active scope check succeeds and the scan call is attempted.
+- One persisted source-task status may back multiple dataset evaluations, but the dataset keys remain distinct. All remain execution-only with coverage/absence flags false.
+- Regression tests verify the PTR scope, selected IP-only local enrichments, active domain source scope after the scope gate, and distinct ledger dataset keys/statuses.
+
+No new live scan was executed to implement this wiring. The changes are limited to code paths, controlled test fixtures and GitHub Actions.
