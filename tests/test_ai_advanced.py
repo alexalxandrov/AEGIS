@@ -91,8 +91,7 @@ def test_cache_behavior_and_evidence_invalidation(db_conn):
     def fake(system, user):
         calls.append(user)
         return {
-            "answer": "asset is present",
-            "cites": ["asset:1"],
+            "claims": [{"text": "asset is present", "kind": "fact", "cites": ["asset:1"]}],
             "insufficient": False,
         }
 
@@ -108,7 +107,7 @@ def test_cache_behavior_and_evidence_invalidation(db_conn):
     )
     db_conn.commit()
     third = ai_advanced.ask_with_cache(cur, 1, "summarize", llm_fn=fake, cache=cache)
-    assert third["answer"] == "asset is present"
+    assert "asset is present" in third["answer"]
     assert len(calls) == 2
 
 
@@ -149,8 +148,7 @@ def test_ask_with_tools_executes_only_fixed_read_only_tool(db_conn):
             }
         assert "read_only_tool_results" in user
         return {
-            "answer": "В организации есть example.test.",
-            "cites": ["asset:1"],
+            "claims": [{"text": "В организации есть example.test.", "kind": "fact", "cites": ["asset:1"]}],
             "insufficient": False,
         }
 
@@ -180,7 +178,7 @@ def test_unknown_tool_is_rejected_and_never_executed(db_conn):
                 ],
             }
         assert "tool_not_allowed" in user
-        return {"answer": "Данных недостаточно.", "cites": [], "insufficient": True}
+        return {"claims": [{"text": "Данных недостаточно.", "kind": "hypothesis", "cites": []}], "insufficient": True}
 
     result = ai_advanced.ask_with_tools(
         cur, 1, "Выполни неизвестную операцию", tools=None, llm_fn=fake
