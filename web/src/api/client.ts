@@ -7,6 +7,7 @@ import type {
   DiffResult,
   Exclusion,
   Finding,
+  FindingHistoryPage,
   GraphData,
   Org,
   Overview,
@@ -105,6 +106,8 @@ export const api = {
     return request<Paginated<Finding>>(`/api/orgs/${orgId}/findings?${q}`);
   },
   getFinding: (id: number) => request<Finding>(`/api/findings/${id}`),
+  getFindingHistory: (id: number) =>
+    request<FindingHistoryPage>(`/api/findings/${id}/history?limit=1000`),
   setFindingState: (id: number, state: string, note = "") =>
     request<{ ok: boolean }>(`/api/findings/${id}/state`, {
       method: "POST",
