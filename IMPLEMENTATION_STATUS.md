@@ -550,12 +550,12 @@ This is the base classification contract, not completion of every future finding
 - Absence authority is opt-in only: `source_registry.meta_json` must explicitly contain `absence_authoritative: true`; the source task must be `done`, coverage must be explicitly complete, and the global scan run must also be `done`.
 - `evaluate_absence_authority()` returns an explainable decision for one exact asset/source/dataset. A later partial/failed/skipped result covering that same asset/dataset supersedes an older successful result. A result that does not cover the asset does not supersede its earlier evaluation.
 - SQLite guards reject UPDATE/DELETE on the ledger. `jobs.get_run()` exposes parsed `source_evaluations` on scan detail.
-- The ordinary DNS A and CT (crt.sh) collectors now append execution-only source evaluations for the exact domain assets traversed by runner.run_org(). Their terminal task status and dataset key are retained for audit, but coverage_complete=false and absence_authoritative=false by construction because these adapters do not yet emit per-asset completeness proof. The ledger does not change finding state or close findings.
+- The runner now appends execution-only source evaluations for exact scopes traversed by DNS A, CT (crt.sh), DNS PTR, local ASN/RIR/GeoIP, HTTP/TLS, crawler, DNS brute and domain/IP network-scan adapters. Separate dataset keys distinguish domain DNS from IP PTR and domain scans from IP scans. Active collector scopes are captured only after the existing per-target scope gate succeeds. Every entry retains the persisted source-task terminal status, but coverage_complete=false and absence_authoritative=false because no adapter yet proves complete per-asset coverage. The ledger does not change finding state or close findings.
 
 ### Remaining integration work
 
-- Extend DNS A and CT collector results with explicit per-asset completeness and trustworthy negative-result metadata; current entries are execution-only and cannot prove absence.
-- Wire the remaining adapters (especially IP intelligence, vulnerability sources and global feeds) to exact dataset scopes without treating cache hits, skipped work or global feed snapshots as target absence.
+- Extend the integrated DNS/CT/PTR/local-IP/HTTP/TLS/crawler/DNS-brute/network-scan adapters with explicit per-asset completeness and trustworthy negative-result metadata; their current entries are execution-only and cannot prove absence.
+- Wire the remaining adapters (especially vulnerability sources and global feeds) to exact dataset scopes without treating cache hits, skipped work or global feed snapshots as target absence.
 - Keep `absence_authoritative` false for sources that cannot prove a negative result. No source registry entry is opted in by default.
 - Implement stale/resolved policy only after real adapter contracts and disappeared-evidence/partial-coverage regression fixtures are in place.
 
