@@ -68,6 +68,14 @@ def test_runner_correlates_previously_stored_tls_certificates_against_sslbl():
             connection, asset_id, "web", "tls", tls_payload,
             allow_empty=True,
         )
+        other_id, _ = runner._insert_asset(
+            connection, 1, "domain", "other.example"
+        )
+        runner._observe(
+            connection, other_id, "web", "tls",
+            {**tls_payload, "sha1_fingerprint": "a" * 40},
+            allow_empty=True,
+        )
         match = {
             "sha1_fingerprint": fingerprint,
             "listing_date": "2026-12-01",
@@ -94,14 +102,18 @@ def test_runner_correlates_previously_stored_tls_certificates_against_sslbl():
             first = runner.run_org(
                 connection, "SSLBL correlation",
                 real_sources=True, enabled_sources={"sslbl_cert"},
+                asset_ids=[asset_id],
             )
             second = runner.run_org(
                 connection, "SSLBL correlation",
                 real_sources=True, enabled_sources={"sslbl_cert"},
+                asset_ids=[asset_id],
             )
 
         lookup.assert_called_once()
         assert lookup.call_args.args[0] == [fingerprint]
+        assert first["source_asset_ids"]["sslbl_cert"] == [asset_id]
+        assert second["source_asset_ids"]["sslbl_cert"] == [asset_id]
         cert = connection.execute(
             "SELECT id,value FROM asset WHERE kind='certificate_sha1'"
         ).fetchone()
