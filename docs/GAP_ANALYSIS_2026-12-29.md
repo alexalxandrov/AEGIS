@@ -370,3 +370,12 @@ The last direct production finding writer outside `diff.save()` was `AEGISEngine
 - A new AST-based regression extracts literal kind strings from the current `classify()`, `compute()` and `static_checks()` implementations, then requires each to be present in both the explicit producer inventory and canonical rule catalogue. The generated DNS A/AAAA kinds are explicitly covered separately.
 
 This closes one bypass and hardens the current static producer inventory. It does not mean every future adapter has an authoritative proof contract: dynamic/legacy rule kinds stay unclassified until registered, and remaining source/dataset proof contracts plus semantic rule reviews remain open.
+## 29. Primary DNS A/AAAA TTL and cache-hit confirmation semantics (2026-12-30)
+
+- The primary `runner.cached_dns()` A/AAAA path now copies the resolver's consensus-derived TTL into the matching `dns_A` / `dns_AAAA` primary observation.
+- Only a fresh cache-miss query updates the observation timestamp and TTL. A cache hit can still keep known IP inventory and `resolves_to` graph edges intact, but it no longer refreshes the underlying observation or extends its evidence lifetime.
+- Per-asset DNS A/AAAA source-evaluation details include the TTL and cache provenance.
+- The DNS history collector keeps its independent positive RRset / negative SOA TTL rules, and the ordinary DNS record collector continues to pass actual adapter-provided TTL values.
+- Regression tests assert min TTL persistence for agreeing A/AAAA resolver results, then pin the observation timestamp and verify that a later cache hit cannot move it forward or modify the TTL.
+
+Missing TTL and resolver disagreement remain `unknown`; no value is synthesized. This change fixes primary DNS evidence freshness and does not expand automatic closure beyond the existing authoritative A/AAAA proof contracts.
