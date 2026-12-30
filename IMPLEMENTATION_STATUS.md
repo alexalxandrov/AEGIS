@@ -475,15 +475,16 @@ A focused Stage 05 increment adds explicit asset-presence history and makes the 
 - `store.mark_asset_disappeared()` requires an explicit authoritative caller decision. `store.retire_asset()` records explicit retirement separately. Both close current related edges in the same caller-owned SQLite transaction.
 - Reappearing assets do not silently reactivate historical edges; a new `store.edge()` observation is required.
 - `Graph.assets_at()` reconstructs active nodes at a Unix timestamp, derives historical `scope` from `scope_decision`, and uses the latest positive lifecycle event for `last_seen` (so future attributes do not leak into past snapshots). `GET /api/orgs/{org_id}/graph/at` reports node/edge truncation separately and labels legacy precision.
+- `Graph.events_between()` and `GET /api/orgs/{org_id}/graph/diff` expose asset lifecycle and edge add/remove events over arbitrary `(from_at,to_at]` ranges. A shared deterministic order and opaque keyset cursor `(timestamp,entity_type,event_id)` provide pagination without offset-based skips or duplicates.
 - SQLite insert trigger captures new asset rows even when they enter through `db.insert_asset()`; legacy asset/edge backfills use one-time completion markers instead of rescanning the inventory on every graph access.
 - Duplicate `observed` events are coalesced only within the same one-second burst; delayed out-of-order sightings cannot revive an asset after a later disappearance.
 - Legacy assets are backfilled from `first_seen`; legacy assets already marked not alive receive a current-state snapshot at migration/backfill time because the exact disappearance time is unknown. The API reports `contains_legacy_backfill` when such lower-precision history is present.
-- Regression tests cover created/observed/disappeared/reappeared/retired transitions, edge closure/re-add, missing-source non-inference, stale-source rejection, legacy precision, historical scope/last-seen and the API as-of node set.
+- Regression tests cover created/observed/disappeared/reappeared/retired transitions, edge closure/re-add, missing-source non-inference, stale-source rejection, legacy precision, historical scope/last-seen, API as-of nodes and cursor-paginated multi-page asset/edge diffs with organization isolation.
 
 ### Remaining Stage 05 work
 
 - Evidence-TTL/source-authoritative edge reconciliation is not automated. A relationship must not be deactivated merely because one source failed or returned an empty response.
-- Arbitrary two-time graph diff, cursor pagination and complete as-of observations/findings remain open.
+- Full as-of reconstruction of observations/findings and automatic source-authoritative edge reconciliation remain open.
 - Legacy backfill cannot restore precise historical disappearance times that were never stored.
 
 This is a partial Stage 05 implementation, not a claim that temporal graph acceptance is complete.
