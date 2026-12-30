@@ -749,7 +749,8 @@ def create_app() -> FastAPI:
         _finding_or_404(connection, finding_id)
         rows = connection.execute(
             """SELECT id,finding_id,observed_at,event_type,previous_state,
-                      new_state,obs_ids,actor,note,history_precision
+                      new_state,obs_ids,actor,note,history_precision,
+                      identity_key,rule_version,occurrence_count
                FROM finding_event WHERE finding_id=? AND id>?
                ORDER BY id ASC LIMIT ?""",
             (finding_id, after_id, limit + 1),
