@@ -113,15 +113,26 @@ def _insert_asset(
     return asset_id, is_new
 
 
+def _observe_with_id(
+    conn: sqlite3.Connection, asset_id: int, name: str, key: str,
+    value: str, allow_empty: bool = True,
+) -> tuple[bool, int | None]:
+    """Record a value and return its stable evidence ID for graph relations."""
+    changed, observation_id = store.observe_with_id(
+        conn, asset_id, name, key, value, allow_empty=allow_empty
+    )
+    conn.commit()
+    return changed, observation_id
+
+
 def _observe(
     conn: sqlite3.Connection, asset_id: int, name: str, key: str,
     value: str, allow_empty: bool = True,
 ) -> bool:
-    """Record a value only when it changes; identical polls refresh last_confirmed."""
-    changed = store.observe(
+    """Backward-compatible boolean observation API."""
+    changed, _observation_id = _observe_with_id(
         conn, asset_id, name, key, value, allow_empty=allow_empty
     )
-    conn.commit()
     return changed
 
 
@@ -846,34 +857,64 @@ def run_org(
             try:
                 from .tentacles import network_scan
                 port_results = network_scan.run_network_scan(ip_row["value"])
-                if _observe(conn, ip_row["id"], "network_scan", "ports", port_results, allow_empty=True):
+                if not isinstance(port_results, list) or any(
+                    not isinstance(item, dict) for item in port_results
+                ):
+                    raise ValueError("Network scanner returned an incomplete port snapshot")
+                changed, evidence_id = _observe_with_id(
+                    conn, int(ip_row["id"]), "network_scan", "ports",
+                    port_results, allow_empty=True,
+                )
+                if changed:
                     total_stats["obs_new"] += 1
+                if evidence_id is None:
+                    raise RuntimeError("Successful network scan has no persisted evidence ID")
+                snapshot = conn.execute(
+                    "SELECT last_confirmed FROM observation WHERE id=?",
+                    (evidence_id,),
+                ).fetchone()
+                if snapshot is None:
+                    raise RuntimeError("Network scan evidence disappeared before reconciliation")
+
+                desired_service_ids: set[int] = set()
                 for port_item in port_results:
-                    if not isinstance(port_item, dict):
-                        continue
                     host = str(port_item.get("host") or ip_row["value"])
                     protocol = str(port_item.get("protocol") or "tcp").lower()
                     try:
+                        parsed_host = ipaddress.ip_address(host)
                         port = int(port_item.get("port"))
-                        if (
-                            ipaddress.ip_address(host) != ipaddress.ip_address(str(ip_row["value"]))
-                            or protocol != "tcp" or not 1 <= port <= 65535
-                        ):
-                            continue
-                    except (TypeError, ValueError):
+                    except (TypeError, ValueError) as exc:
+                        raise ValueError("Network scanner returned an invalid host or port") from exc
+                    if parsed_host != ipaddress.ip_address(str(ip_row["value"])):
                         continue
-                    address = ipaddress.ip_address(host)
-                    service_host = f"[{address}]" if address.version == 6 else str(address)
+                    if protocol != "tcp":
+                        continue
+                    if not 1 <= port <= 65535:
+                        raise ValueError("Network scanner returned an invalid TCP port")
+                    service_host = f"[{parsed_host}]" if parsed_host.version == 6 else str(parsed_host)
                     service_value = f"tcp://{service_host}:{port}"
                     service_id, created = _insert_asset(
                         conn, org_id, "service", service_value, scope.CANDIDATE
                     )
                     if created:
                         total_stats["assets_new"] += 1
-                    store.edge(
-                        conn, int(ip_row["id"]), service_id, "exposes_service",
-                        confidence=1.0,
-                    )
+                    desired_service_ids.add(int(service_id))
+
+                # This relation is authoritative only for a successfully
+                # completed scan of this exact VERIFIED IP. An exception or
+                # malformed result exits before reconciliation, preserving
+                # the previous graph state.
+                changes = store.reconcile_edges(
+                    conn, int(ip_row["id"]), "exposes_service",
+                    desired_service_ids, obs_ids=[evidence_id],
+                    observed_at=float(snapshot["last_confirmed"]),
+                )
+                total_stats["service_edges_added"] = (
+                    total_stats.get("service_edges_added", 0) + len(changes["added"])
+                )
+                total_stats["service_edges_removed"] = (
+                    total_stats.get("service_edges_removed", 0) + len(changes["removed"])
+                )
             except Exception as exc:
                 total_stats["source_errors"].append({
                     "source": "network_scan",
