@@ -19,7 +19,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from .. import ai_advanced, ai_analyst, config, db, diff, exclusions, graph, jobs, risk_engine, scope, sources, store
+from .. import ai_advanced, ai_analyst, baseline, config, db, diff, exclusions, graph, jobs, risk_engine, scope, sources, store
 
 
 class OrganizationCreate(BaseModel):
@@ -66,6 +66,10 @@ class ScanCreate(BaseModel):
 class MonitoringScheduleCreate(BaseModel):
     cadence_tier: str = "standard"
     mode: str = "passive"
+
+
+class BaselineModelCreate(BaseModel):
+    window_days: int = Field(default=14, ge=7, le=14)
 
 
 class ExclusionCreate(BaseModel):
@@ -1450,6 +1454,29 @@ def create_app() -> FastAPI:
         _org_or_404(connection, org_id)
         events = diff.compute(connection, org_id, time.time() - hours * 3600)
         return {"events": events, "count": len(events)}
+
+    @app.get("/api/orgs/{org_id}/baseline/model")
+    def get_statistical_baseline(org_id: int, connection=Depends(get_db)):
+        _org_or_404(connection, org_id)
+        snapshot = baseline.latest_snapshot(connection, org_id)
+        if snapshot is None:
+            return {"initialized": False, "status": "not_initialized", "snapshot": None}
+        return {"initialized": True, "status": snapshot["status"], "snapshot": snapshot}
+
+    @app.post("/api/orgs/{org_id}/baseline/model", status_code=201)
+    def create_statistical_baseline(
+        org_id: int,
+        payload: BaselineModelCreate,
+        connection=Depends(get_db),
+    ):
+        _org_or_404(connection, org_id)
+        try:
+            snapshot = baseline.capture_snapshot(
+                connection, org_id, window_days=payload.window_days
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return {"initialized": True, "status": snapshot["status"], "snapshot": snapshot}
 
     @app.post("/api/orgs/{org_id}/baseline")
     def set_baseline(org_id: int, connection=Depends(get_db)):
