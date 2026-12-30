@@ -31,18 +31,31 @@ def _asset_id_list(asset_ids: Any) -> list[int]:
     return sorted(result)
 
 
-def _source_declares_authoritative_absence(conn, source: str) -> bool:
+def _source_authoritative_negative_proofs(conn, source: str) -> frozenset[str]:
     row = conn.execute(
         "SELECT meta_json FROM source_registry WHERE LOWER(name)=?",
         (source,),
     ).fetchone()
     if row is None:
-        return False
+        return frozenset()
     try:
         metadata = json.loads(row["meta_json"] or "{}")
     except (TypeError, ValueError, json.JSONDecodeError):
-        return False
-    return isinstance(metadata, dict) and metadata.get("absence_authoritative") is True
+        return frozenset()
+    if not isinstance(metadata, dict) or metadata.get("absence_authoritative") is not True:
+        return frozenset()
+    values = metadata.get("negative_proof_classes")
+    if not isinstance(values, list):
+        return frozenset()
+    return frozenset(
+        str(value).strip().lower()
+        for value in values
+        if isinstance(value, str) and str(value).strip()
+    )
+
+
+def _source_declares_authoritative_absence(conn, source: str) -> bool:
+    return bool(_source_authoritative_negative_proofs(conn, source))
 
 
 def _asset_result_proofs(
@@ -160,6 +173,15 @@ def record_source_evaluation(
         raise ValueError("every scoped asset must belong to the scan organization")
     if absence_authoritative:
         asset_results = _asset_result_proofs(ids, details)
+        allowed_proofs = _source_authoritative_negative_proofs(conn, source_name)
+        for asset_result in asset_results.values():
+            if (
+                asset_result["outcome"] == "negative"
+                and asset_result["negative_proof"] not in allowed_proofs
+            ):
+                raise ValueError(
+                    "negative_proof is not declared by the source registry"
+                )
         details = {**(details or {}), "asset_results": asset_results}
 
     now = time.time()
@@ -286,6 +308,11 @@ def evaluate_absence_authority(
         negative_proof = str(asset_result.get("negative_proof") or "").strip()
         if not negative_proof:
             decision["reason"] = "negative result has no explicit proof marker"
+            return decision
+        if negative_proof not in _source_authoritative_negative_proofs(
+            conn, source_name
+        ):
+            decision["reason"] = "negative proof class is not declared by the source registry"
             return decision
         decision["authorized"] = True
         decision["negative_proof"] = negative_proof
