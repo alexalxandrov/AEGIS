@@ -676,7 +676,6 @@ def _run_source_checks(
                         if not ip:
                             continue
                         try:
-                            import ipaddress
                             parsed_ip = ipaddress.ip_address(str(ip).strip())
                         except ValueError:
                             continue
