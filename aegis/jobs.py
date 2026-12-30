@@ -616,6 +616,62 @@ def _record_source_evaluations(
                     "evaluation_mode": "per_asset_resolver_consensus",
                     "reason": "The exact source scope has no matching per-asset DNS A results.",
                 }
+        elif scope_key == "email_policy":
+            raw_results = source_asset_results.get(dataset_key)
+            expected = {str(value) for value in asset_ids}
+            if isinstance(raw_results, dict) and set(raw_results) == expected:
+                per_asset_policy_results = {
+                    str(asset_id): {
+                        policy: raw_results[str(asset_id)][policy]
+                        for policy in ("spf", "dmarc")
+                    }
+                    for asset_id in asset_ids
+                    if isinstance(raw_results.get(str(asset_id)), dict)
+                    and all(
+                        isinstance(raw_results[str(asset_id)].get(policy), dict)
+                        and isinstance(
+                            raw_results[str(asset_id)][policy].get("coverage_complete"),
+                            bool,
+                        )
+                        and raw_results[str(asset_id)][policy].get("outcome")
+                            in {"positive", "negative", "unknown"}
+                        for policy in ("spf", "dmarc")
+                    )
+                }
+                if set(per_asset_policy_results) == expected:
+                    details = {
+                        "collector": "aegis.runner.run_org",
+                        "scope_key": scope_key,
+                        "evaluation_mode": "per_asset_policy_resolver_consensus",
+                        # This is retained for audit only. Email-policy closure
+                        # remains disabled until an exact registry proof contract
+                        # and a lifecycle policy exist for each rule identity.
+                        "coverage_certified": False,
+                        "absence_authority": False,
+                        "policy_results": per_asset_policy_results,
+                        "reason": (
+                            "Per-policy SPF/DMARC resolver evaluations are retained "
+                            "for audit; automatic absence authority is not enabled."
+                        ),
+                    }
+                else:
+                    details = {
+                        **details,
+                        "evaluation_mode": "per_asset_policy_resolver_consensus",
+                        "reason": (
+                            "The email-policy result map is missing SPF/DMARC "
+                            "evaluation metadata for one or more scoped assets."
+                        ),
+                    }
+            else:
+                details = {
+                    **details,
+                    "evaluation_mode": "per_asset_policy_resolver_consensus",
+                    "reason": (
+                        "The exact source scope has no matching per-asset "
+                        "email-policy results."
+                    ),
+                }
         try:
             evaluation_id = record_source_evaluation(
                 c,
