@@ -212,4 +212,4 @@ Branch `aegis/temporal-asset-lifecycle` extends the temporal graph from edge-onl
 - Legacy assets are imported with precision labels. For an asset already marked `is_alive=0`, the exact disappearance timestamp is unknown and only a current-state snapshot is recorded at backfill time.
 - Positive test coverage includes as-of nodes and attributes, edge closure/re-add, stale event rejection, reappearance without stale-edge resurrection, operator retirement, API snapshots and legacy precision.
 
-Not yet covered: expiry-driven edge reconciliation, arbitrary interval graph diffs, cursor pagination and precise historical node states before event tracking existed. Missing/failed source results are explicitly not treated as disappearance.
+Not yet covered: expiry-driven/source-authoritative edge reconciliation, complete as-of reconstruction of observations/findings and precise historical node states before event tracking existed. Arbitrary interval asset/edge diffs now use keyset cursor pagination via `GET /api/orgs/{org_id}/graph/diff`. Missing/failed source results are explicitly not treated as disappearance.
