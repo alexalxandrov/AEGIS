@@ -1072,6 +1072,7 @@ def run_org(
                     total_stats["nvd_cached"] += 1
                     continue
 
+                source_asset_ids.setdefault("nvd", []).append(int(cpe_row["id"]))
                 try:
                     result = collectors.cpe_vulnerabilities(cpe_row["value"])
                     for error in getattr(result, "source_errors", []) or []:
@@ -1156,6 +1157,7 @@ def run_org(
         if not cve_rows:
             total_stats.setdefault("source_skipped", []).append("vuln_intel")
         elif due_rows:
+            source_asset_ids["vuln_intel"] = sorted(int(row["id"]) for row in due_rows)
             try:
                 result = collectors.vulnerability_enrichment([row["value"] for row in due_rows])
                 for error in getattr(result, "source_errors", []) or []:
@@ -1208,6 +1210,7 @@ def run_org(
         if not package_rows:
             total_stats.setdefault("source_skipped", []).append("osv_packages")
         elif due_packages:
+            source_asset_ids["osv_packages"] = sorted(int(row["id"]) for row in due_packages)
             try:
                 result = collectors.osv_package_vulnerabilities(
                     [row["value"] for row in due_packages]
