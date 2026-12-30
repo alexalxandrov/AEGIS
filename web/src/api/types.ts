@@ -207,6 +207,21 @@ export interface MonitoringSchedule {
   sources?: string[];
 }
 
+export interface SourceEvaluation {
+  id: number;
+  run_id: number;
+  org_id: number;
+  source: string;
+  dataset_key: string;
+  asset_ids: number[];
+  status: string;
+  coverage_complete: boolean;
+  absence_authoritative: boolean;
+  started?: number;
+  finished?: number;
+  details?: Record<string, unknown>;
+}
+
 export interface ScanRun {
   id: number;
   org_id: number;
@@ -222,6 +237,7 @@ export interface ScanRun {
   sources?: string[];
   stats?: Record<string, unknown>;
   tasks?: ScanTask[];
+  source_evaluations?: SourceEvaluation[];
   cancel_requested?: number;
 }
 
