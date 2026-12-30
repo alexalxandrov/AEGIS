@@ -145,6 +145,7 @@ Roadmap v3 разбивает прежние 11 крупных фаз на 18 н
 - [ ] Формализовать правила преобразования change events в findings, включая suppression/deduplication.
 - [ ] Разделить факты, предупреждения, гипотезы и диагностические ошибки источника.
 - [ ] Определить finding identity, recurrence, reopen, stale и expiry.
+- [x] Добавить append-only finding event history для created/state_changed/reopened/evidence_updated/note_updated и read-only history API; legacy rows помечать только snapshot-ом на момент backfill.
 - [ ] Сделать каждое finding traceable к asset, observations, source и rule version.
 - [ ] Добавить тесты false positive, duplicate event, disappeared evidence и повторного возникновения условия.
 - [ ] Не превращать недоступность источника в finding о состоянии цели.
