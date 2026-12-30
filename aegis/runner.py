@@ -659,6 +659,44 @@ def _run_source_checks(
         except Exception:
             source_failed("dns", RuntimeError("DNS resolver failure"), f"Passive DNS resolution failed for {value}")
 
+    # AAAA is evaluated as a separate exact RRset; it never reuses the A proof.
+    if _source_enabled(enabled_sources, "dns"):
+        try:
+            resolvers = tuple(getattr(config, "DNS_RESOLVERS", ()))
+            dns_result = cached_dns(value, "AAAA", resolvers)
+            record_source_scope("dns_AAAA_authority")
+            dns_cache_info = _dns_cache_info(value, "AAAA", resolvers)
+            dns_evaluation = classify_dns_rrset_result(
+                dns_result, cache_info=dns_cache_info
+            )
+            dns_aaaa_values = []
+            for candidate in dns_result.get("values", []):
+                try:
+                    address = ipaddress.ip_address(str(candidate).strip())
+                except ValueError:
+                    continue
+                if address.version == 6:
+                    dns_aaaa_values.append(str(address))
+            stats["source_asset_results"].setdefault(
+                "domain_dns_AAAA_rrset", {}
+            )[str(int(asset_id))] = {
+                **dns_evaluation,
+                "values": sorted(set(dns_aaaa_values)),
+                "observed_at": dns_cache_info.get("observed_at"),
+                "cache_age_seconds": dns_cache_info.get("cache_age_seconds"),
+            }
+            for ip in dns_aaaa_values:
+                ip_asset_id, is_new = _insert_asset(
+                    conn, org_id, "ip", ip, scope="THIRD_PARTY"
+                )
+                if is_new:
+                    stats["assets_new"] += 1
+                if _observe(conn, asset_id, "dns_AAAA", ip, ip):
+                    stats["obs_new"] += 1
+                store.edge(conn, asset_id, ip_asset_id, "resolves_to")
+        except Exception:
+            source_failed("dns", RuntimeError("DNS AAAA resolver failure"), f"Passive DNS AAAA resolution failed for {value}")
+
     # Optional passive DNS record collection. A/AAAA values become IP assets;
     # all other record types remain observations on the queried domain.
     if dns_fn and _source_enabled(enabled_sources, "dns"):
