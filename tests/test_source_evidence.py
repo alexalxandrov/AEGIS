@@ -554,3 +554,45 @@ def test_runner_source_evaluation_is_not_created_without_an_exact_asset_scope():
         ).fetchone()[0] == 0
     finally:
         connection.close()
+
+
+def test_local_ip_enrichment_evaluation_uses_exact_asset_scope_and_no_authority():
+    connection, org_id, first_asset, second_asset = _fixture()
+    try:
+        run_id = _run(
+            connection, org_id, status="done", source="local_ip2asn"
+        )
+        result = jobs._record_source_evaluations(
+            connection, run_id, {"local_ip2asn": [first_asset]}
+        )
+        assert len(result["recorded"]) == 1
+        row = connection.execute(
+            """SELECT source,dataset_key,asset_ids_json,status,
+                      coverage_complete,absence_authoritative
+               FROM source_evaluation WHERE id=?""",
+            (result["recorded"][0]["id"],),
+        ).fetchone()
+        assert row["source"] == "local_ip2asn"
+        assert row["dataset_key"] == "ip_asn_metadata"
+        assert json.loads(row["asset_ids_json"]) == [first_asset]
+        assert row["status"] == "done"
+        assert row["coverage_complete"] == 0
+        assert row["absence_authoritative"] == 0
+
+        decision = evaluate_absence_authority(
+            connection,
+            asset_id=first_asset,
+            source="local_ip2asn",
+            dataset_key="ip_asn_metadata",
+        )
+        assert decision["authorized"] is False
+        assert decision["evaluation_id"] == result["recorded"][0]["id"]
+        wrong_asset = evaluate_absence_authority(
+            connection,
+            asset_id=second_asset,
+            source="local_ip2asn",
+            dataset_key="ip_asn_metadata",
+        )
+        assert wrong_asset["evaluation_id"] is None
+    finally:
+        connection.close()
