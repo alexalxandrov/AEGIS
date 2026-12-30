@@ -23,7 +23,7 @@ def _connection():
         (json.dumps({
             "fixture": "example.com",
             "absence_authoritative": True,
-            "absence_authoritative_datasets": ["domain_domain_dns_AAAA_rrset"],
+            "absence_authoritative_datasets": ["domain_dns_AAAA_rrset"],
             "negative_proof_classes": [
                 "nxdomain_consensus", "nodata_consensus"
             ],
@@ -97,7 +97,7 @@ def _record_dns_run(
         connection,
         run_id=run_id,
         source="dns",
-        dataset_key="domain_domain_dns_AAAA_rrset",
+        dataset_key="domain_dns_AAAA_rrset",
         asset_ids=[asset_id],
         status="done",
         coverage_complete=coverage_complete,
@@ -211,7 +211,7 @@ def test_dns_aaaa_findings_are_not_resolved_by_cached_negative_or_failed_source(
             connection,
             run_id=int(failed_run),
             source="dns",
-            dataset_key="domain_domain_dns_AAAA_rrset",
+            dataset_key="domain_dns_AAAA_rrset",
             asset_ids=[asset_id],
             status="failed",
             coverage_complete=False,
