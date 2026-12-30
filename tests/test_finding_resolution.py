@@ -311,6 +311,49 @@ def test_fresh_positive_dns_a_consensus_reopens_the_same_auto_resolved_finding()
         connection.close()
 
 
+
+def test_mutated_scan_or_task_timestamp_invalidates_dns_a_closure_authority():
+    connection, org_id, asset_id = _fixture()
+    try:
+        finding_id, _ = _dns_a_finding(connection, org_id, asset_id, "192.0.2.91")
+        evaluation_id = _record_dns_a_evaluation(
+            connection, org_id, asset_id
+        )
+        row = connection.execute(
+            "SELECT run_id FROM source_evaluation WHERE id=?", (evaluation_id,)
+        ).fetchone()
+        connection.execute(
+            "UPDATE scan_task SET finished=finished+3 WHERE run_id=? AND source='dns'",
+            (row["run_id"],),
+        )
+        result = apply_dns_a_lifecycle_policy(connection, evaluation_id)
+        state = connection.execute(
+            "SELECT state FROM finding WHERE id=?", (finding_id,)
+        ).fetchone()["state"]
+        assert result["applied"] is False
+        assert result["resolved_finding_ids"] == []
+        assert state == "open"
+
+        connection.execute(
+            "UPDATE scan_task SET finished=finished-3 WHERE run_id=? AND source='dns'",
+            (row["run_id"],),
+        )
+        connection.execute(
+            "UPDATE scan_run SET status='partial' WHERE id=?",
+            (row["run_id"],),
+        )
+        result = apply_dns_a_lifecycle_policy(connection, evaluation_id)
+        state = connection.execute(
+            "SELECT state FROM finding WHERE id=?", (finding_id,)
+        ).fetchone()["state"]
+        assert result["applied"] is False
+        assert result["resolved_finding_ids"] == []
+        assert state == "open"
+    finally:
+        connection.close()
+
+
+
 def test_manual_resolved_finding_is_not_reopened_by_positive_dns_result():
     connection, org_id, asset_id = _fixture()
     try:
