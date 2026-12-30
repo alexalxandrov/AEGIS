@@ -4,7 +4,7 @@ import json
 import time
 
 from aegis import db, diff, store
-from aegis.source_evidence import apply_dns_aaaaaaa_lifecycle_policy, record_source_evaluation
+from aegis.source_evidence import apply_dns_aaaa_lifecycle_policy, record_source_evaluation
 from aegis.sources import ensure_registry
 
 
@@ -23,7 +23,7 @@ def _connection():
         (json.dumps({
             "fixture": "example.com",
             "absence_authoritative": True,
-            "absence_authoritative_datasets": ["domain_dns_AAAAAAA_rrset"],
+            "absence_authoritative_datasets": ["domain_domain_dns_AAAA_rrset"],
             "negative_proof_classes": [
                 "nxdomain_consensus", "nodata_consensus"
             ],
@@ -44,7 +44,7 @@ def _connection():
         "asset_id": asset_id,
         "kind": "DNS_AAAA_PRESENT",
         "severity": "info",
-        "text": "lifecycle6.example: active AAAAAAA record 2001:db8::10",
+        "text": "lifecycle6.example: active AAAA record 2001:db8::10",
         "obs": [observation_id],
         "identity": {"rrtype": "AAAA", "value": "2001:db8::10"},
     }])
@@ -97,7 +97,7 @@ def _record_dns_run(
         connection,
         run_id=run_id,
         source="dns",
-        dataset_key="domain_dns_AAAAAAA_rrset",
+        dataset_key="domain_domain_dns_AAAA_rrset",
         asset_ids=[asset_id],
         status="done",
         coverage_complete=coverage_complete,
@@ -109,7 +109,7 @@ def _record_dns_run(
     return evaluation_id
 
 
-def test_dns_aaaaaaa_finding_resolves_only_on_authoritative_negative_and_reopens_on_positive():
+def test_dns_aaaa_finding_resolves_only_on_authoritative_negative_and_reopens_on_positive():
     connection, org_id, asset_id, observation_id, finding_id = _connection()
     try:
         negative_evaluation = _record_dns_run(
@@ -117,7 +117,7 @@ def test_dns_aaaaaaa_finding_resolves_only_on_authoritative_negative_and_reopens
             started=200, finished=201,
             outcome="negative", negative_proof="nodata_consensus",
         )
-        negative = apply_dns_aaaaaaa_lifecycle_policy(connection, negative_evaluation)
+        negative = apply_dns_aaaa_lifecycle_policy(connection, negative_evaluation)
         assert negative["applied"] is True
         assert negative["resolved_finding_ids"] == [finding_id]
         assert negative["reopened_finding_ids"] == []
@@ -144,7 +144,7 @@ def test_dns_aaaaaaa_finding_resolves_only_on_authoritative_negative_and_reopens
             connection, org_id, asset_id,
             started=300, finished=301, outcome="positive",
         )
-        positive = apply_dns_aaaaaaa_lifecycle_policy(connection, positive_evaluation)
+        positive = apply_dns_aaaa_lifecycle_policy(connection, positive_evaluation)
         assert positive["applied"] is True
         assert positive["resolved_finding_ids"] == []
         assert positive["reopened_finding_ids"] == [finding_id]
@@ -180,7 +180,7 @@ def test_dns_aaaaaaa_finding_resolves_only_on_authoritative_negative_and_reopens
         connection.close()
 
 
-def test_dns_aaaaaaa_findings_are_not_resolved_by_cached_negative_or_failed_source():
+def test_dns_aaaa_findings_are_not_resolved_by_cached_negative_or_failed_source():
     connection, org_id, asset_id, _observation_id, finding_id = _connection()
     try:
         cached_run = _record_dns_run(
@@ -188,7 +188,7 @@ def test_dns_aaaaaaa_findings_are_not_resolved_by_cached_negative_or_failed_sour
             started=200, finished=201,
             outcome="unknown", cache_hit=True, coverage_complete=False,
         )
-        denied = apply_dns_aaaaaaa_lifecycle_policy(connection, cached_run)
+        denied = apply_dns_aaaa_lifecycle_policy(connection, cached_run)
         assert denied["applied"] is False
         assert connection.execute(
             "SELECT state FROM finding WHERE id=?", (finding_id,)
@@ -211,7 +211,7 @@ def test_dns_aaaaaaa_findings_are_not_resolved_by_cached_negative_or_failed_sour
             connection,
             run_id=int(failed_run),
             source="dns",
-            dataset_key="domain_dns_AAAAAAA_rrset",
+            dataset_key="domain_domain_dns_AAAA_rrset",
             asset_ids=[asset_id],
             status="failed",
             coverage_complete=False,
@@ -220,7 +220,7 @@ def test_dns_aaaaaaa_findings_are_not_resolved_by_cached_negative_or_failed_sour
             started=300,
             finished=301,
         )
-        failed = apply_dns_aaaaaaa_lifecycle_policy(connection, failed_evaluation)
+        failed = apply_dns_aaaa_lifecycle_policy(connection, failed_evaluation)
         assert failed["applied"] is False
         assert connection.execute(
             "SELECT state FROM finding WHERE id=?", (finding_id,)
@@ -242,7 +242,7 @@ def test_replaying_older_dns_aaaaaaa_negative_evaluation_cannot_close_after_newe
             started=300, finished=301,
             outcome="positive",
         )
-        result = apply_dns_aaaaaaa_lifecycle_policy(connection, negative_evaluation)
+        result = apply_dns_aaaa_lifecycle_policy(connection, negative_evaluation)
         assert result["applied"] is True
         assert result["resolved_finding_ids"] == []
         assert result["skipped_findings"] == 1
