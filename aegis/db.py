@@ -17,7 +17,7 @@ from . import config
 from .finding_identity import DEFAULT_RULE_VERSION, finding_identity_key
 from .finding_rules import resolve_classification
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS organization (
@@ -56,7 +56,9 @@ CREATE TABLE IF NOT EXISTS finding (
     note TEXT, is_hypothesis INTEGER NOT NULL DEFAULT 0, proof_class TEXT,
     identity_key TEXT, rule_version TEXT NOT NULL DEFAULT '1',
     occurrence_count INTEGER NOT NULL DEFAULT 1, first_seen REAL, last_seen REAL,
-    classification TEXT NOT NULL DEFAULT 'unclassified'
+    classification TEXT NOT NULL DEFAULT 'unclassified',
+    resolution_source_evaluation_id INTEGER,
+    resolution_proof TEXT
 );
 CREATE TABLE IF NOT EXISTS task (
     id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, payload TEXT,
@@ -390,7 +392,8 @@ def _ensure_finding_event_table(conn: sqlite3.Connection) -> None:
         observed_at REAL NOT NULL,
         event_type TEXT NOT NULL CHECK(event_type IN (
             'created','state_changed','reopened','evidence_updated',
-            'note_updated','details_updated','rule_updated','legacy_snapshot'
+            'note_updated','details_updated','rule_updated','source_resolved',
+            'legacy_snapshot'
         )),
         previous_state TEXT,
         new_state TEXT,
@@ -404,7 +407,9 @@ def _ensure_finding_event_table(conn: sqlite3.Connection) -> None:
         rule_version TEXT NOT NULL DEFAULT '1',
         occurrence_count INTEGER NOT NULL DEFAULT 1,
         classification TEXT NOT NULL DEFAULT 'unclassified',
-        proof_class TEXT
+        proof_class TEXT,
+        source_evaluation_id INTEGER,
+        resolution_proof TEXT
     )"""
     if existing is None:
         conn.execute(new_schema)
@@ -419,6 +424,9 @@ def _ensure_finding_event_table(conn: sqlite3.Connection) -> None:
         or "rule_version TEXT" not in old_sql
         or "classification TEXT" not in old_sql
         or "proof_class TEXT" not in old_sql
+        or "'source_resolved'" not in old_sql
+        or "source_evaluation_id INTEGER" not in old_sql
+        or "resolution_proof TEXT" not in old_sql
     )
     if needs_rebuild:
         for trigger in (
@@ -438,6 +446,7 @@ def _ensure_finding_event_table(conn: sqlite3.Connection) -> None:
             "previous_state", "new_state", "obs_ids", "actor", "note",
             "history_precision", "severity", "text", "identity_key",
             "rule_version", "occurrence_count", "classification", "proof_class",
+            "source_evaluation_id", "resolution_proof",
         ]
         defaults = {
             "obs_ids": "'[]'",
@@ -451,6 +460,8 @@ def _ensure_finding_event_table(conn: sqlite3.Connection) -> None:
             "occurrence_count": "1",
             "classification": "'unclassified'",
             "proof_class": "NULL",
+            "source_evaluation_id": "NULL",
+            "resolution_proof": "NULL",
         }
         select_exprs = [
             name if name in old_columns else defaults.get(name, "NULL")
@@ -472,6 +483,8 @@ def _ensure_finding_event_table(conn: sqlite3.Connection) -> None:
         "occurrence_count": "INTEGER NOT NULL DEFAULT 1",
         "classification": "TEXT NOT NULL DEFAULT 'unclassified'",
         "proof_class": "TEXT",
+        "source_evaluation_id": "INTEGER",
+        "resolution_proof": "TEXT",
     })
 
 
@@ -508,7 +521,8 @@ def _ensure_finding_history(conn: sqlite3.Connection) -> None:
                INSERT INTO finding_event(
                    finding_id,observed_at,event_type,previous_state,new_state,
                    obs_ids,actor,note,history_precision,severity,text,
-                   identity_key,rule_version,occurrence_count,classification,proof_class
+                   identity_key,rule_version,occurrence_count,classification,proof_class,
+                   source_evaluation_id,resolution_proof
                ) VALUES(
                    NEW.id,
                    ((julianday('now') - 2440587.5) * 86400.0),
@@ -521,14 +535,16 @@ def _ensure_finding_history(conn: sqlite3.Connection) -> None:
                         ELSE COALESCE(NEW.classification,'unclassified') END,
                    COALESCE(NEW.proof_class,
                        CASE WHEN NEW.is_hypothesis=1 THEN 'inferred'
-                            ELSE 'unclassified' END)
+                            ELSE 'unclassified' END),
+                   NEW.resolution_source_evaluation_id,NEW.resolution_proof
                );
            END"""
     )
     conn.execute(
         """CREATE TRIGGER trg_finding_event_update
            AFTER UPDATE OF state,obs_ids,note,severity,text,rule_version,
-                           classification,proof_class,is_hypothesis ON finding
+                           classification,proof_class,is_hypothesis,
+                           resolution_source_evaluation_id,resolution_proof ON finding
            WHEN OLD.state IS NOT NEW.state
              OR OLD.obs_ids IS NOT NEW.obs_ids
              OR OLD.note IS NOT NEW.note
@@ -538,15 +554,21 @@ def _ensure_finding_history(conn: sqlite3.Connection) -> None:
              OR OLD.classification IS NOT NEW.classification
              OR OLD.proof_class IS NOT NEW.proof_class
              OR OLD.is_hypothesis IS NOT NEW.is_hypothesis
+             OR OLD.resolution_source_evaluation_id IS NOT NEW.resolution_source_evaluation_id
+             OR OLD.resolution_proof IS NOT NEW.resolution_proof
            BEGIN
                INSERT INTO finding_event(
                    finding_id,observed_at,event_type,previous_state,new_state,
                    obs_ids,actor,note,history_precision,severity,text,
-                   identity_key,rule_version,occurrence_count,classification,proof_class
+                   identity_key,rule_version,occurrence_count,classification,proof_class,
+                   source_evaluation_id,resolution_proof
                ) VALUES(
                    NEW.id,
                    ((julianday('now') - 2440587.5) * 86400.0),
                    CASE
+                       WHEN OLD.state IS NOT NEW.state AND NEW.state='resolved'
+                            AND NEW.resolution_source_evaluation_id IS NOT NULL
+                           THEN 'source_resolved'
                        WHEN OLD.state IS NOT NEW.state AND NEW.state='open'
                             AND COALESCE(NEW.occurrence_count,1)>
                                 COALESCE(OLD.occurrence_count,1)
@@ -572,7 +594,8 @@ def _ensure_finding_history(conn: sqlite3.Connection) -> None:
                         ELSE COALESCE(NEW.classification,'unclassified') END,
                    COALESCE(NEW.proof_class,
                        CASE WHEN NEW.is_hypothesis=1 THEN 'inferred'
-                            ELSE 'unclassified' END)
+                            ELSE 'unclassified' END),
+                   NEW.resolution_source_evaluation_id,NEW.resolution_proof
                );
            END"""
     )
@@ -682,6 +705,8 @@ def migrate(conn: sqlite3.Connection) -> None:
         "occurrence_count": "INTEGER NOT NULL DEFAULT 1",
         "first_seen": "REAL", "last_seen": "REAL",
         "classification": "TEXT NOT NULL DEFAULT 'unclassified'",
+        "resolution_source_evaluation_id": "INTEGER",
+        "resolution_proof": "TEXT",
     })
     _ensure_finding_identity(conn)
     conn.execute(
