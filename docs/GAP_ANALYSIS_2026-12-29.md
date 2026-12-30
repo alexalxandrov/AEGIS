@@ -412,4 +412,13 @@ Email-policy source evaluation remains execution-only and non-authoritative. The
 - Positive SPF/DMARC/DKIM TTL values continue to use actual TXT RRset TTLs. No negative TTL is guessed. DKIM selector enumeration remains bounded and is not a completeness proof.
 - Tests cover resolver agreement/disagreement, missing-vs-unknown classification, TXT TTL extraction, per-asset runner propagation and durable source-evaluation detail preservation.
 
-Remaining: formalize an exact dataset and lifecycle contract for `NO_SPF`/`NO_DMARC` before any automatic resolution; build a complete DKIM selector/negative-proof strategy or keep DKIM non-authoritative. Current snapshots are evidence-quality diagnostics, not closure authority.
+The exact per-policy SPF/DMARC datasets now have narrowly scoped lifecycle policies: a fresh policy-present resolver consensus closes only the matching `NO_SPF`/`NO_DMARC` finding, and a later fresh complete missing-policy consensus reopens only a finding previously closed by that policy's source evaluation. Generic `domain_email_policy` remains execution-only, and DKIM stays non-authoritative because its selector list is bounded.
+## 33. Exact SPF and DMARC finding lifecycle
+
+- Split source-evaluation contracts now exist for `domain_email_spf` and `domain_email_dmarc`; the registry explicitly allowlists only those datasets and their corresponding policy-present proof classes.
+- A fresh agreeing TXT resolver consensus that confirms SPF/DMARC presence resolves only the matching open/baseline `NO_SPF` or `NO_DMARC` finding with exact same-asset evidence. The event records `source_resolved`, source-evaluation ID and proof marker.
+- A later fresh and complete TXT consensus that confirms the relevant policy is missing reopens only the same identity if its previous resolution provenance points to a valid matching email-policy evaluation. It increments recurrence and preserves the prior proof in the append-only event history.
+- `diff.save()` is prevented from reopening source-resolved email findings solely because observation IDs changed; exact policy lifecycle validation owns that state transition.
+- The aggregate email-policy ledger row remains non-authoritative. Partial/failed tasks, resolver disagreement, timeout, cached data, fewer than two resolvers, manual resolution without source provenance, accepted and false-positive states cannot close/reopen automatically.
+
+DKIM remains non-authoritative because the configured selector list is bounded; this lifecycle applies only to the separately evaluated SPF and DMARC records.
