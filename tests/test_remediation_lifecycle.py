@@ -162,6 +162,12 @@ def _verification_fixture(tmp_path, *, resolution_run_matches=True, authoritativ
            VALUES(1,'passive','done','complete','["dns"]',?,?)""",
         (now, now),
     ).lastrowid
+    task_payload = {
+        "mode": "passive",
+        "remediation_id": None,
+        "revalidation_finding_id": None,
+        "asset_ids": [asset_id],
+    }
     source_run_id = run_id if resolution_run_matches else run_id + 100
     evaluation_id = connection.execute(
         """INSERT INTO source_evaluation(
@@ -196,6 +202,12 @@ def _verification_fixture(tmp_path, *, resolution_run_matches=True, authoritativ
            ) VALUES(1,?,'Remove obsolete DNS record','verification_pending',?,?,?)""",
         (finding_id, now, now, run_id),
     ).lastrowid
+    task_payload["remediation_id"] = int(remediation_id)
+    task_payload["revalidation_finding_id"] = int(finding_id)
+    connection.execute(
+        "INSERT INTO task(kind,payload,status,run_id,created) VALUES('scan',?,'done',?,?)",
+        (json.dumps(task_payload), run_id, now),
+    )
     connection.commit()
     return connection, int(remediation_id), int(finding_id), int(run_id), int(evaluation_id)
 
