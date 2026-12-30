@@ -19,20 +19,23 @@ def upsert_asset(
     history = Graph(c)
     if r:
         was_alive = bool(r["is_alive"])
+        if not was_alive:
+            recorded = history.record_asset_event(
+                r["id"], "reappeared", observed_at=t,
+                reason="Asset observed again after a recorded disappearance",
+            )
+            if not recorded:
+                return r["id"], False
+        else:
+            history.record_asset_event(
+                r["id"], "observed", observed_at=t,
+                reason="Asset positively observed by a collector",
+            )
         c.execute(
-            """UPDATE asset SET last_seen=?,is_alive=1,
+            """UPDATE asset SET last_seen=MAX(COALESCE(last_seen,0),?),is_alive=1,
                existence_conf=MAX(existence_conf,?),
                attribution_conf=MAX(attribution_conf,?) WHERE id=?""",
             (t, existence, attribution, r["id"]),
-        )
-        history.record_asset_event(
-            r["id"],
-            "reappeared" if not was_alive else "observed",
-            observed_at=t,
-            reason=(
-                "Asset observed again after a recorded disappearance"
-                if not was_alive else "Asset positively observed by a collector"
-            ),
         )
         return r["id"], False
     cur = c.execute(
@@ -61,10 +64,11 @@ def _mark_asset_inactive(
     timestamp = now() if observed_at is None else float(observed_at)
     from .graph import Graph
     history = Graph(c)
-    history.record_asset_event(
+    if not history.record_asset_event(
         int(asset_id), event_type, observed_at=timestamp,
         reason=reason or "Asset marked inactive by an authoritative decision",
-    )
+    ):
+        return False
     related_edges = c.execute(
         "SELECT src,dst,rel FROM edge WHERE src=? OR dst=?",
         (int(asset_id), int(asset_id)),
