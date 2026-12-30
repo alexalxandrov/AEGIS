@@ -110,6 +110,14 @@ def record_source_evaluation(
         raise ValueError("source task does not exist for this scan run")
     if str(source_task["status"] or "").lower() != status_value:
         raise ValueError("source evaluation status must match the persisted scan_task status")
+    if source_task["finished"] is None:
+        raise ValueError("source task must have a persisted terminal timestamp")
+    task_started = float(source_task["started"] or run["started"] or now)
+    task_finished = float(source_task["finished"])
+    if started is not None and abs(float(started) - task_started) > 0.001:
+        raise ValueError("source evaluation start time must match the persisted scan_task")
+    if finished is not None and abs(float(finished) - task_finished) > 0.001:
+        raise ValueError("source evaluation finish time must match the persisted scan_task")
     placeholders = ",".join("?" for _ in ids)
     asset_count = conn.execute(
         f"SELECT COUNT(*) FROM asset WHERE org_id=? AND id IN ({placeholders})",
@@ -119,8 +127,8 @@ def record_source_evaluation(
         raise ValueError("every scoped asset must belong to the scan organization")
 
     now = time.time()
-    start_at = float(started if started is not None else (run["started"] or now))
-    finish_at = float(finished if finished is not None else now)
+    start_at = task_started
+    finish_at = task_finished
     if finish_at < start_at:
         raise ValueError("finished cannot precede started")
     if details is not None and not isinstance(details, dict):
