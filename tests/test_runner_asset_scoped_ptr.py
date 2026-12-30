@@ -158,3 +158,33 @@ def test_active_domain_source_scopes_are_recorded_only_after_scope_gate():
         }
     finally:
         connection.close()
+
+
+def test_public_feed_correlation_returns_only_the_selected_ip_scope():
+    connection = db.connect(":memory:")
+    try:
+        connection.execute(
+            "INSERT INTO organization(id,name,created) VALUES(1,'Public feed scope test',1)"
+        )
+        selected_ip_id, _ = db.insert_asset(
+            connection, 1, "ip", "8.8.8.8", scope.CANDIDATE
+        )
+        db.insert_asset(
+            connection, 1, "ip", "1.1.1.1", scope.CANDIDATE
+        )
+        connection.commit()
+
+        with patch(
+            "aegis.runner.collectors.public_feed_matches", return_value=[]
+        ):
+            stats = runner.run_org(
+                connection,
+                "Public feed scope test",
+                real_sources=True,
+                enabled_sources={"public_feeds"},
+                asset_ids=[selected_ip_id],
+            )
+
+        assert stats["source_asset_ids"]["public_feeds"] == [selected_ip_id]
+    finally:
+        connection.close()
