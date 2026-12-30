@@ -48,7 +48,7 @@ class Graph:
                 asset_id INTEGER NOT NULL,
                 observed_at REAL NOT NULL,
                 event_type TEXT NOT NULL CHECK(
-                    event_type IN ('created','disappeared','reappeared')
+                    event_type IN ('created','observed','disappeared','reappeared','retired')
                 ),
                 active INTEGER NOT NULL CHECK(active IN (0,1)),
                 reason TEXT,
@@ -143,7 +143,10 @@ class Graph:
         Returns False when the requested active state is already the latest
         recorded state. By default, the caller owns the surrounding transaction.
         """
-        states = {"created": 1, "reappeared": 1, "disappeared": 0}
+        states = {
+            "created": 1, "observed": 1, "reappeared": 1,
+            "disappeared": 0, "retired": 0,
+        }
         if event_type not in states:
             raise ValueError(f"Unsupported asset lifecycle event: {event_type}")
         active = states[event_type]
@@ -153,8 +156,16 @@ class Graph:
                WHERE asset_id=? ORDER BY observed_at DESC,id DESC LIMIT 1""",
             (int(asset_id),),
         ).fetchone()
-        if latest is not None and int(latest["active"]) == active:
-            return False
+        if latest is not None:
+            if event_type != "observed" and int(latest["active"]) == active:
+                return False
+            if (
+                event_type == "observed"
+                and int(latest["active"]) == 1
+                and float(latest["observed_at"]) == timestamp
+                and latest["event_type"] == "observed"
+            ):
+                return False
         changed = self.conn.execute(
             """INSERT INTO graph_asset_event(
                    asset_id,observed_at,event_type,active,reason,history_precision
