@@ -40,8 +40,9 @@ class PassiveCollectorPipelineTests(unittest.TestCase):
         with patch("aegis.collectors.certificate_names", side_effect=ct_names), \
              patch("aegis.collectors.dns_records", side_effect=dns_records), \
              patch("aegis.runner.cached_dns", return_value={"values": ["192.0.2.10"]}), \
-             patch("aegis.runner._dns_cache_info", return_value={\
-                 "cache_hit": False, "cache_age_seconds": 0.0, "observed_at": 100.0\
+             patch("aegis.runner._dns_cache_info", return_value={
+                 "cache_hit": False, "cache_age_seconds": 0.0,
+                 "observed_at": 100.0,
              }), \
              patch("aegis.runner.email_tentacle.check", return_value={
                  "spf": "v=spf1 -all", "dmarc": "v=DMARC1; p=reject", "dkim": []
