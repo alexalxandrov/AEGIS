@@ -20,23 +20,45 @@ class Email(Tentacle):
             for value in result.get("values", []):
                 normalized = value.strip('"')
                 if normalized.lower().startswith(prefix):
-                    return normalized
+                    return normalized, result.get("ttl")
             errors = result.get("errors") or {}
             # A timeout, NXDOMAIN or resolver failure is not evidence that a
             # policy is absent. Only a completed TXT lookup can prove absence.
             if any(error != "no_answer" for error in errors.values()):
-                return {"status": "unknown", "errors": errors}
-            return {"status": "missing"}
+                return {"status": "unknown", "errors": errors}, None
+            return {"status": "missing"}, None
 
-        out = {
-            "spf": policy_record(name, "v=spf1"),
-            "dmarc": policy_record("_dmarc." + name, "v=dmarc1"),
-            "dkim": [],
+        spf, spf_ttl = policy_record(name, "v=spf1")
+        dmarc, dmarc_ttl = policy_record("_dmarc." + name, "v=dmarc1")
+        dkim = []
+        dkim_ttls = []
+        for selector in DKIM_SELECTORS:
+            result = dnsmod.resolve(
+                f"{selector}._domainkey.{name}", "TXT", config.DNS_RESOLVERS
+            )
+            if result.get("values"):
+                dkim.append(selector)
+                dkim_ttls.append(result.get("ttl"))
+
+        # These are real TXT RRset TTLs. If any positive selector answer lacks
+        # a trustworthy TTL, freshness for the aggregate DKIM observation is
+        # unknown rather than guessed. Negative lookups do not get a synthetic
+        # expiry because the resolver path has no SOA-derived negative TTL.
+        dkim_ttl = (
+            min(dkim_ttls)
+            if dkim_ttls and all(value is not None for value in dkim_ttls)
+            else None
+        )
+        return {
+            "spf": spf,
+            "dmarc": dmarc,
+            "dkim": dkim,
+            "_ttls": {
+                "spf": spf_ttl,
+                "dmarc": dmarc_ttl,
+                "dkim": dkim_ttl,
+            },
         }
-        for sel in DKIM_SELECTORS:
-            if dnsmod.resolve(f"{sel}._domainkey.{name}", "TXT", config.DNS_RESOLVERS).get("values"):
-                out["dkim"].append(sel)
-        return out
 
 # Compatibility shim for the original module‑level ``check`` function.
 def check(*args, **kwargs):  # pragma: no cover
