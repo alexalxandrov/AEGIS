@@ -44,6 +44,60 @@ export interface Observation {
   created?: number;
 }
 
+export interface FindingEvidenceRef {
+  id: number;
+  source: string;
+  key: string;
+  first_seen?: number | null;
+  last_confirmed?: number | null;
+  ttl?: number | null;
+  expires_at?: number | null;
+  freshness?: "fresh" | "expired" | "unknown" | string;
+}
+
+export interface FindingHistoryEvent {
+  id: number;
+  finding_id: number;
+  observed_at: number;
+  event_type: string;
+  previous_state?: string | null;
+  new_state?: string | null;
+  obs_ids: number[] | string;
+  evidence_obs_ids?: number[];
+  evidence_refs?: FindingEvidenceRef[];
+  severity?: string | null;
+  text?: string | null;
+  note?: string | null;
+  identity_key?: string | null;
+  rule_version?: string;
+  occurrence_count?: number;
+  classification?: "fact" | "warning" | "hypothesis" | "unclassified" | string;
+  proof_class?: string;
+}
+
+export interface FindingHistoryPage {
+  finding_id: number;
+  items: FindingHistoryEvent[];
+  limit: number;
+  order?: "asc" | "desc";
+  has_more: boolean;
+  next_after_id?: number | null;
+  next_before_id?: number | null;
+}
+
+export interface FindingRevalidationResult {
+  finding_id: number;
+  run_id: number;
+  asset_id: number;
+  status: string;
+  mode: "passive" | string;
+  sources: string[];
+  unsupported_sources: string[];
+  already_queued: boolean;
+  active_scans_started: false;
+  lifecycle_note?: string;
+}
+
 export interface Finding {
   id: number;
   asset_id: number;
@@ -59,6 +113,26 @@ export interface Finding {
   org_id?: number;
   observations?: Observation[];
   risk?: RiskAssessment;
+  classification?: "fact" | "warning" | "hypothesis" | "unclassified" | string;
+  proof_class?: string;
+  is_hypothesis?: boolean | number;
+  rule_version?: string;
+  identity_key?: string | null;
+  occurrence_count?: number;
+  first_seen?: number | null;
+  last_seen?: number | null;
+  evidence_count?: number;
+  evidence_ids_total?: number;
+  evidence_obs_ids?: number[];
+  evidence_sources?: string[];
+  evidence_refs?: FindingEvidenceRef[];
+  evidence_refs_truncated?: boolean;
+  evidence_refs_complete?: boolean;
+  evidence_ids_invalid?: number;
+  evidence_freshness?: "fresh" | "expired" | "mixed" | "unknown" | string;
+  evidence_freshness_checked_at?: number;
+  revalidation_status?: "current" | "partial" | "required" | "unknown" | string;
+  needs_revalidation?: boolean;
 }
 
 export interface Edge {
@@ -177,6 +251,21 @@ export interface MonitoringSchedule {
   sources?: string[];
 }
 
+export interface SourceEvaluation {
+  id: number;
+  run_id: number;
+  org_id: number;
+  source: string;
+  dataset_key: string;
+  asset_ids: number[];
+  status: string;
+  coverage_complete: boolean;
+  absence_authoritative: boolean;
+  started?: number;
+  finished?: number;
+  details?: Record<string, unknown>;
+}
+
 export interface ScanRun {
   id: number;
   org_id: number;
@@ -192,6 +281,7 @@ export interface ScanRun {
   sources?: string[];
   stats?: Record<string, unknown>;
   tasks?: ScanTask[];
+  source_evaluations?: SourceEvaluation[];
   cancel_requested?: number;
 }
 
