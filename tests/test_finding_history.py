@@ -184,27 +184,27 @@ def test_legacy_findings_receive_one_limited_precision_snapshot_on_upgrade():
 
 
 
-def test_schema_v2_database_is_backed_up_before_v3_migration(tmp_path):
-    database_path = tmp_path / "aegis-v2.sqlite3"
+def test_schema_v3_database_is_backed_up_before_v4_migration(tmp_path):
+    database_path = tmp_path / "aegis-v3.sqlite3"
     connection = db.connect(database_path)
     connection.close()
 
     raw = sqlite3.connect(database_path)
-    raw.execute("PRAGMA user_version=2")
+    raw.execute("PRAGMA user_version=3")
     raw.commit()
     raw.close()
 
     migrated = db.connect(database_path)
     try:
-        assert migrated.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert migrated.execute("PRAGMA user_version").fetchone()[0] == 4
     finally:
         migrated.close()
 
-    backup_path = tmp_path / "aegis-v2.sqlite3.pre-v3.bak"
+    backup_path = tmp_path / "aegis-v3.sqlite3.pre-v4.bak"
     assert backup_path.is_file()
     backup = sqlite3.connect(backup_path)
     try:
-        assert backup.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert backup.execute("PRAGMA user_version").fetchone()[0] == 3
         assert backup.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='finding'"
         ).fetchone() is not None
