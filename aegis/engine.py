@@ -13,6 +13,7 @@ from typing import Any
 from . import scope
 from .db import connect, init_schema, insert_asset, insert_observation
 from .tentacles import BaseTentacle
+from .finding_rules import resolve_classification
 
 log = logging.getLogger("aegis.engine")
 
@@ -113,8 +114,6 @@ class AEGISEngine:
         for candidate in cites:
             if isinstance(candidate, bool):
                 continue
-            if isinstance(candidate, bool):
-                continue
             if isinstance(candidate, int):
                 observation_id = candidate
             elif isinstance(candidate, str) and candidate.isdecimal():
@@ -126,13 +125,22 @@ class AEGISEngine:
                 (observation_id, asset_id),
             ).fetchone() and observation_id not in valid_cites:
                 valid_cites.append(observation_id)
+        # The legacy engine path shares the canonical catalogue. Unknown
+        # tentacle-defined kinds stay unclassified; the caller cannot promote
+        # an arbitrary string into a fact or warning.
+        kind = str(type_ or "legacy").strip().upper()
+        metadata = resolve_classification(kind)
         cursor = self.db.execute(
             """INSERT INTO finding
-               (asset_id,kind,type,severity,state,text,description,obs_ids,confidence,created)
-               VALUES(?,?,?,'info','open',?,?,?,?,?)""",
+               (asset_id,kind,type,severity,state,text,description,obs_ids,
+                confidence,created,classification,proof_class,rule_version,
+                is_hypothesis)
+               VALUES(?,?,?,'info','open',?,?,?,?,?,?,?,?,?)""",
             (
-                asset_id, type_, type_, description, description,
+                asset_id, kind, kind, description, description,
                 json.dumps(valid_cites, ensure_ascii=False), confidence, time.time(),
+                metadata["classification"], metadata["proof_class"],
+                metadata["rule_version"], int(metadata["is_hypothesis"]),
             ),
         )
         self.db.commit()
