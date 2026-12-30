@@ -648,3 +648,9 @@ This closes the direct legacy engine-writer bypass and makes new static diff pro
 - Regression tests verify A and AAAA minimum TTL persistence on fresh queries and prove cache hits leave both the TTL and confirmation timestamp unchanged.
 
 No TTL is synthesized when resolvers disagree, the RRset TTL is missing, or the result comes only from a cached lookup. Freshness remains unknown rather than being guessed.
+## Email-policy source evaluation scope (2026-12-30; branch `aegis/finding-lifecycle-history`)
+
+- `runner._run_source_checks()` now records `email_policy` scope only for the exact domain asset whose SPF/DMARC/DKIM check is attempted.
+- `_SOURCE_EVALUATION_DATASETS` maps this scope to persisted task `email_policy` and exact dataset `domain_email_policy`. The ledger recorder therefore uses the matching terminal scan-task status, scan run, organization and exact asset IDs.
+- Email-policy evaluations remain `coverage_complete=false` and `absence_authoritative=false`. A task finishing does not prove the absence of a mail policy: the current collector does not yet provide a complete per-record resolver-consensus/negative-proof contract, especially for DKIM selectors.
+- Regression tests assert the runner returns only the selected domain asset and that ledger rows preserve exact scope/dataset/status without granting automatic closure authority.
