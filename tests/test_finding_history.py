@@ -425,6 +425,8 @@ def test_finding_history_api_returns_state_timeline():
                 assert first_page["items"][0]["evidence_refs"][0]["source"] == "test"
                 assert first_page["items"][0]["severity"] == "high"
                 assert first_page["items"][0]["text"] == "API timeline test"
+                assert first_page["items"][0]["classification"] == "unclassified"
+                assert first_page["items"][0]["proof_class"] == "unclassified"
 
                 second_page_response = client.get(
                     f"/api/findings/{finding_id}/history",
