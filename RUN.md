@@ -387,3 +387,24 @@ python3 AI.py --target AUTHORIZED_DOMAIN --allow-active
 `OLLAMA_URL` и `AEGIS_MODEL`. Если Ollama находится на отдельном Linux-хосте,
 агент только обращается к API указанного endpoint и не пытается запускать
 процессы на удалённой машине.
+
+## Local diagnostics and database recovery
+
+The read-only doctor is offline by default. It checks Python/runtime dependencies, data-directory writability, SQLite integrity and foreign keys, schema version, core tables, queue age/leases, and local backup inventory. It does not apply migrations or make network requests unless explicitly requested.
+
+~~~bash
+# Offline, read-only local checks
+python -m aegis doctor
+python -m aegis doctor --json
+
+# Optional external source and local Ollama checks
+python -m aegis doctor --network --ollama
+
+# Create a verified consistent SQLite backup at a new path
+python -m aegis backup --output ./backups/aegis-$(date +%F-%H%M%S).sqlite3
+
+# Restore to a new, non-existing path; the source backup is not changed
+python -m aegis restore ./backups/aegis-backup.sqlite3 --to ./data/aegis-restored.sqlite3
+~~~
+
+Backup/restore uses SQLite's online backup API and verifies `integrity_check` and `foreign_key_check`. Restore never overwrites an existing destination. A successful restore to a separate path is a recovery artifact, not an instruction to replace the live database; review it and perform any operational switch separately with a backup and rollback plan.
