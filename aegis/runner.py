@@ -861,6 +861,26 @@ def run_org(
                     not isinstance(item, dict) for item in port_results
                 ):
                     raise ValueError("Network scanner returned an incomplete port snapshot")
+                desired_service_values: set[str] = set()
+                for port_item in port_results:
+                    host = str(port_item.get("host") or ip_row["value"])
+                    protocol = str(port_item.get("protocol") or "tcp").lower()
+                    try:
+                        parsed_host = ipaddress.ip_address(host)
+                        port = int(port_item.get("port"))
+                    except (TypeError, ValueError) as exc:
+                        raise ValueError("Network scanner returned an invalid host or port") from exc
+                    if parsed_host != ipaddress.ip_address(str(ip_row["value"])):
+                        raise ValueError("Network scanner returned a result for a different IP")
+                    if protocol != "tcp":
+                        raise ValueError("Network scanner returned an unsupported protocol")
+                    if not 1 <= port <= 65535:
+                        raise ValueError("Network scanner returned an invalid TCP port")
+                    service_host = f"[{parsed_host}]" if parsed_host.version == 6 else str(parsed_host)
+                    desired_service_values.add(f"tcp://{service_host}:{port}")
+
+                # Persist only a fully validated result; a malformed parser
+                # output must not become evidence for removing graph edges.
                 changed, evidence_id = _observe_with_id(
                     conn, int(ip_row["id"]), "network_scan", "ports",
                     port_results, allow_empty=True,
@@ -877,22 +897,7 @@ def run_org(
                     raise RuntimeError("Network scan evidence disappeared before reconciliation")
 
                 desired_service_ids: set[int] = set()
-                for port_item in port_results:
-                    host = str(port_item.get("host") or ip_row["value"])
-                    protocol = str(port_item.get("protocol") or "tcp").lower()
-                    try:
-                        parsed_host = ipaddress.ip_address(host)
-                        port = int(port_item.get("port"))
-                    except (TypeError, ValueError) as exc:
-                        raise ValueError("Network scanner returned an invalid host or port") from exc
-                    if parsed_host != ipaddress.ip_address(str(ip_row["value"])):
-                        raise ValueError("Network scanner returned a result for a different IP")
-                    if protocol != "tcp":
-                        raise ValueError("Network scanner returned an unsupported protocol")
-                    if not 1 <= port <= 65535:
-                        raise ValueError("Network scanner returned an invalid TCP port")
-                    service_host = f"[{parsed_host}]" if parsed_host.version == 6 else str(parsed_host)
-                    service_value = f"tcp://{service_host}:{port}"
+                for service_value in sorted(desired_service_values):
                     service_id, created = _insert_asset(
                         conn, org_id, "service", service_value, scope.CANDIDATE
                     )
