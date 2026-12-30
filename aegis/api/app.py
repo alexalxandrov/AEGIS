@@ -969,12 +969,11 @@ def create_app() -> FastAPI:
             "dns_aaaa": "dns",
             "email": "email_policy",
             "ct": "crt.sh",
-            "ti_domain": "threat_intel",
-            "dns_passive": "passive_dns",
         }
-        passive_sources = set(jobs.default_sources("passive")) | {
-            "threat_intel", "passive_dns"
-        }
+        # Keep this allowlist aligned with the execute_run() dispatch profile.
+        # Tentacles that exist in runner.py but are not dispatched by scan jobs
+        # must remain unsupported here rather than producing empty "successes".
+        passive_sources = set(jobs.default_sources("passive"))
         domain_only_sources = {
             "email_policy", "crt.sh", "threat_intel", "sslbl_cert",
             "passive_dns",
