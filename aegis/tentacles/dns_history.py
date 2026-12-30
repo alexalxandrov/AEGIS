@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable
 
 import dns.exception
+import dns.rdatatype
 import dns.resolver
 
 from .. import config, db, store
@@ -142,6 +143,21 @@ def _names_for_roots(
     return result
 
 
+def _negative_cache_ttl(response) -> int | None:
+    """Return RFC 2308 negative-cache TTL from an authority SOA, if present."""
+    authority = getattr(response, "authority", None) or []
+    for rrset in authority:
+        try:
+            if rrset.rdtype != dns.rdatatype.SOA or len(rrset) < 1:
+                continue
+            rr_ttl = max(0, int(rrset.ttl))
+            soa_minimum = max(0, int(rrset[0].minimum))
+        except (AttributeError, IndexError, TypeError, ValueError):
+            continue
+        return min(rr_ttl, soa_minimum)
+    return None
+
+
 def _query(
     qname: str,
     rrtype: str,
@@ -149,7 +165,7 @@ def _query(
     resolver_ips: Iterable[str] = (),
     timeout: float = 5.0,
     query_fn: Callable | None = None,
-) -> tuple[str, list[str], int, str | None]:
+) -> tuple[str, list[str], int | None, str | None]:
     resolver_label = ",".join(resolver_ips) if resolver_ips else "system"
     if query_fn is not None:
         try:
@@ -157,12 +173,18 @@ def _query(
             if isinstance(result, dict):
                 outcome = str(result.get("outcome") or "success")
                 values = result.get("records") or []
-                ttl = int(result.get("ttl") or 0)
+                raw_ttl = result.get("ttl")
+                ttl = None if raw_ttl is None else max(0, int(raw_ttl))
+                if outcome == "negative" and ttl == 0:
+                    ttl = None  # callback zero is the legacy "not supplied" sentinel
                 error = result.get("error")
             else:
-                outcome, values, ttl = result[:3]
+                outcome, values, raw_ttl = result[:3]
+                ttl = None if raw_ttl is None else max(0, int(raw_ttl))
+                if str(outcome) == "negative" and ttl == 0:
+                    ttl = None
                 error = result[3] if len(result) > 3 else None
-            return str(outcome), sorted({str(item).strip() for item in values if str(item).strip()}), max(0, int(ttl)), error
+            return str(outcome), sorted({str(item).strip() for item in values if str(item).strip()}), ttl, error
         except Exception as exc:
             return "error", [], 0, f"{type(exc).__name__}: {str(exc)[:300]}"
 
@@ -177,14 +199,22 @@ def _query(
         )
         rrset = getattr(answer, "rrset", None)
         if rrset is None:
-            return "negative", [], 0, None
+            return "negative", [], _negative_cache_ttl(getattr(answer, "response", None)), None
         values = sorted({str(item.to_text()).strip() for item in rrset})
         ttl = max(0, int(getattr(rrset, "ttl", 0) or 0))
         return "success", values, ttl, None
-    except dns.resolver.NXDOMAIN:
-        return "negative", [], 0, None
-    except dns.resolver.NoAnswer:
-        return "negative", [], 0, None
+    except dns.resolver.NXDOMAIN as exc:
+        try:
+            response = exc.response()
+        except Exception:
+            response = None
+        return "negative", [], _negative_cache_ttl(response), None
+    except dns.resolver.NoAnswer as exc:
+        try:
+            response = exc.response
+        except Exception:
+            response = None
+        return "negative", [], _negative_cache_ttl(response), None
     except (dns.exception.Timeout, dns.resolver.NoNameservers) as exc:
         return "error", [], 0, f"{type(exc).__name__}: {str(exc)[:300]}"
     except Exception as exc:
@@ -224,7 +254,7 @@ def _apply_result(
     resolver: str,
     outcome: str,
     records: list[str],
-    ttl: int,
+    ttl: int | None,
     error: str | None,
     observed_at: float,
 ) -> dict[str, int]:
@@ -235,6 +265,9 @@ def _apply_result(
     ).fetchall()
     old_values = {str(row["rdata"]) for row in current}
     new_values = set(records)
+    # Dedicated DNS-history tables use zero as their legacy unknown-TTL
+    # sentinel; the primary observation table preserves unknown as NULL.
+    history_ttl = 0 if ttl is None else max(0, int(ttl))
     added = removed = 0
 
     conn.execute(
@@ -286,7 +319,8 @@ def _apply_result(
                 conn.execute(
                     """UPDATE dns_history_current SET ttl=?,last_seen=?,expires_at=?
                        WHERE org_id=? AND qname=? AND rrtype=? AND rdata=? AND resolver=?""",
-                    (ttl, observed_at, observed_at + ttl if ttl else None,
+                    (history_ttl, observed_at,
+                     observed_at + history_ttl if history_ttl else None,
                      org_id, qname, rrtype, value, resolver),
                 )
             else:
@@ -295,15 +329,16 @@ def _apply_result(
                            org_id,root_domain,qname,rrtype,rdata,ttl,resolver,
                            first_seen,last_seen,expires_at
                        ) VALUES(?,?,?,?,?,?,?,?,?,?)""",
-                    (org_id, root, qname, rrtype, value, ttl, resolver,
-                     observed_at, observed_at, observed_at + ttl if ttl else None),
+                    (org_id, root, qname, rrtype, value, history_ttl, resolver,
+                     observed_at, observed_at,
+                     observed_at + history_ttl if history_ttl else None),
                 )
                 conn.execute(
                     """INSERT INTO dns_history_event(
                            org_id,root_domain,qname,rrtype,rdata,ttl,resolver,
                            event_type,observed_at,evidence_ref
                        ) VALUES(?,?,?,?,?,?,?,'added',?,?)""",
-                    (org_id, root, qname, rrtype, value, ttl, resolver,
+                    (org_id, root, qname, rrtype, value, history_ttl, resolver,
                      observed_at, f"dns://{qname}/{rrtype}"),
                 )
                 added += 1
@@ -315,12 +350,15 @@ def _apply_result(
         )
         observation_value = {
             "qname": qname, "rrtype": rrtype, "records": sorted(new_values),
-            "ttl": ttl, "resolver": resolver, "outcome": outcome,
+            "resolver": resolver, "outcome": outcome,
         }
         changed = db.insert_observation(
             conn, source_id, "dns_history", rrtype, observation_value,
             source_class="passive", confidence=0.95,
             evidence_ref=f"dns://{qname}/{rrtype}",
+            # Positive RRset TTLs and captured SOA negative-cache TTLs
+            # are authoritative. Missing SOA metadata remains NULL/unknown.
+            ttl=ttl,
         )
         if changed and records:
             obs = conn.execute(
