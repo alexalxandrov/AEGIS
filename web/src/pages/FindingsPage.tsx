@@ -9,6 +9,7 @@ import {
   SEVERITIES,
   classificationColor,
   freshnessColor,
+  revalidationColor,
   severityColor,
 } from "../lib/utils";
 import { FindingDetailPanel } from "./FindingDetailPanel";
@@ -81,6 +82,9 @@ export function FindingsPage() {
                   </Badge>
                   <Badge className={freshnessColor(f.evidence_freshness)}>
                     evidence {f.evidence_freshness ?? "unknown"}
+                  </Badge>
+                  <Badge className={revalidationColor(f.revalidation_status)}>
+                    revalidation {f.revalidation_status ?? "unknown"}
                   </Badge>
                   {typeof f.occurrence_count === "number" && f.occurrence_count > 1 && (
                     <Badge>occurrences: {f.occurrence_count}</Badge>
