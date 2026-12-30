@@ -107,7 +107,7 @@ export const api = {
   },
   getFinding: (id: number) => request<Finding>(`/api/findings/${id}`),
   getFindingHistory: (id: number) =>
-    request<FindingHistoryPage>(`/api/findings/${id}/history?limit=1000`),
+    request<FindingHistoryPage>(`/api/findings/${id}/history?order=desc&limit=20`),
   setFindingState: (id: number, state: string, note = "") =>
     request<{ ok: boolean }>(`/api/findings/${id}/state`, {
       method: "POST",
