@@ -710,7 +710,7 @@ def apply_dns_a_lifecycle_policy(conn, evaluation_id: int) -> dict[str, Any]:
 
 
 def _dns_aaaa_observation_for_finding(conn, *, asset_id: int, finding_row):
-    """Return the one exact AAAAAAA-record observation that defines a DNS_AAAA_PRESENT identity."""
+    """Return the one exact AAAA-record observation that defines a DNS_AAAA_PRESENT identity."""
     try:
         obs_ids = json.loads(finding_row["obs_ids"] or "[]")
     except (TypeError, ValueError, json.JSONDecodeError):
@@ -762,7 +762,7 @@ def _normalise_positive_aaaa_values(values: Any) -> list[str] | None:
 
 
 def apply_dns_aaaa_lifecycle_policy(conn, evaluation_id: int) -> dict[str, Any]:
-    """Apply the first narrowly scoped authoritative DNS AAAAAAAAAA lifecycle policy.
+    """Apply the first narrowly scoped authoritative DNS AAAA lifecycle policy.
 
     Only DNS_AAAA_PRESENT facts backed by one exact, same-asset dns_AAAA observation
     are eligible. NXDOMAIN/NODATA consensus resolves them. A later fresh,
