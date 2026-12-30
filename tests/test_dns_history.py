@@ -1,6 +1,9 @@
 import sqlite3
 
 import dns.rdatatype
+import sqlite3
+
+import dns.rdatatype
 from aegis.tentacles import dns_history
 
 
