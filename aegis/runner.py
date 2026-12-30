@@ -900,7 +900,6 @@ def run_org(
             total_stats.setdefault("source_skipped", []).append("local_ip2asn")
         else:
             source_asset_ids["local_ip2asn"] = sorted(int(row["id"]) for row in local_ip_rows)
-        else:
             try:
                 result = collectors.local_ip_asn_mappings(
                     [row["value"] for row in local_ip_rows]
@@ -943,7 +942,6 @@ def run_org(
             total_stats.setdefault("source_skipped", []).append("local_rir_stats")
         else:
             source_asset_ids["local_rir_stats"] = sorted(int(row["id"]) for row in rir_ip_rows)
-        else:
             try:
                 rir_result = collectors.local_rir_stats_mappings(
                     [row["value"] for row in rir_ip_rows]
@@ -983,7 +981,6 @@ def run_org(
             total_stats.setdefault("source_skipped", []).append("local_geoip")
         else:
             source_asset_ids["local_geoip"] = sorted(int(row["id"]) for row in geo_ip_rows)
-        else:
             try:
                 geo_result = collectors.local_geoip_mappings(
                     [row["value"] for row in geo_ip_rows]
