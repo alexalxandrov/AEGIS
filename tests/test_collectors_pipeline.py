@@ -572,6 +572,44 @@ class PassiveCollectorPipelineTests(unittest.TestCase):
         )
         self.assertTrue(all(float(row["last_confirmed"]) == 1000.0 for row in after))
 
+    def test_email_policy_execution_records_only_the_domain_asset_scope(self):
+        selected_asset, _ = runner._insert_asset(
+            self.connection, 1, "domain", "email-ledger.example",
+            scope=scope.CANDIDATE,
+        )
+        other_asset, _ = runner._insert_asset(
+            self.connection, 1, "domain", "other-email.example",
+            scope=scope.CANDIDATE,
+        )
+        self.connection.commit()
+
+        result = runner.run_org(
+            self.connection,
+            "Pipeline test",
+            email_fn=lambda name: {
+                "spf": "v=spf1 -all",
+                "dmarc": {"status": "missing"},
+            },
+            enabled_sources={"email_policy"},
+            asset_ids=[selected_asset],
+        )
+        self.assertEqual(
+            result["source_asset_ids"]["email_policy"],
+            [selected_asset],
+        )
+        self.assertNotIn(other_asset, result["source_asset_ids"]["email_policy"])
+        rows = self.connection.execute(
+            """SELECT asset_id,source,key FROM observation
+               WHERE source='email' ORDER BY key"""
+        ).fetchall()
+        self.assertEqual(
+            {(row["asset_id"], row["source"], row["key"]) for row in rows},
+            {
+                (selected_asset, "email", "spf"),
+                (selected_asset, "email", "dmarc"),
+            },
+        )
+
     def test_dns_cache_provenance_is_isolated_per_worker_thread(self):
         from threading import Thread
 
