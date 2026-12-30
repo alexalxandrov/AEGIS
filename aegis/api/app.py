@@ -126,6 +126,8 @@ def _finding_dict(connection, row, include_observations=False):
             and candidate not in requested_ids
         ):
             requested_ids.append(candidate)
+    evidence_ids_total = len(requested_ids)
+    evidence_refs_truncated = evidence_ids_total > 250
     requested_ids = requested_ids[:250]
     observations = []
     if requested_ids and result.get("asset_id") is not None:
@@ -142,7 +144,9 @@ def _finding_dict(connection, row, include_observations=False):
 
     # Always expose a compact, verified evidence map, even in paginated finding
     # lists. Full payload values are reserved for the detail endpoint.
-    result["obs_ids"] = [int(item["id"]) for item in observations]
+    result["evidence_obs_ids"] = [int(item["id"]) for item in observations]
+    result["evidence_ids_total"] = evidence_ids_total
+    result["evidence_refs_truncated"] = evidence_refs_truncated
     result["evidence_count"] = len(observations)
     result["evidence_sources"] = sorted({
         str(item["source"]) for item in observations if item.get("source")
