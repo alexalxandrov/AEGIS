@@ -508,3 +508,19 @@ SQLite schema version 3 adds stable identity/recurrence fields and severity/text
 - The API still permits manual `resolved`; verification-before-resolved policy is not enforced.
 
 This is a stable identity/recurrence increment, not full Stage 07 acceptance.
+## Observation TTL and conservative finding freshness (2026-12-30; branch aegis/finding-lifecycle-history)
+
+- store.observe() and store.observe_with_id() accept an optional source-provided TTL in seconds. Negative/non-finite TTL values are rejected; zero means expiry at the observation timestamp; None means unknown.
+- Identical-value refreshes preserve an existing source TTL when no replacement is supplied; a changed observation without a new TTL does not inherit the old value's TTL.
+- Runner _observe() accepts and passes an explicit TTL through to the store. Existing adapters do not yet set this systematically; the separate DNS history store continues to keep RR TTL in its own temporal table.
+- Finding list/detail APIs expose each evidence reference's TTL, expires_at and freshness (fresh, expired, or unknown), plus aggregate evidence_freshness and the evaluation timestamp.
+- Missing TTL remains unknown; one unknown supporting reference prevents an aggregate claim that all evidence expired. No finding state is mutated and no source outage is interpreted as resolution.
+- Tests cover TTL validation, same-evidence refresh, replacement TTL, changed-evidence TTL reset, freshness boundaries, and API freshness output.
+
+### Remaining freshness work
+
+- Map real source-provided DNS/CT/intelligence TTLs into the observation store. Current adapters do not yet populate this field end-to-end.
+- Define source-authoritative negative evidence and completeness contracts before any automatic stale/resolved transition.
+- Historical event evidence refs currently preserve observation IDs and resolve current observation metadata; a historical snapshot of the TTL/last-confirmed values at event time is not yet stored.
+
+This is a freshness metadata foundation, not automated finding expiry or closure.
