@@ -88,6 +88,13 @@ def test_finding_insert_state_reopen_evidence_and_note_changes_are_audited():
         assert json.loads(events[3]["obs_ids"]) == [observation_id, second_observation]
         assert events[4]["note"] == "Updated operator note"
         assert all(row["history_precision"] == "event_timestamps" for row in events)
+        timestamps = connection.execute(
+            "SELECT observed_at FROM finding_event WHERE finding_id=? ORDER BY id",
+            (finding_id,),
+        ).fetchall()
+        assert [row["observed_at"] for row in timestamps] == sorted(
+            row["observed_at"] for row in timestamps
+        )
     finally:
         connection.close()
 
