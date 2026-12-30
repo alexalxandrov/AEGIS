@@ -341,6 +341,8 @@ def test_finding_history_api_returns_state_timeline():
                 assert [item["event_type"] for item in first_page["items"]] == ["created"]
                 assert first_page["has_more"] is True
                 assert first_page["items"][0]["obs_ids"] == [observation_id]
+                assert first_page["items"][0]["severity"] == "high"
+                assert first_page["items"][0]["text"] == "API timeline test"
 
                 second_page_response = client.get(
                     f"/api/findings/{finding_id}/history",
@@ -358,6 +360,8 @@ def test_finding_history_api_returns_state_timeline():
                 assert second_page["items"][0]["previous_state"] == "open"
                 assert second_page["items"][0]["new_state"] == "resolved"
                 assert second_page["items"][0]["note"] == "Verified by operator"
+                assert second_page["items"][0]["severity"] == "high"
+                assert second_page["items"][0]["text"] == "API timeline test"
     finally:
         config.DB_PATH = old_db_path
         config.DATA_DIR = old_data_dir
