@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { X } from "lucide-react";
@@ -23,6 +24,38 @@ export function FindingDetailPanel({ findingId }: { findingId: number }) {
   const history = useQuery({
     queryKey: ["finding-history", findingId],
     queryFn: () => api.getFindingHistory(findingId),
+  });
+
+  const [remediationOwner, setRemediationOwner] = useState("");
+  const [proposedAction, setProposedAction] = useState("");
+  const remediations = useQuery({
+    queryKey: ["remediations", findingId],
+    queryFn: () => api.listRemediations(findingId),
+  });
+  const createRemediation = useMutation({
+    mutationFn: () => api.createRemediation(findingId, {
+      owner: remediationOwner.trim(),
+      proposed_action: proposedAction.trim(),
+    }),
+    onSuccess: () => {
+      setRemediationOwner("");
+      setProposedAction("");
+      queryClient.invalidateQueries({ queryKey: ["remediations", findingId] });
+    },
+  });
+  const updateRemediation = useMutation({
+    mutationFn: (input: { id: number; status: string; note?: string }) =>
+      api.updateRemediation(input.id, { status: input.status, note: input.note }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["remediations", findingId] }),
+  });
+  const verifyRemediation = useMutation({
+    mutationFn: (id: number) => api.verifyRemediation(id),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["remediations", findingId] });
+      queryClient.invalidateQueries({ queryKey: ["finding", findingId] });
+      queryClient.invalidateQueries({ queryKey: ["finding-history", findingId] });
+      queryClient.invalidateQueries({ queryKey: ["scans", orgId] });
+    },
   });
   const mutation = useMutation({
     mutationFn: (state: string) => api.setFindingState(findingId, state),
@@ -180,6 +213,152 @@ export function FindingDetailPanel({ findingId }: { findingId: number }) {
               )}
             </section>
           )}
+
+        <section className="space-y-3 rounded border border-[var(--border)] p-3">
+          <div>
+            <h3 className="text-sm font-semibold">Remediation workflow</h3>
+            <p className="mt-1 text-xs text-[var(--text-muted)]">
+              Record the proposed change, mark it as applied but unverified, then request a passive check.
+              A remediation is verified only when a source-specific, complete proof from that exact run resolves the finding.
+            </p>
+          </div>
+          {remediations.isLoading && <Skeleton className="h-16" />}
+          {remediations.isError && (
+            <p className="text-xs text-red-400">Remediation records are unavailable.</p>
+          )}
+          {(remediations.data?.items ?? []).map((item) => (
+            <div key={item.id} className="space-y-2 rounded border border-[var(--border)] p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-semibold">Remediation #{item.id}</p>
+                <Badge>{item.status.replace(/_/g, " ")}</Badge>
+              </div>
+              {item.owner && <p className="text-xs text-[var(--text-muted)]">Owner: {item.owner}</p>}
+              <p className="whitespace-pre-wrap text-sm">{item.proposed_action}</p>
+              {item.verification_note && (
+                <p className="text-xs text-[var(--text-muted)]">{item.verification_note}</p>
+              )}
+              {item.verification_run_id && (
+                <p className="text-xs text-[var(--text-muted)]">
+                  Verification scan #{item.verification_run_id}
+                </p>
+              )}
+              {item.verified_source_evaluation_id && (
+                <p className="text-xs text-accent">
+                  Verified by source evaluation #{item.verified_source_evaluation_id}
+                </p>
+              )}
+              <div className="flex flex-wrap gap-2">
+                {item.status === "planned" && (
+                  <button
+                    type="button"
+                    className="btn-ghost"
+                    disabled={updateRemediation.isPending}
+                    onClick={() => updateRemediation.mutate({
+                      id: item.id, status: "fixed_unverified",
+                      note: "Operator marked the proposed change as applied; verification is still required.",
+                    })}
+                  >
+                    Mark fixed (unverified)
+                  </button>
+                )}
+                {["failed", "stale"].includes(item.status) && (
+                  <button
+                    type="button"
+                    className="btn-ghost"
+                    disabled={updateRemediation.isPending}
+                    onClick={() => updateRemediation.mutate({
+                      id: item.id, status: "fixed_unverified",
+                      note: "Operator confirms the change remains applied; queue another verification.",
+                    })}
+                  >
+                    Retry verification
+                  </button>
+                )}
+                {item.status === "fixed_unverified" && (
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    disabled={verifyRemediation.isPending}
+                    onClick={() => verifyRemediation.mutate(item.id)}
+                  >
+                    {verifyRemediation.isPending ? "Queueing…" : "Verify with passive scan"}
+                  </button>
+                )}
+                {["planned", "fixed_unverified", "failed", "stale"].includes(item.status) && (
+                  <button
+                    type="button"
+                    className="btn-ghost"
+                    disabled={updateRemediation.isPending}
+                    onClick={() => updateRemediation.mutate({
+                      id: item.id, status: "cancelled", note: "Cancelled by operator.",
+                    })}
+                  >
+                    Cancel
+                  </button>
+                )}
+              </div>
+              <a
+                className="text-xs text-accent hover:underline"
+                href={"/api/remediations/" + item.id + "/history"}
+                target="_blank"
+                rel="noreferrer"
+              >
+                Open audit history
+              </a>
+            </div>
+          ))}
+          {(!remediations.data?.items?.length) &&
+            !remediations.isLoading &&
+            ["open", "baseline"].includes(data.state) && (
+              <form
+                className="space-y-2"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  if (proposedAction.trim()) createRemediation.mutate();
+                }}
+              >
+                <label className="block space-y-1 text-xs">
+                  <span className="text-[var(--text-muted)]">Owner (optional)</span>
+                  <input
+                    className="input w-full"
+                    value={remediationOwner}
+                    onChange={(event) => setRemediationOwner(event.target.value)}
+                    maxLength={120}
+                    placeholder="Person or team"
+                  />
+                </label>
+                <label className="block space-y-1 text-xs">
+                  <span className="text-[var(--text-muted)]">Proposed remediation action</span>
+                  <textarea
+                    className="input min-h-20 w-full"
+                    value={proposedAction}
+                    onChange={(event) => setProposedAction(event.target.value)}
+                    maxLength={4000}
+                    required
+                    placeholder="Describe the change to be made outside AEGIS."
+                  />
+                </label>
+                <button
+                  type="submit"
+                  className="btn-ghost"
+                  disabled={createRemediation.isPending || !proposedAction.trim()}
+                >
+                  {createRemediation.isPending ? "Saving…" : "Create remediation plan"}
+                </button>
+              </form>
+            )}
+          {createRemediation.isError && (
+            <p className="text-xs text-red-400">Could not create a remediation plan.</p>
+          )}
+          {updateRemediation.isError && (
+            <p className="text-xs text-red-400">The remediation status could not be changed.</p>
+          )}
+          {verifyRemediation.isError && (
+            <p className="text-xs text-red-400">
+              Verification was not queued. It requires an open finding with complete supported passive evidence.
+            </p>
+          )}
+        </section>
 
         <section className="space-y-2">
           <h3 className="text-sm font-semibold">Evidence references</h3>
