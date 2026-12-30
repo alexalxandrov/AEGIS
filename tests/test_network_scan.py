@@ -22,6 +22,23 @@ def test_run_network_scan_single_ip_is_mocked():
         assert network_scan.run_network_scan("192.0.2.10") == []
 
 
+def test_nmap_malformed_xml_is_not_reported_as_a_complete_empty_scan():
+    with pytest.raises(ValueError, match="malformed XML"):
+        network_scan._parse_nmap_xml("<nmaprun><host>")
+
+
+def test_naabu_malformed_json_is_not_reported_as_a_complete_empty_scan():
+    completed = subprocess.CompletedProcess(
+        args=["naabu"], returncode=0, stdout="not-json\\n", stderr=""
+    )
+    with patch(
+        "aegis.tentacles.network_scan._which",
+        side_effect=lambda tool: "/usr/bin/naabu" if tool == "naabu" else None,
+    ), patch("aegis.tentacles.network_scan.subprocess.run", return_value=completed):
+        with pytest.raises(ValueError, match="malformed JSON"):
+            network_scan.run_network_scan("192.0.2.10")
+
+
 def test_detect_subnet_truncation():
     assert network_scan.detect_subnet("10.0.0.0/8", max_hosts=200) == "10.0.0.0/24"
     assert network_scan.detect_subnet("192.168.1.0/24") == "192.168.1.0/24"
