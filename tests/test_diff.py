@@ -269,4 +269,39 @@ class T(unittest.TestCase):
         self.assertEqual(len({item["finding_id"] for item in saved}), 2)
         self.assertEqual(diff.save(c, events), [])
 
+
+    def test_visible_suppresses_same_evidence_and_false_positive_by_identity(self):
+        c = db.connect(":memory:")
+        c.execute("INSERT INTO organization(name) VALUES('o')")
+        asset_id, _ = store.upsert_asset(c, 1, "domain", "visible.example")
+        first_observation = c.execute(
+            """INSERT INTO observation(asset_id,source,key,value,first_seen,last_confirmed)
+               VALUES(?,'test','marker','1',1,1)""",
+            (asset_id,),
+        ).lastrowid
+        event = {
+            "asset_id": asset_id, "kind": "VISIBLE_RULE",
+            "severity": "medium", "text": "Visibility test",
+            "obs": [first_observation],
+        }
+        diff.save(c, [event])
+        self.assertEqual(diff.visible(c, [event]), [])
+
+        second_observation = c.execute(
+            """INSERT INTO observation(asset_id,source,key,value,first_seen,last_confirmed)
+               VALUES(?,'test','marker','2',2,2)""",
+            (asset_id,),
+        ).lastrowid
+        changed = {**event, "obs": [second_observation]}
+        self.assertEqual(diff.visible(c, [changed]), [changed])
+        finding_id = c.execute(
+            "SELECT id FROM finding WHERE asset_id=? AND kind='VISIBLE_RULE'",
+            (asset_id,),
+        ).fetchone()["id"]
+        c.execute(
+            "UPDATE finding SET state='false_positive' WHERE id=?",
+            (finding_id,),
+        )
+        self.assertEqual(diff.visible(c, [changed]), [])
+
 if __name__ == "__main__": unittest.main()
