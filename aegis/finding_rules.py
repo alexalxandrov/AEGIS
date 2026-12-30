@@ -3,8 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-
-DEFAULT_RULE_VERSION = "1"
+from .finding_identity import DEFAULT_RULE_VERSION
 CLASSIFICATIONS = frozenset({"fact", "warning", "hypothesis", "unclassified"})
 SOURCE_DIAGNOSTIC = "source_diagnostic"
 
@@ -89,8 +88,18 @@ def resolve_classification(
         resolved_proof = str(proof_class).strip().lower()
     elif resolved_class == "hypothesis":
         resolved_proof = "inferred"
-    elif rule is not None:
-        resolved_proof = rule.proof_class
+    elif resolved_class == "fact":
+        resolved_proof = (
+            rule.proof_class
+            if rule is not None and rule.classification == "fact"
+            else "source_observation"
+        )
+    elif resolved_class == "warning":
+        resolved_proof = (
+            rule.proof_class
+            if rule is not None and rule.classification == "warning"
+            else "rule_derived_from_observation"
+        )
     else:
         resolved_proof = "unclassified"
 
