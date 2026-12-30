@@ -474,13 +474,17 @@ def apply_dns_a_lifecycle_policy(conn, evaluation_id: int) -> dict[str, Any]:
         return {**empty, "applied": False, "reason": "no lifecycle policy is registered for this source dataset"}
     if (
         row["status"] != "done" or row["scan_status"] != "done"
-        or row["task_status"] != "done" or row["task_finished"] is None
+        or row["task_status"] != "done" or row["task_started"] is None
+        or row["task_finished"] is None or row["started"] is None
         or row["finished"] is None or not bool(row["coverage_complete"])
         or not bool(row["absence_authoritative"])
     ):
         return {**empty, "applied": False, "reason": "source evaluation is not complete and authoritative"}
-    if abs(float(row["finished"]) - float(row["task_finished"])) > 0.001:
-        return {**empty, "applied": False, "reason": "source evaluation does not match the persisted task finish time"}
+    if (
+        abs(float(row["finished"]) - float(row["task_finished"])) > 0.001
+        or abs(float(row["started"]) - float(row["task_started"])) > 0.001
+    ):
+        return {**empty, "applied": False, "reason": "source evaluation does not match the persisted task timestamps"}
     if (
         not _source_declares_authoritative_absence(conn, source)
         or dataset not in _source_authoritative_datasets(conn, source)
@@ -624,9 +628,14 @@ def apply_dns_a_lifecycle_policy(conn, evaluation_id: int) -> dict[str, Any]:
                 if finding is None:
                     continue
                 previous_evaluation = conn.execute(
-                    """SELECT source,dataset_key,status,coverage_complete,
-                              absence_authoritative,details_json
-                       FROM source_evaluation WHERE id=?""",
+                    """SELECT e.source,e.dataset_key,e.status,e.coverage_complete,
+                              e.absence_authoritative,e.details_json,r.status scan_status,
+                              t.status task_status,t.started task_started,t.finished task_finished,
+                              e.started,e.finished
+                       FROM source_evaluation e
+                       JOIN scan_run r ON r.id=e.run_id
+                       LEFT JOIN scan_task t ON t.run_id=e.run_id AND t.source=e.source
+                       WHERE e.id=?""",
                     (finding["resolution_source_evaluation_id"],),
                 ).fetchone()
                 if (
@@ -634,6 +643,20 @@ def apply_dns_a_lifecycle_policy(conn, evaluation_id: int) -> dict[str, Any]:
                     or previous_evaluation["source"] != "dns"
                     or previous_evaluation["dataset_key"] != "domain_dns_A_rrset"
                     or previous_evaluation["status"] != "done"
+                    or previous_evaluation["scan_status"] != "done"
+                    or previous_evaluation["task_status"] != "done"
+                    or previous_evaluation["task_started"] is None
+                    or previous_evaluation["task_finished"] is None
+                    or previous_evaluation["started"] is None
+                    or previous_evaluation["finished"] is None
+                    or abs(
+                        float(previous_evaluation["started"])
+                        - float(previous_evaluation["task_started"])
+                    ) > 0.001
+                    or abs(
+                        float(previous_evaluation["finished"])
+                        - float(previous_evaluation["task_finished"])
+                    ) > 0.001
                     or not bool(previous_evaluation["coverage_complete"])
                     or not bool(previous_evaluation["absence_authoritative"])
                 ):
