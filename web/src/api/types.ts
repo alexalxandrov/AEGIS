@@ -85,6 +85,19 @@ export interface FindingHistoryPage {
   next_before_id?: number | null;
 }
 
+export interface FindingRevalidationResult {
+  finding_id: number;
+  run_id: number;
+  asset_id: number;
+  status: string;
+  mode: "passive" | string;
+  sources: string[];
+  unsupported_sources: string[];
+  already_queued: boolean;
+  active_scans_started: false;
+  lifecycle_note?: string;
+}
+
 export interface Finding {
   id: number;
   asset_id: number;
