@@ -2,7 +2,10 @@
 from __future__ import annotations
 import json, logging, os, threading, time, traceback
 from . import db, runner, diff, sources, scope
-from .source_evidence import apply_dns_a_lifecycle_policy, apply_dns_aaaa_lifecycle_policy, record_source_evaluation
+from .source_evidence import (
+    apply_dns_a_lifecycle_policy, apply_dns_aaaa_lifecycle_policy,
+    apply_email_policy_lifecycle_policy, record_source_evaluation,
+)
 
 _lock = threading.Lock()
 _threads: dict[int, threading.Thread] = {}
@@ -1087,6 +1090,9 @@ def execute_run(run_id: int):
                 elif dataset_key == "domain_dns_AAAA_rrset":
                     lifecycle_policy = apply_dns_aaaa_lifecycle_policy
                     lifecycle_label = "DNS AAAA"
+                elif dataset_key in {"domain_email_spf", "domain_email_dmarc"}:
+                    lifecycle_policy = apply_email_policy_lifecycle_policy
+                    lifecycle_label = dataset_key
                 else:
                     continue
                 try:
