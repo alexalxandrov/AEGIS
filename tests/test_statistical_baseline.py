@@ -27,11 +27,16 @@ def test_robust_profile_does_not_claim_anomaly_with_insufficient_samples():
 
 def _add_day(connection, org_id, day, *, assets=1, observations=1):
     finished = day * 86400 + 12 * 3600
-    connection.execute(
+    run_cursor = connection.execute(
         """INSERT INTO scan_run(
                org_id,mode,status,stage,sources_json,created,finished
            ) VALUES(?,'passive','done','complete','["dns"]',?,?)""",
         (org_id, finished - 60, finished),
+    )
+    connection.execute(
+        """INSERT INTO scan_task(run_id,source,status,started,finished)
+           VALUES(?,'dns','done',?,?)""",
+        (int(run_cursor.lastrowid), finished - 60, finished),
     )
     for index in range(assets):
         value = f"asset-{day}-{index}.example"
@@ -94,7 +99,7 @@ def test_capture_baseline_marks_sparse_history_insufficient_and_snapshot_is_appe
                 "UPDATE baseline_snapshot SET status='ready' WHERE id=?",
                 (snapshot["id"],),
             )
-        with pytest.raises(Exception):
+        with pytest.raises(sqlite3.IntegrityError):
             connection.execute(
                 "DELETE FROM baseline_snapshot WHERE id=?",
                 (snapshot["id"],),
