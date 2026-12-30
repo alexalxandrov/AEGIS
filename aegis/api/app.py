@@ -841,7 +841,8 @@ def create_app() -> FastAPI:
                 f"""SELECT id,finding_id,observed_at,event_type,previous_state,
                            new_state,obs_ids,actor,note,history_precision,
                            severity,text,identity_key,rule_version,occurrence_count,
-                           classification,proof_class
+                           classification,proof_class,source_evaluation_id,
+                           resolution_proof
                     FROM finding_event WHERE finding_id=?{cursor_clause}
                     ORDER BY id DESC LIMIT ?""",
                 params,
@@ -853,7 +854,8 @@ def create_app() -> FastAPI:
                 """SELECT id,finding_id,observed_at,event_type,previous_state,
                           new_state,obs_ids,actor,note,history_precision,
                           severity,text,identity_key,rule_version,occurrence_count,
-                          classification,proof_class
+                          classification,proof_class,source_evaluation_id,
+                          resolution_proof
                    FROM finding_event WHERE finding_id=? AND id>?
                    ORDER BY id ASC LIMIT ?""",
                 (finding_id, after_id, limit + 1),
@@ -920,7 +922,10 @@ def create_app() -> FastAPI:
         if payload.state not in allowed:
             raise HTTPException(status_code=422, detail="Invalid finding state")
         connection.execute(
-            "UPDATE finding SET state=?,note=? WHERE id=?",
+            """UPDATE finding
+               SET state=?,note=?,resolution_source_evaluation_id=NULL,
+                   resolution_proof=NULL
+               WHERE id=?""",
             (payload.state, payload.note.strip(), finding_id),
         )
         connection.commit()
