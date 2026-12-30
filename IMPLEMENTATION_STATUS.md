@@ -465,3 +465,23 @@ Recovery counters must not be conflated with roadmap completion. Formal product 
 - Certificate checks compare the observed SHA-256 fingerprint with the selected certificate asset. SNI is taken only from exactly one VERIFIED domain linked to the parent IP; otherwise no hostname is inferred.
 - The Monitoring page now exposes schedule creation/list/removal. UDP service scheduling is not enabled.
 - CI runs real loopback TCP and TLS integration tests, Python compilation/tests and frontend production build. No public or third-party targets were probed. Operator-host/live-target validation and the week-long unattended soak remain unclaimed.
+
+## Temporal asset lifecycle and node reconstruction (2026-12-30; branch `aegis/temporal-asset-lifecycle`)
+
+A focused Stage 05 increment adds explicit asset-presence history and makes the as-of graph endpoint reconstruct nodes as well as relationships.
+
+- New additive SQLite table `graph_asset_event` records `created`, `observed`, `disappeared`, `reappeared` and `retired` events with event time, active state, reason and history-precision marker.
+- `store.upsert_asset()` writes creation, positive observation and reappearance events. It does not infer disappearance from an adapter returning no results or from a failed source.
+- `store.mark_asset_disappeared()` requires an explicit authoritative caller decision. `store.retire_asset()` records explicit retirement separately. Both close current related edges in the same caller-owned SQLite transaction.
+- Reappearing assets do not silently reactivate historical edges; a new `store.edge()` observation is required.
+- `Graph.assets_at()` reconstructs active nodes at a Unix timestamp. `GET /api/orgs/{org_id}/graph/at` now uses lifecycle events and reports node/edge truncation separately.
+- Legacy assets are backfilled from `first_seen`; legacy assets already marked not alive receive a current-state snapshot at migration/backfill time because the exact disappearance time is unknown. The API reports `contains_legacy_backfill` when such lower-precision history is present.
+- Regression tests cover created/observed/disappeared/reappeared/retired transitions, edge closure/re-add, missing-source non-inference, legacy precision and the API as-of node set.
+
+### Remaining Stage 05 work
+
+- Evidence-TTL/source-authoritative edge reconciliation is not automated. A relationship must not be deactivated merely because one source failed or returned an empty response.
+- Arbitrary two-time graph diff, cursor pagination and complete as-of observations/findings remain open.
+- Legacy backfill cannot restore precise historical disappearance times that were never stored.
+
+This is a partial Stage 05 implementation, not a claim that temporal graph acceptance is complete.
