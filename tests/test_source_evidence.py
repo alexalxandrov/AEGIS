@@ -36,15 +36,26 @@ def _fixture():
     return connection, org_id, first_asset, second_asset
 
 
-def _run(connection, org_id, status="done"):
+def _run(
+    connection, org_id, status="done", source="trusted_dns",
+    source_status=None,
+):
     now = time.time()
+    task_status = source_status or status
     cursor = connection.execute(
         """INSERT INTO scan_run(
-               org_id,mode,status,created,started,finished
-           ) VALUES(?,'passive',?,?,?,?)""",
-        (org_id, status, now - 30, now - 30, now),
+               org_id,mode,status,sources_json,created,started,finished
+           ) VALUES(?,'passive',?,?, ?,?,?)""",
+        (org_id, status, json.dumps([source]), now - 30, now - 30, now),
     )
-    return int(cursor.lastrowid)
+    run_id = int(cursor.lastrowid)
+    connection.execute(
+        """INSERT INTO scan_task(run_id,source,status,started,finished)
+           VALUES(?,?,?,?,?)""",
+        (run_id, source, task_status, now - 30, now),
+    )
+    connection.commit()
+    return run_id
 
 
 def test_only_complete_authoritative_asset_scoped_result_can_support_absence():
@@ -144,7 +155,7 @@ def test_authority_requires_explicit_source_registry_opt_in():
 def test_partial_or_failed_source_and_partial_scan_never_authorize_absence():
     connection, org_id, first_asset, _ = _fixture()
     try:
-        partial_run = _run(connection, org_id, status="done")
+        partial_run = _run(connection, org_id, status="done", source_status="partial")
         record_source_evaluation(
             connection,
             run_id=partial_run,
@@ -165,7 +176,7 @@ def test_partial_or_failed_source_and_partial_scan_never_authorize_absence():
         assert partial_result["authorized"] is False
         assert partial_result["reason"] == "source evaluation did not finish successfully"
 
-        failed_run = _run(connection, org_id, status="partial")
+        failed_run = _run(connection, org_id, status="partial", source_status="done")
         with pytest.raises(ValueError, match="globally completed scan run"):
             record_source_evaluation(
                 connection,
@@ -220,7 +231,7 @@ def test_newer_incomplete_result_supersedes_older_authoritative_result():
             dataset_key="dns_MX",
         )
 
-        later_run = _run(connection, org_id, status="done")
+        later_run = _run(connection, org_id, status="done", source_status="failed")
         record_source_evaluation(
             connection,
             run_id=later_run,
