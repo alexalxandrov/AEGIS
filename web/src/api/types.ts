@@ -217,6 +217,54 @@ export interface Overview {
   ollama: OllamaStatus;
 }
 
+export interface BaselineMetricProfile {
+  status: "ready" | "insufficient_data";
+  sample_count: number;
+  minimum_samples: number;
+  median: number | null;
+  mad: number | null;
+  robust_sigma: number | null;
+  lower_bound: number | null;
+  upper_bound: number | null;
+}
+
+export interface BaselineMetricEvaluation {
+  status: "normal" | "anomaly" | "insufficient_data";
+  value: number | null;
+  median?: number;
+  mad?: number;
+  robust_z_score?: number;
+  direction?: string;
+  lower_bound?: number;
+  upper_bound?: number;
+  message?: string;
+}
+
+export interface BaselineSnapshot {
+  id: number;
+  org_id: number;
+  window_days: number;
+  status: "ready" | "insufficient_data";
+  evaluation_day: number | null;
+  sample_days: string[];
+  series: Record<string, { day: string; value: number }[]>;
+  metrics: {
+    profiles: Record<string, BaselineMetricProfile>;
+    evaluation_day: string | null;
+    evaluation_values: Record<string, number | null>;
+    anomalies: Record<string, BaselineMetricEvaluation>;
+    minimum_sample_days: number;
+    anomaly_threshold: number;
+  };
+  created: number;
+}
+
+export interface BaselineModelResult {
+  initialized: boolean;
+  status: "not_initialized" | "ready" | "insufficient_data";
+  snapshot: BaselineSnapshot | null;
+}
+
 export interface RiskOverview {
   score?: number;
   level?: string;
