@@ -68,6 +68,9 @@ def _parse_nmap_xml(payload: str) -> List[Dict[str, str]]:
         raise ValueError("Nmap returned malformed XML; snapshot is incomplete") from exc
     if root.tag != "nmaprun":
         raise ValueError("Nmap returned an unexpected XML document")
+    finished = root.find("./runstats/finished")
+    if finished is None or finished.attrib.get("exit") != "success":
+        raise ValueError("Nmap XML has no successful completion marker")
     for host in root.findall("host"):
         address = host.find("address")
         host_value = address.attrib.get("addr", "") if address is not None else ""
