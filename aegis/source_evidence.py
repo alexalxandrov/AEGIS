@@ -609,7 +609,9 @@ def apply_dns_a_lifecycle_policy(conn, evaluation_id: int) -> dict[str, Any]:
                     {"rrtype": "A", "value": address},
                 )
                 finding = conn.execute(
-                    """SELECT id,obs_ids,occurrence_count FROM finding
+                    """SELECT id,obs_ids,identity_key,occurrence_count,
+                              resolution_source_evaluation_id
+                       FROM finding
                        WHERE asset_id=? AND UPPER(kind)='DNS_A_PRESENT'
                          AND identity_key=? AND state='resolved'
                          AND resolution_source_evaluation_id IS NOT NULL
@@ -621,11 +623,50 @@ def apply_dns_a_lifecycle_policy(conn, evaluation_id: int) -> dict[str, Any]:
                 ).fetchone()
                 if finding is None:
                     continue
+                previous_evaluation = conn.execute(
+                    """SELECT source,dataset_key,status,coverage_complete,
+                              absence_authoritative,details_json
+                       FROM source_evaluation WHERE id=?""",
+                    (finding["resolution_source_evaluation_id"],),
+                ).fetchone()
+                if (
+                    previous_evaluation is None
+                    or previous_evaluation["source"] != "dns"
+                    or previous_evaluation["dataset_key"] != "domain_dns_A_rrset"
+                    or previous_evaluation["status"] != "done"
+                    or not bool(previous_evaluation["coverage_complete"])
+                    or not bool(previous_evaluation["absence_authoritative"])
+                ):
+                    summary["skipped_findings"] += 1
+                    continue
                 try:
-                    ids = json.loads(finding["obs_ids"] or "[]")
+                    previous_details = json.loads(
+                        previous_evaluation["details_json"] or "{}"
+                    )
                 except (TypeError, ValueError, json.JSONDecodeError):
-                    ids = []
-                if ids != [int(observation["id"])]:
+                    previous_details = {}
+                previous_result = (
+                    previous_details.get("asset_results", {}).get(str(asset_id))
+                    if isinstance(previous_details, dict)
+                    and isinstance(previous_details.get("asset_results"), dict)
+                    else None
+                )
+                if (
+                    not isinstance(previous_result, dict)
+                    or previous_result.get("coverage_complete") is not True
+                    or previous_result.get("outcome") != "negative"
+                    or previous_result.get("negative_proof")
+                        not in allowed_negative_proofs
+                ):
+                    summary["skipped_findings"] += 1
+                    continue
+                previous_evidence = _dns_a_observation_for_finding(
+                    conn, asset_id=asset_id, finding_row=finding
+                )
+                if (
+                    previous_evidence is None
+                    or int(previous_evidence["id"]) != int(observation["id"])
+                ):
                     summary["skipped_findings"] += 1
                     continue
                 occurrence = max(1, int(finding["occurrence_count"] or 1)) + 1
