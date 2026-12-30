@@ -54,6 +54,29 @@ def _source_authoritative_negative_proofs(conn, source: str) -> frozenset[str]:
     )
 
 
+def _source_authoritative_datasets(conn, source: str) -> frozenset[str]:
+    row = conn.execute(
+        "SELECT meta_json FROM source_registry WHERE LOWER(name)=?",
+        (source,),
+    ).fetchone()
+    if row is None:
+        return frozenset()
+    try:
+        metadata = json.loads(row["meta_json"] or "{}")
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return frozenset()
+    if not isinstance(metadata, dict) or metadata.get("absence_authoritative") is not True:
+        return frozenset()
+    values = metadata.get("absence_authoritative_datasets")
+    if not isinstance(values, list):
+        return frozenset()
+    return frozenset(
+        str(value).strip()
+        for value in values
+        if isinstance(value, str) and str(value).strip() and str(value).strip() != "*"
+    )
+
+
 def _source_declares_authoritative_absence(conn, source: str) -> bool:
     return bool(_source_authoritative_negative_proofs(conn, source))
 
@@ -131,6 +154,10 @@ def record_source_evaluation(
             raise ValueError("authoritative absence requires a complete done result")
         if not _source_declares_authoritative_absence(conn, source_name):
             raise ValueError("source registry does not declare authoritative absence")
+        if dataset not in _source_authoritative_datasets(conn, source_name):
+            raise ValueError(
+                "dataset is not declared for authoritative absence by the source registry"
+            )
     run = conn.execute(
         "SELECT org_id,status,started,finished,sources_json FROM scan_run WHERE id=?",
         (run_id,),
@@ -279,6 +306,9 @@ def evaluate_absence_authority(
             return decision
         if not _source_declares_authoritative_absence(conn, source_name):
             decision["reason"] = "source registry does not declare authoritative absence"
+            return decision
+        if dataset not in _source_authoritative_datasets(conn, source_name):
+            decision["reason"] = "dataset is not declared for authoritative absence by the source registry"
             return decision
         try:
             details = json.loads(row["details_json"] or "{}")
