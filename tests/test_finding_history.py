@@ -446,6 +446,31 @@ def test_finding_history_api_returns_state_timeline():
                 assert second_page["items"][0]["note"] == "Verified by operator"
                 assert second_page["items"][0]["severity"] == "high"
                 assert second_page["items"][0]["text"] == "API timeline test"
+
+                latest_history = client.get(
+                    f"/api/findings/{finding_id}/history",
+                    params={"order": "desc", "limit": 1},
+                )
+                assert latest_history.status_code == 200
+                latest_page = latest_history.json()
+                assert latest_page["order"] == "desc"
+                assert [item["event_type"] for item in latest_page["items"]] == [
+                    "state_changed"
+                ]
+                assert latest_page["has_more"] is True
+                prior_history = client.get(
+                    f"/api/findings/{finding_id}/history",
+                    params={
+                        "order": "desc",
+                        "limit": 1,
+                        "before_id": latest_page["next_before_id"],
+                    },
+                )
+                assert prior_history.status_code == 200
+                assert [item["event_type"] for item in prior_history.json()["items"]] == [
+                    "created"
+                ]
+                assert prior_history.json()["has_more"] is False
     finally:
         config.DB_PATH = old_db_path
         config.DATA_DIR = old_data_dir
