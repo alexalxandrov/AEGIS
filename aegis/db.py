@@ -434,6 +434,8 @@ def _ensure_finding_history(conn: sqlite3.Connection) -> None:
                    ((julianday('now') - 2440587.5) * 86400.0),
                    CASE
                        WHEN OLD.state IS NOT NEW.state AND NEW.state='open'
+                            AND COALESCE(NEW.occurrence_count,1)>
+                                COALESCE(OLD.occurrence_count,1)
                            THEN 'reopened'
                        WHEN OLD.state IS NOT NEW.state
                            THEN 'state_changed'
