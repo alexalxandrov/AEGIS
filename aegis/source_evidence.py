@@ -118,8 +118,6 @@ def record_source_evaluation(
             raise ValueError("authoritative absence requires a complete done result")
         if not _source_declares_authoritative_absence(conn, source_name):
             raise ValueError("source registry does not declare authoritative absence")
-        asset_results = _asset_result_proofs(ids, details)
-        details = {**(details or {}), "asset_results": asset_results}
     run = conn.execute(
         "SELECT org_id,status,started,finished,sources_json FROM scan_run WHERE id=?",
         (run_id,),
@@ -160,6 +158,9 @@ def record_source_evaluation(
     ).fetchone()[0]
     if int(asset_count) != len(ids):
         raise ValueError("every scoped asset must belong to the scan organization")
+    if absence_authoritative:
+        asset_results = _asset_result_proofs(ids, details)
+        details = {**(details or {}), "asset_results": asset_results}
 
     now = time.time()
     start_at = task_started
