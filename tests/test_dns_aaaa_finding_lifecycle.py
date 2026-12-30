@@ -229,7 +229,7 @@ def test_dns_aaaa_findings_are_not_resolved_by_cached_negative_or_failed_source(
         connection.close()
 
 
-def test_replaying_older_dns_aaaaaaa_negative_evaluation_cannot_close_after_newer_positive():
+def test_replaying_older_dns_aaaa_negative_evaluation_cannot_close_after_newer_positive():
     connection, org_id, asset_id, _observation_id, finding_id = _connection()
     try:
         negative_evaluation = _record_dns_run(
