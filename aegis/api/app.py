@@ -969,14 +969,30 @@ def create_app() -> FastAPI:
             "dns_aaaa": "dns",
             "email": "email_policy",
             "ct": "crt.sh",
+            "ti_domain": "threat_intel",
+            "dns_passive": "passive_dns",
         }
-        passive_sources = set(jobs.default_sources("passive"))
+        passive_sources = set(jobs.default_sources("passive")) | {
+            "threat_intel", "passive_dns"
+        }
+        domain_only_sources = {
+            "email_policy", "crt.sh", "threat_intel", "sslbl_cert",
+            "passive_dns",
+        }
+        ip_only_sources = {
+            "local_ip2asn", "local_rir_stats", "local_geoip", "public_feeds",
+        }
         selected_sources = set()
         unsupported_sources = set()
         for reference in evidence_refs:
             source_name = str(reference.get("source") or "").strip().lower()
             mapped = source_aliases.get(source_name, source_name)
-            if mapped in passive_sources:
+            compatible_kind = (
+                mapped not in domain_only_sources | ip_only_sources
+                or (mapped in domain_only_sources and asset_kind == "domain")
+                or (mapped in ip_only_sources and asset_kind == "ip")
+            )
+            if mapped in passive_sources and compatible_kind:
                 selected_sources.add(mapped)
             else:
                 unsupported_sources.add(source_name or "(unknown)")
