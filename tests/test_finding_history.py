@@ -52,6 +52,16 @@ def test_finding_insert_state_reopen_evidence_and_note_changes_are_audited():
         ).fetchall()
         assert [row["event_type"] for row in created] == ["created"]
         assert json.loads(created[0]["obs_ids"]) == [observation_id]
+        current = connection.execute(
+            "SELECT identity_key,rule_version,occurrence_count FROM finding WHERE id=?",
+            (finding_id,),
+        ).fetchone()
+        self.assertTrue(current["identity_key"])
+        self.assertEqual(current["rule_version"], "1")
+        self.assertEqual(current["occurrence_count"], 1)
+        self.assertEqual(created[0]["identity_key"], current["identity_key"])
+        self.assertEqual(created[0]["rule_version"], "1")
+        self.assertEqual(created[0]["occurrence_count"], 1)
 
         connection.execute(
             "UPDATE finding SET state='accepted',note='Operator accepted' WHERE id=?",
@@ -136,6 +146,9 @@ def test_legacy_findings_receive_one_limited_precision_snapshot_on_upgrade():
         assert event["history_precision"] == "legacy_state_snapshot"
         assert event["note"] == "legacy state"
         assert json.loads(event["obs_ids"]) == [observation_id]
+        assert event["identity_key"]
+        assert event["rule_version"] == "1"
+        assert event["occurrence_count"] == 1
 
         db.migrate(connection)
         assert connection.execute(
