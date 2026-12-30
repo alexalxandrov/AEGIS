@@ -4,7 +4,7 @@ import time
 
 import pytest
 
-from aegis import db, store
+from aegis import db, jobs, store
 from aegis.source_evidence import (
     evaluate_absence_authority,
     record_source_evaluation,
@@ -62,6 +62,13 @@ def test_only_complete_authoritative_asset_scoped_result_can_support_absence():
             absence_authoritative=True,
             details={"answers": 0, "resolver_errors": []},
         )
+        run_detail = jobs.get_run(connection, run_id)
+        assert len(run_detail["source_evaluations"]) == 1
+        assert run_detail["source_evaluations"][0]["asset_ids"] == [first_asset]
+        assert run_detail["source_evaluations"][0]["details"] == {
+            "answers": 0, "resolver_errors": []
+        }
+        assert run_detail["source_evaluations"][0]["absence_authoritative"] is True
         result = evaluate_absence_authority(
             connection,
             asset_id=first_asset,
