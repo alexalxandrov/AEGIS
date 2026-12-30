@@ -379,4 +379,78 @@ class T(unittest.TestCase):
             "rule_version": "2",
         }]), [])
 
+
+    def test_observation_ttl_is_optional_and_never_infers_expiry_without_source_ttl(self):
+        c = db.connect(":memory:")
+        c.execute("INSERT INTO organization(name) VALUES('o')")
+        asset_id, _ = store.upsert_asset(c, 1, "domain", "ttl.example")
+
+        self.assertEqual(
+            store.freshness_status(None, 60, as_of=100)["status"], "unknown"
+        )
+        self.assertEqual(
+            store.freshness_status(100, None, as_of=200)["status"], "unknown"
+        )
+        self.assertEqual(
+            store.freshness_status(100, 30, as_of=129)["status"], "fresh"
+        )
+        self.assertEqual(
+            store.freshness_status(100, 30, as_of=130)["status"], "expired"
+        )
+        self.assertEqual(
+            store.freshness_status(100, 0, as_of=100)["status"], "expired"
+        )
+
+        self.assertTrue(
+            store.observe(c, asset_id, "dns", "A", ["192.0.2.10"], ttl=120)
+        )
+        first = c.execute(
+            "SELECT ttl,last_confirmed FROM observation WHERE asset_id=?",
+            (asset_id,),
+        ).fetchone()
+        self.assertEqual(first["ttl"], 120)
+        previous_confirmation = first["last_confirmed"]
+
+        # Same evidence refreshes confirmation but preserves an existing TTL
+        # when an adapter does not provide a replacement value.
+        self.assertFalse(
+            store.observe(c, asset_id, "dns", "A", ["192.0.2.10"])
+        )
+        refreshed = c.execute(
+            "SELECT ttl,last_confirmed FROM observation WHERE asset_id=?",
+            (asset_id,),
+        ).fetchone()
+        self.assertEqual(refreshed["ttl"], 120)
+        self.assertGreaterEqual(refreshed["last_confirmed"], previous_confirmation)
+
+        # A source-provided replacement TTL updates the existing observation.
+        self.assertFalse(
+            store.observe(c, asset_id, "dns", "A", ["192.0.2.10"], ttl=60)
+        )
+        self.assertEqual(
+            c.execute("SELECT ttl FROM observation WHERE asset_id=?", (asset_id,)).fetchone()["ttl"],
+            60,
+        )
+
+        # New evidence without a new TTL becomes unknown rather than inheriting
+        # a potentially unrelated expiry from the previous value.
+        self.assertTrue(
+            store.observe(c, asset_id, "dns", "A", ["192.0.2.11"])
+        )
+        current = c.execute(
+            "SELECT ttl FROM observation WHERE asset_id=? ORDER BY id DESC LIMIT 1",
+            (asset_id,),
+        ).fetchone()
+        self.assertIsNone(current["ttl"])
+        self.assertEqual(
+            store.freshness_status(time.time(), current["ttl"])["status"],
+            "unknown",
+        )
+
+        for invalid_ttl in (-1, float("inf"), True):
+            with self.assertRaises(ValueError):
+                store.observe(
+                    c, asset_id, "dns", "invalid", "x", ttl=invalid_ttl
+                )
+
 if __name__ == "__main__": unittest.main()
