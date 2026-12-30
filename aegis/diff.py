@@ -243,17 +243,11 @@ def save(c, events):
             current_evidence = []
 
         same_evidence = current_evidence == evidence_ids
-        reopening = current_state in {"resolved", "baseline"} and not same_evidence
-        metadata_changed = (
-            existing["severity"] != event["severity"]
-            or existing["text"] != event["text"]
-            or (existing["rule_version"] or DEFAULT_RULE_VERSION) != rule_version
-        )
-        if same_evidence and not metadata_changed:
+        if same_evidence:
+            # Repeated polling of the same observation IDs is not a new
+            # occurrence. Re-evaluation metadata alone cannot reopen a finding.
             continue
-        if current_state in {"resolved", "baseline"} and same_evidence:
-            # Repeated polling of the same evidence is not a recurrence.
-            continue
+        reopening = current_state in {"resolved", "baseline"}
 
         next_state = "open" if reopening else current_state
         occurrence_count = int(existing["occurrence_count"] or 1)
