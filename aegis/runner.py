@@ -1543,16 +1543,25 @@ def run_org(
     # never opens a connection to target hosts; the only network fetch is the
     # public certificate SHA-1 blacklist (cached for ten minutes).
     if real_sources and _source_enabled(enabled_sources, "sslbl_cert"):
-        tls_rows = conn.execute(
-            """SELECT a.id AS asset_id,a.value AS asset_value,o.id AS observation_id,o.value
-               FROM observation o
-               JOIN asset a ON a.id=o.asset_id
-               WHERE a.org_id=? AND a.kind='domain'
-                 AND UPPER(COALESCE(a.scope,'CANDIDATE')) <> 'OUT_OF_SCOPE'
-                 AND o.source='web' AND o.key='tls'
-               ORDER BY o.id DESC""",
-            (org_id,),
-        ).fetchall()
+        scoped_domain_rows = _inventory_asset_rows(
+            conn, org_id, "domain", asset_ids
+        )
+        scoped_domain_ids = sorted(int(row["id"]) for row in scoped_domain_rows)
+        if scoped_domain_ids:
+            placeholders = ",".join("?" for _ in scoped_domain_ids)
+            tls_rows = conn.execute(
+                f"""SELECT a.id AS asset_id,a.value AS asset_value,
+                           o.id AS observation_id,o.value
+                    FROM observation o
+                    JOIN asset a ON a.id=o.asset_id
+                    WHERE a.org_id=? AND a.kind='domain'
+                      AND a.id IN ({placeholders})
+                      AND o.source='web' AND o.key='tls'
+                    ORDER BY o.id DESC""",
+                [org_id, *scoped_domain_ids],
+            ).fetchall()
+        else:
+            tls_rows = []
         latest_by_asset = {}
         for row in tls_rows:
             asset_key = int(row["asset_id"])
@@ -1576,6 +1585,7 @@ def run_org(
         if not latest_by_asset:
             total_stats["sslbl_cert_skipped"] = "no stored TLS certificate fingerprints"
         else:
+            source_asset_ids["sslbl_cert"] = sorted(latest_by_asset)
             feed_id, feed_created = _insert_asset(
                 conn, org_id, "intel_feed", "sslbl-certificate-sha1",
                 scope="THIRD_PARTY",
