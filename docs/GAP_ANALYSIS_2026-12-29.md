@@ -380,3 +380,11 @@ This closes one bypass and hardens the current static producer inventory. It doe
 - Regression tests assert min TTL persistence for agreeing A/AAAA resolver results, then pin the observation timestamp and verify that a later cache hit cannot move it forward or modify the TTL.
 
 Missing TTL and resolver disagreement remain `unknown`; no value is synthesized. This change fixes primary DNS evidence freshness and does not expand automatic closure beyond the existing authoritative A/AAAA proof contracts.
+## 30. Email-policy exact-scope source evaluation (2026-12-30)
+
+- The email-policy collector now reports the exact domain asset on which its SPF/DMARC/DKIM check was attempted.
+- `jobs._SOURCE_EVALUATION_DATASETS` maps that scope to the persisted `email_policy` source task and dataset `domain_email_policy`; the append-only ledger therefore records exact run/source/task status and asset set.
+- The row is execution-only: both `coverage_complete` and `absence_authoritative` stay false. A completed query batch is not a complete negative proof for all mail-policy records or DKIM selectors.
+- Regression tests cover asset-scope isolation in `runner.run_org()` and verify the ledger's exact dataset, asset set and non-authoritative flags.
+
+Remaining work is a trustworthy per-record completeness and negative-proof contract for SPF, DMARC and DKIM before any mail-policy finding can be resolved automatically.
