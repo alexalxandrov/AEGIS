@@ -117,3 +117,44 @@ def test_network_scan_ledger_scope_contains_only_ip_targets_that_pass_scope_gate
         }
     finally:
         connection.close()
+
+
+def test_active_domain_source_scopes_are_recorded_only_after_scope_gate():
+    connection = db.connect(":memory:")
+    try:
+        connection.execute(
+            "INSERT INTO organization(id,name,created) VALUES(1,'Active source scope test',1)"
+        )
+        domain_id, _ = db.insert_asset(
+            connection, 1, "domain", "active-scope.example", scope.CANDIDATE
+        )
+        connection.commit()
+
+        with (
+            patch("aegis.runner.scope.require_active", return_value=None),
+            patch("aegis.tentacles.network_scan.run_network_scan", return_value=[]),
+            patch("aegis.runner.dns.resolve", return_value={"values": []}),
+            patch("aegis.runner.wordlist.WORDS", ["www"]),
+        ):
+            stats = runner.run_org(
+                connection,
+                "Active source scope test",
+                web_fn=lambda _conn, _asset: {},
+                crawler_fn=lambda _conn, _asset: {"crawler_pages_count": 0},
+                allow_active=True,
+                brute=True,
+                real_sources=True,
+                enabled_sources={
+                    "network_scan", "http_tls", "crawler", "dns_brute"
+                },
+                asset_ids=[domain_id],
+            )
+
+        assert stats["source_asset_ids"] == {
+            "network_scan_domain": [domain_id],
+            "http_tls": [domain_id],
+            "crawler": [domain_id],
+            "dns_brute": [domain_id],
+        }
+    finally:
+        connection.close()
