@@ -99,6 +99,7 @@ def resolve(name: str, rtype: str, resolvers=None, query_fn=None):
     """
     resolver_names = list(resolvers or []) or ["system"]
     per_resolver = {}
+    per_resolver_ttls = {}
     errors = {}
     all_values = []
 
@@ -114,12 +115,17 @@ def resolve(name: str, rtype: str, resolvers=None, query_fn=None):
                 answers = configured.resolve(name, rtype, lifetime=5)
             if answers is None:
                 errors[resolver_name] = "no_response"
-                return []
+                return [], None
+            rrset = getattr(answers, "rrset", None)
+            raw_ttl = getattr(rrset, "ttl", None) if rrset is not None else None
+            answer_ttl = (
+                None if raw_ttl is None else max(0, int(raw_ttl))
+            )
             values = [
                 str(item.to_text().strip()) if hasattr(item, "to_text") else str(item).strip()
                 for item in answers
             ]
-            return list(dict.fromkeys(value for value in values if value))
+            return list(dict.fromkeys(value for value in values if value)), answer_ttl
         except dns.resolver.NoAnswer:
             errors[resolver_name] = "no_answer"
         except dns.resolver.NXDOMAIN:
@@ -128,16 +134,18 @@ def resolve(name: str, rtype: str, resolvers=None, query_fn=None):
             errors[resolver_name] = "timeout"
         except Exception as exc:
             errors[resolver_name] = type(exc).__name__
-        return []
+        return [], None
 
     for resolver_name in resolver_names:
-        values = query(resolver_name)
+        values, answer_ttl = query(resolver_name)
         per_resolver[resolver_name] = values
+        per_resolver_ttls[resolver_name] = answer_ttl
         all_values.extend(values)
 
     if not any(per_resolver.values()) and "system" not in per_resolver:
-        values = query("system")
+        values, answer_ttl = query("system")
         per_resolver["system"] = values
+        per_resolver_ttls["system"] = answer_ttl
         all_values.extend(values)
 
     # A resolver timeout/no-response is not agreement with a successful
@@ -152,8 +160,20 @@ def resolve(name: str, rtype: str, resolvers=None, query_fn=None):
         not hard_errors
         and len(set(resolver_answers)) <= 1
     )
+    answering_resolvers = [
+        name for name, values in per_resolver.items() if values
+    ]
+    answer_ttls = [
+        per_resolver_ttls.get(name) for name in answering_resolvers
+    ]
+    ttl = (
+        min(answer_ttls)
+        if agree and answer_ttls and all(value is not None for value in answer_ttls)
+        else None
+    )
     return {
         "values": list(dict.fromkeys(all_values)),
+        "ttl": ttl,
         "agree": agree,
         "per_resolver": per_resolver,
         "errors": errors,
