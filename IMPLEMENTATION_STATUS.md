@@ -470,7 +470,7 @@ Recovery counters must not be conflated with roadmap completion. Formal product 
 
 A SQLite append-only `finding_event` timeline records changes to finding records from the moment the migration is installed.
 
-- Database triggers record `created`, `state_changed`, `reopened`, `evidence_updated` and `note_updated` events, including previous/new state, current evidence IDs, actor label, note and a fractional Unix timestamp.
+- Database triggers record `created`, `state_changed`, `reopened`, `evidence_updated`, `note_updated`, `details_updated` and `rule_updated` events, including previous/new state, current observation IDs, severity, text, identity key, rule version, occurrence count, actor label, note and a fractional Unix timestamp.
 - Triggers make the audit path independent of whether a state/evidence update originates in the API or another SQL caller. Events are written in the same transaction as the finding mutation.
 - Separate SQLite guards reject UPDATE and DELETE on `finding_event`; only INSERT is allowed, preserving the append-only audit contract.
 - `GET /api/findings/{finding_id}/history` returns the finding's ordered event timeline and parsed observation IDs with bounded keyset pagination (`after_id`, `limit`, `next_after_id`).
@@ -480,23 +480,23 @@ A SQLite append-only `finding_event` timeline records changes to finding records
 ### Remaining Stage 07 work
 
 - Finding identity, recurrence semantics, stale/expiry, and rule-versioned provenance are still not formalized.
-- The timeline records the state/evidence values written to the finding row, but does not yet enforce a transition state machine or verification-before-resolved policy.
+- The timeline now snapshots finding severity/text/rule version at each mutation. It does not yet enforce a transition state machine or verification-before-resolved policy.
 - False-positive/suppression policy and source-error classification remain separate open work. No source failure is turned into a target finding by this change.
 
 This is an audit-history increment, not full Stage 07 acceptance.
 
 ## Finding identity, recurrence and suppression (2026-12-30; branch `aegis/finding-lifecycle-history`)
 
-SQLite schema version 2 adds stable identity and recurrence fields to the finding record.
+SQLite schema version 3 adds stable identity/recurrence fields and severity/text snapshots to finding history. Existing v2 databases are backed up to `.pre-v3.bak` before migration.
 
 - `finding_identity_key()` produces an opaque deterministic key from the asset, rule kind and optional stable discriminator. It excludes observation IDs and timestamps, so the same condition keeps its identity as evidence changes.
 - A partial unique index on `(asset_id, identity_key)` prevents duplicate active records for the same rule instance. `NEW_PORT` and `NEW_VULN` use per-port/per-CVE discriminators so separate exposures are not collapsed into one finding.
 - `diff.save()` still requires valid observation IDs belonging to the same asset. Re-saving the same evidence IDs is idempotent. New evidence updates the existing finding and its `last_seen`; the previous observation IDs remain preserved in append-only event history.
 - New evidence reopens a `resolved` or `baseline` finding only when its observation-ID set changes. The same evidence cannot reopen a resolved finding. A real recurrence increments `occurrence_count`; a manual operator change back to `open` is recorded as `state_changed`, not a recurrence.
 - `accepted` and `false_positive` are explicit suppression states and are not auto-reopened by source evidence. `diff.visible()` applies the same identity/evidence/suppression semantics before presentation.
-- Finding rows carry `identity_key`, `rule_version`, `first_seen`, `last_seen` and `occurrence_count`. Event rows snapshot identity, rule version and occurrence count alongside evidence IDs. `GET /api/findings/{id}` includes linked observations with source/key; history endpoint exposes the rule/identity snapshot.
-- Legacy migration preserves every old finding row. For each asset/rule group, only one preferred legacy row receives the canonical identity; duplicate historical rows are not silently merged. Assetless legacy findings are left without identity. Existing schema-v1 databases are backed up to `.pre-v2.bak` before migration.
-- Regression tests cover deduplication, new-evidence updates, recurrence, manual state changes, suppression, per-port identity, legacy duplicate preservation and schema-v2 backup.
+- Finding rows carry `identity_key`, `rule_version`, `first_seen`, `last_seen` and `occurrence_count`. Event rows snapshot identity, rule version, occurrence count, severity and text alongside evidence IDs. Metadata-only changes are recorded as `details_updated` or `rule_updated` without creating a new finding. `GET /api/findings/{id}` includes linked observations with source/key; history endpoint exposes the rule/identity snapshot.
+- Legacy migration preserves every old finding row. For each asset/rule group, only one preferred legacy row receives the canonical identity; duplicate historical rows are not silently merged. Assetless legacy findings are left without identity. Existing schema-v2 databases are backed up to `.pre-v3.bak` before migration; older schema-v1 backup coverage remains in the migration tests.
+- Regression tests cover deduplication, new-evidence updates, recurrence, manual state changes, suppression, per-port identity, legacy duplicate preservation, v2→v3 event-table rebuild, severity/text snapshots, metadata-only updates and schema-v3 backup.
 
 ### Remaining Stage 07 work
 
