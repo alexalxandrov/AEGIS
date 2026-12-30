@@ -102,6 +102,7 @@ class AEGISEngine:
     def add_finding(
         self, asset_id: int, type_: str, description: str,
         evidence: str = "[]", confidence: float = 0.0,
+        identity: dict[str, Any] | None = None,
     ) -> int:
         """Persist an engine finding through the canonical lifecycle pipeline.
 
@@ -154,6 +155,8 @@ class AEGISEngine:
         text = str(description or "").strip()
         if not kind or not text:
             raise ValueError("finding kind and description are required")
+        if identity is not None and not isinstance(identity, dict):
+            raise ValueError("finding identity must be a JSON object")
 
         # This shared path validates evidence again at the persistence boundary,
         # applies the registered rule's immutable classification contract,
@@ -166,8 +169,9 @@ class AEGISEngine:
             "severity": "info",
             "text": text,
             "obs": valid_cites,
+            "identity": identity,
         }])
-        identity_key = finding_identity_key(int(asset_id), kind)
+        identity_key = finding_identity_key(int(asset_id), kind, identity)
         row = self.db.execute(
             """SELECT id,state FROM finding
                WHERE asset_id=? AND identity_key=? LIMIT 1""",
