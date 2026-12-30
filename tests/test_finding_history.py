@@ -359,6 +359,10 @@ def test_finding_history_api_returns_state_timeline():
                 assert detail_item["evidence_ids_total"] == 3
                 assert detail_item["evidence_count"] == 2
                 assert detail_item["evidence_refs_truncated"] is False
+                assert detail_item["evidence_refs_complete"] is False
+                assert detail_item["evidence_ids_invalid"] == 0
+                assert detail_item["revalidation_status"] == "unknown"
+                assert detail_item["needs_revalidation"] is False
                 assert detail_item["evidence_sources"] == ["test"]
                 refs_by_id = {
                     item["id"]: item for item in detail_item["evidence_refs"]
@@ -376,7 +380,7 @@ def test_finding_history_api_returns_state_timeline():
                 assert refs_by_id[fresh_observation_id]["freshness"] == "fresh"
                 assert refs_by_id[fresh_observation_id]["ttl"] == 3600.0
                 assert refs_by_id[fresh_observation_id]["expires_at"] > time.time()
-                assert detail_item["evidence_freshness"] == "mixed"
+                assert detail_item["evidence_freshness"] == "unknown"
                 assert detail_item["evidence_freshness_checked_at"] >= 61
                 assert [
                     item["id"] for item in detail_item["observations"]
@@ -397,8 +401,44 @@ def test_finding_history_api_returns_state_timeline():
                 assert listing_item["evidence_obs_ids"] == [
                     observation_id, fresh_observation_id
                 ]
-                assert listing_item["evidence_freshness"] == "mixed"
+                assert listing_item["evidence_freshness"] == "unknown"
+                assert listing_item["revalidation_status"] == "unknown"
                 assert listing_item["evidence_refs"][0]["source"] == "test"
+
+                # Once the foreign observation ID is removed, freshness becomes
+                # complete: one expired plus one fresh reference requires partial
+                # revalidation, while two expired references require full recheck.
+                connection = db.connect()
+                try:
+                    connection.execute(
+                        "UPDATE finding SET obs_ids=? WHERE id=?",
+                        (
+                            json.dumps([observation_id, fresh_observation_id]),
+                            finding_id,
+                        ),
+                    )
+                    connection.commit()
+                finally:
+                    connection.close()
+                partial_detail = client.get(f"/api/findings/{finding_id}").json()
+                assert partial_detail["evidence_refs_complete"] is True
+                assert partial_detail["evidence_freshness"] == "mixed"
+                assert partial_detail["revalidation_status"] == "partial"
+                assert partial_detail["needs_revalidation"] is True
+
+                connection = db.connect()
+                try:
+                    connection.execute(
+                        "UPDATE observation SET last_confirmed=1,ttl=60 WHERE id=?",
+                        (fresh_observation_id,),
+                    )
+                    connection.commit()
+                finally:
+                    connection.close()
+                expired_detail = client.get(f"/api/findings/{finding_id}").json()
+                assert expired_detail["evidence_freshness"] == "expired"
+                assert expired_detail["revalidation_status"] == "required"
+                assert expired_detail["needs_revalidation"] is True
 
                 changed = client.post(
                     f"/api/findings/{finding_id}/state",
