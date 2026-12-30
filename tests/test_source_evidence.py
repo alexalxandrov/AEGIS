@@ -282,6 +282,148 @@ def test_negative_proof_must_be_declared_by_source_registry():
         connection.close()
 
 
+def test_dns_a_runner_per_asset_negative_proof_flows_through_source_ledger():
+    from aegis.sources import ensure_registry
+
+    connection, org_id, first_asset, second_asset = _fixture()
+    try:
+        ensure_registry(connection)
+        connection.execute(
+            """UPDATE source_registry SET meta_json=?
+               WHERE LOWER(name)='dns'""",
+            (json.dumps({
+                "fixture": "example.com",
+                "absence_authoritative": True,
+                "negative_proof_classes": [
+                    "nxdomain_consensus", "nodata_consensus"
+                ],
+            }),),
+        )
+        run_id = _run(connection, org_id, status="done", source="dns")
+        result = jobs._record_source_evaluations(
+            connection,
+            run_id,
+            {"dns_A_authority": [first_asset]},
+            {
+                "domain_dns_A_rrset": {
+                    str(first_asset): {
+                        "coverage_complete": True,
+                        "outcome": "negative",
+                        "negative_proof": "nxdomain_consensus",
+                        "resolver_count": 2,
+                        "cache_hit": False,
+                    }
+                }
+            },
+        )
+        assert len(result["recorded"]) == 1
+        assert result["recorded"][0]["dataset_key"] == "domain_dns_A_rrset"
+        assert result["recorded"][0]["coverage_complete"] is True
+        assert result["recorded"][0]["absence_authoritative"] is True
+
+        allowed = evaluate_absence_authority(
+            connection,
+            asset_id=first_asset,
+            source="dns",
+            dataset_key="domain_dns_A_rrset",
+        )
+        assert allowed["authorized"] is True
+        assert allowed["negative_proof"] == "nxdomain_consensus"
+
+        wrong_asset = evaluate_absence_authority(
+            connection,
+            asset_id=second_asset,
+            source="dns",
+            dataset_key="domain_dns_A_rrset",
+        )
+        wrong_dataset = evaluate_absence_authority(
+            connection,
+            asset_id=first_asset,
+            source="dns",
+            dataset_key="domain_dns_AAAA_rrset",
+        )
+        assert wrong_asset["authorized"] is False
+        assert wrong_dataset["authorized"] is False
+    finally:
+        connection.close()
+
+
+def test_dns_a_jobs_ledger_rejects_positive_cached_and_incomplete_results():
+    from aegis.sources import ensure_registry
+
+    connection, org_id, first_asset, second_asset = _fixture()
+    try:
+        ensure_registry(connection)
+        connection.execute(
+            """UPDATE source_registry SET meta_json=?
+               WHERE LOWER(name)='dns'""",
+            (json.dumps({
+                "fixture": "example.com",
+                "absence_authoritative": True,
+                "negative_proof_classes": [
+                    "nxdomain_consensus", "nodata_consensus"
+                ],
+            }),),
+        )
+        positive_run = _run(connection, org_id, source="dns")
+        positive = jobs._record_source_evaluations(
+            connection, positive_run,
+            {"dns_A_authority": [first_asset]},
+            {"domain_dns_A_rrset": {
+                str(first_asset): {
+                    "coverage_complete": True, "outcome": "positive",
+                    "positive_proof": "resolver_consensus", "cache_hit": False,
+                }
+            }},
+        )
+        assert positive["recorded"][0]["absence_authoritative"] is True
+        positive_check = evaluate_absence_authority(
+            connection, asset_id=first_asset, source="dns",
+            dataset_key="domain_dns_A_rrset",
+        )
+        assert positive_check["authorized"] is False
+
+        incomplete_run = _run(connection, org_id, source="dns")
+        incomplete = jobs._record_source_evaluations(
+            connection, incomplete_run,
+            {"dns_A_authority": [second_asset]},
+            {"domain_dns_A_rrset": {
+                str(second_asset): {
+                    "coverage_complete": False, "outcome": "unknown",
+                    "reason": "resolver timeout", "cache_hit": False,
+                }
+            }},
+        )
+        assert incomplete["recorded"][0]["coverage_complete"] is False
+        assert incomplete["recorded"][0]["absence_authoritative"] is False
+        incomplete_check = evaluate_absence_authority(
+            connection, asset_id=second_asset, source="dns",
+            dataset_key="domain_dns_A_rrset",
+        )
+        assert incomplete_check["authorized"] is False
+
+        cached_run = _run(connection, org_id, source="dns")
+        cached = jobs._record_source_evaluations(
+            connection, cached_run,
+            {"dns_A_authority": [second_asset]},
+            {"domain_dns_A_rrset": {
+                str(second_asset): {
+                    "coverage_complete": False, "outcome": "unknown",
+                    "reason": "cached negative DNS data is not a fresh absence proof",
+                    "cache_hit": True,
+                }
+            }},
+        )
+        assert cached["recorded"][0]["absence_authoritative"] is False
+        cached_check = evaluate_absence_authority(
+            connection, asset_id=second_asset, source="dns",
+            dataset_key="domain_dns_A_rrset",
+        )
+        assert cached_check["authorized"] is False
+    finally:
+        connection.close()
+
+
 def test_authority_requires_explicit_source_registry_opt_in():
     connection, org_id, first_asset, _ = _fixture()
     try:
