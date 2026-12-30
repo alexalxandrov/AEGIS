@@ -166,7 +166,21 @@ REGISTRY: List[Dict[str, Any]] = [
         "requires_key": 0, "url": "",
         "license_note": "DNS TXT/MX metadata queries; respect resolver policy",
         "capabilities": ["SPF", "DKIM", "DMARC", "MTA-STS"],
-        "meta": {"fixture": "example.com", "dependency": "dnspython"},
+        "meta": {
+            "fixture": "example.com",
+            "dependency": "dnspython",
+            # Only exact SPF/DMARC TXT consensus datasets may prove that the
+            # corresponding policy-missing finding is absent. The aggregate
+            # email-policy/DKIM dataset is deliberately not authoritative.
+            "absence_authoritative": True,
+            "absence_authoritative_datasets": [
+                "domain_email_spf", "domain_email_dmarc"
+            ],
+            "negative_proof_classes": [
+                "spf_policy_present_consensus",
+                "dmarc_policy_present_consensus",
+            ],
+        },
     },
     {
         "name": "HTTP/TLS probes", "category": "probe", "mode": "active", "requires_key": 0,
