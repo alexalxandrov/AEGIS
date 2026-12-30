@@ -69,4 +69,176 @@ class T(unittest.TestCase):
         ]
         self.assertEqual(diff.save(c, events), [])
         self.assertEqual(c.execute("SELECT COUNT(*) FROM finding").fetchone()[0], 0)
+
+    def test_finding_identity_deduplicates_and_reopens_on_new_evidence(self):
+        c = db.connect(":memory:")
+        c.execute("INSERT INTO organization(name) VALUES('o')")
+        asset_id, _ = store.upsert_asset(c, 1, "domain", "identity.example")
+
+        def evidence(value):
+            return c.execute(
+                """INSERT INTO observation(
+                       asset_id,source,key,value,first_seen,last_confirmed
+                   ) VALUES(?,'test','condition',?, ?, ?)""",
+                (asset_id, json.dumps(value), time.time(), time.time()),
+            ).lastrowid
+
+        first_observation = evidence({"present": True, "marker": 1})
+        event = {
+            "asset_id": asset_id, "kind": "TEST_CONDITION",
+            "severity": "high", "text": "Condition present",
+            "obs": [first_observation],
+        }
+        first = diff.save(c, [event])
+        self.assertEqual(len(first), 1)
+        finding_id = first[0]["finding_id"]
+        self.assertEqual(first[0]["occurrence_count"], 1)
+        self.assertEqual(diff.save(c, [event]), [])
+
+        second_observation = evidence({"present": True, "marker": 2})
+        changed = diff.save(c, [{
+            **event, "obs": [second_observation],
+            "text": "Condition still present with new evidence",
+        }])
+        self.assertEqual(len(changed), 1)
+        self.assertEqual(changed[0]["finding_id"], finding_id)
+        self.assertFalse(changed[0]["reopened"])
+        row = c.execute(
+            "SELECT state,occurrence_count,obs_ids,identity_key,rule_version FROM finding WHERE id=?",
+            (finding_id,),
+        ).fetchone()
+        self.assertEqual(row["state"], "open")
+        self.assertEqual(row["occurrence_count"], 1)
+        self.assertEqual(json.loads(row["obs_ids"]), [second_observation])
+        self.assertTrue(row["identity_key"])
+        self.assertEqual(row["rule_version"], "1")
+        latest_event = c.execute(
+            "SELECT event_type,obs_ids,identity_key,rule_version FROM finding_event "
+            "WHERE finding_id=? ORDER BY id DESC LIMIT 1",
+            (finding_id,),
+        ).fetchone()
+        self.assertEqual(latest_event["event_type"], "evidence_updated")
+        self.assertEqual(json.loads(latest_event["obs_ids"]), [second_observation])
+        self.assertEqual(latest_event["identity_key"], row["identity_key"])
+
+        c.execute(
+            "UPDATE finding SET state='resolved',note='Condition cleared' WHERE id=?",
+            (finding_id,),
+        )
+        third_observation = evidence({"present": True, "marker": 3})
+        recurrence = diff.save(c, [{
+            **event, "obs": [third_observation],
+            "text": "Condition recurred",
+        }])
+        self.assertEqual(len(recurrence), 1)
+        self.assertEqual(recurrence[0]["finding_id"], finding_id)
+        self.assertTrue(recurrence[0]["reopened"])
+        self.assertEqual(recurrence[0]["occurrence_count"], 2)
+        row = c.execute(
+            "SELECT state,occurrence_count,obs_ids FROM finding WHERE id=?",
+            (finding_id,),
+        ).fetchone()
+        self.assertEqual(row["state"], "open")
+        self.assertEqual(row["occurrence_count"], 2)
+        self.assertEqual(json.loads(row["obs_ids"]), [third_observation])
+        latest_event = c.execute(
+            "SELECT event_type,occurrence_count,rule_version FROM finding_event "
+            "WHERE finding_id=? ORDER BY id DESC LIMIT 1",
+            (finding_id,),
+        ).fetchone()
+        self.assertEqual(latest_event["event_type"], "reopened")
+        self.assertEqual(latest_event["occurrence_count"], 2)
+        self.assertEqual(latest_event["rule_version"], "1")
+
+    def test_same_rule_identity_can_separate_distinct_instances(self):
+        c = db.connect(":memory:")
+        c.execute("INSERT INTO organization(name) VALUES('o')")
+        asset_id, _ = store.upsert_asset(c, 1, "ip", "192.0.2.50")
+        ids = [
+            c.execute(
+                """INSERT INTO observation(asset_id,source,key,value,first_seen,last_confirmed)
+                   VALUES(?,'test','ports',?,1,1)""",
+                (asset_id, json.dumps({"port": port})),
+            ).lastrowid
+            for port in (80, 443)
+        ]
+        common = {
+            "asset_id": asset_id, "kind": "OPEN_SERVICE",
+            "severity": "medium", "text": "Open service",
+        }
+        first = diff.save(c, [{
+            **common, "identity": {"port": 80}, "obs": [ids[0]],
+        }])
+        second = diff.save(c, [{
+            **common, "identity": {"port": 443}, "obs": [ids[1]],
+        }])
+        self.assertEqual(len(first), 1)
+        self.assertEqual(len(second), 1)
+        self.assertNotEqual(first[0]["finding_id"], second[0]["finding_id"])
+        self.assertEqual(
+            c.execute("SELECT COUNT(*) FROM finding WHERE asset_id=?", (asset_id,)).fetchone()[0],
+            2,
+        )
+
+    def test_accepted_and_false_positive_findings_remain_suppressed(self):
+        c = db.connect(":memory:")
+        c.execute("INSERT INTO organization(name) VALUES('o')")
+        asset_id, _ = store.upsert_asset(c, 1, "domain", "suppressed.example")
+        first_observation = c.execute(
+            """INSERT INTO observation(asset_id,source,key,value,first_seen,last_confirmed)
+               VALUES(?,'test','marker','1',1,1)""",
+            (asset_id,),
+        ).lastrowid
+        event = {
+            "asset_id": asset_id, "kind": "SUPPRESSED_RULE",
+            "severity": "high", "text": "Suppression test",
+            "obs": [first_observation],
+        }
+        first = diff.save(c, [event])
+        finding_id = first[0]["finding_id"]
+        for state in ("accepted", "false_positive"):
+            c.execute("UPDATE finding SET state=? WHERE id=?", (state, finding_id))
+            next_observation = c.execute(
+                """INSERT INTO observation(asset_id,source,key,value,first_seen,last_confirmed)
+                   VALUES(?,'test','marker',?,2,2)""",
+                (asset_id, str(state)),
+            ).lastrowid
+            self.assertEqual(
+                diff.save(c, [{**event, "obs": [next_observation]}]),
+                [],
+            )
+            self.assertEqual(
+                c.execute("SELECT state FROM finding WHERE id=?", (finding_id,)).fetchone()["state"],
+                state,
+            )
+        self.assertEqual(
+            c.execute("SELECT COUNT(*) FROM finding WHERE asset_id=?", (asset_id,)).fetchone()[0],
+            1,
+        )
+
+    def test_legacy_finding_backfill_preserves_duplicates_and_assigns_one_identity(self):
+        c = db.connect(":memory:")
+        c.execute("INSERT INTO organization(name) VALUES('o')")
+        asset_id, _ = store.upsert_asset(c, 1, "domain", "legacy.example")
+        first_id = c.execute(
+            """INSERT INTO finding(asset_id,kind,severity,state,obs_ids,created,text)
+               VALUES(?,'LEGACY_RULE','high','open','[]',1,'older legacy row')""",
+            (asset_id,),
+        ).lastrowid
+        second_id = c.execute(
+            """INSERT INTO finding(asset_id,kind,severity,state,obs_ids,created,text)
+               VALUES(?,'LEGACY_RULE','high','resolved','[]',2,'newer legacy row')""",
+            (asset_id,),
+        ).lastrowid
+        db._ensure_finding_identity(c)
+        rows = c.execute(
+            "SELECT id,identity_key FROM finding WHERE asset_id=? ORDER BY id",
+            (asset_id,),
+        ).fetchall()
+        self.assertEqual(len(rows), 2)
+        identified = [row for row in rows if row["identity_key"]]
+        self.assertEqual(len(identified), 1)
+        self.assertEqual(identified[0]["id"], first_id)
+        self.assertIsNone(next(row["identity_key"] for row in rows if row["id"] == second_id))
+
 if __name__ == "__main__": unittest.main()
