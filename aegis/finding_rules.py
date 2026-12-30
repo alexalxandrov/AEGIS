@@ -6,6 +6,16 @@ from dataclasses import dataclass
 
 DEFAULT_RULE_VERSION = "1"
 CLASSIFICATIONS = frozenset({"fact", "warning", "hypothesis", "unclassified"})
+SOURCE_DIAGNOSTIC = "source_diagnostic"
+
+
+def is_source_diagnostic(event: dict) -> bool:
+    """Source failures are scan diagnostics, never target-state findings."""
+    return (
+        str(event.get("classification") or "").strip().lower() == SOURCE_DIAGNOSTIC
+        or str(event.get("event_type") or "").strip().lower() == SOURCE_DIAGNOSTIC
+        or str(event.get("kind") or "").strip().lower() == SOURCE_DIAGNOSTIC
+    )
 
 
 @dataclass(frozen=True)
@@ -28,7 +38,7 @@ RULES.update(_rules(
     "fact", "source_observation",
     (
         "DNS_NEW", "DNS_CHANGE", "NS_CHANGE", "MX_CHANGE", "TXT_CHANGE",
-        "CNAME_CHANGE", "PORTS_SEEN", "PORT_CLOSED", "ASN_CHANGE",
+        "CNAME_CHANGE", "PORTS_SEEN", "PORT_CLOSED", "ASN_CHANGE", "NEW_ASSET",
         "RDAP_NS_CHANGE", "RDAP_STATUS", "CERT_ISSUER_CHANGE",
         "CERT_CHANGE", "HTTP_STATUS_CHANGE", "SERVER_CHANGE", "NEW_CERTS",
     ),
@@ -46,6 +56,11 @@ RULES.update(_rules(
 def get_rule(kind: str) -> FindingRule | None:
     """Return a registered rule; unknown/legacy kinds remain unclassified."""
     return RULES.get(str(kind or "").strip().upper())
+
+
+def registered_rule_kinds() -> tuple[str, ...]:
+    """Return a stable, sorted view for docs/tests and UI rule inventories."""
+    return tuple(sorted(RULES))
 
 
 def resolve_classification(
