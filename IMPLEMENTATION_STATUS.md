@@ -654,3 +654,8 @@ No TTL is synthesized when resolvers disagree, the RRset TTL is missing, or the 
 - `_SOURCE_EVALUATION_DATASETS` maps this scope to persisted task `email_policy` and exact dataset `domain_email_policy`. The ledger recorder therefore uses the matching terminal scan-task status, scan run, organization and exact asset IDs.
 - Email-policy evaluations remain `coverage_complete=false` and `absence_authoritative=false`. A task finishing does not prove the absence of a mail policy: the current collector does not yet provide a complete per-record resolver-consensus/negative-proof contract, especially for DKIM selectors.
 - Regression tests assert the runner returns only the selected domain asset and that ledger rows preserve exact scope/dataset/status without granting automatic closure authority.
+## Runner/source-evaluation mapping guard (2026-12-30; branch `aegis/finding-lifecycle-history`)
+
+- `tests/test_source_evidence.py` now parses the runner AST and extracts every literal source scope passed to `record_source_scope()`, assigned through `source_asset_ids[...]`, or added through `source_asset_ids.setdefault()`.
+- The test asserts that every runner-emitted scope exists in `jobs._SOURCE_EVALUATION_DATASETS`; adding a new scope without an exact source/task/dataset mapping fails CI.
+- It complements the per-dataset execution-only coverage tests and prevents silent omission from the source-evaluation audit. It does not grant any adapter authority by itself.
