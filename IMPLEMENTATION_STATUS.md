@@ -478,13 +478,16 @@ A focused Stage 05 increment adds explicit asset-presence history and makes the 
 - `Graph.events_between()` and `GET /api/orgs/{org_id}/graph/diff` expose asset lifecycle and edge add/remove events over arbitrary `(from_at,to_at]` ranges. A shared deterministic order and opaque keyset cursor `(timestamp,entity_type,event_id)` provide pagination without offset-based skips or duplicates.
 - SQLite insert trigger captures new asset rows even when they enter through `db.insert_asset()`; legacy asset/edge backfills use one-time completion markers instead of rescanning the inventory on every graph access.
 - Duplicate `observed` events are coalesced only within the same one-second burst; delayed out-of-order sightings cannot revive an asset after a later disappearance.
+- `store.observe_with_id()` returns a stable ID for the persisted/current observation while preserving the existing boolean `store.observe()` API. CT `certificate_name`, DNS `resolves_to`, DNS-brute `has_subdomain`, service/certificate and intelligence edges now retain supporting observation IDs where their source evidence is available.
+- `store.reconcile_edges()` reconciles one explicitly selected relation from a caller-supplied completed snapshot, verifies target organization ownership, writes add/remove events under a savepoint, and attaches the snapshot observation IDs to removals.
+- Active `network_scan` now reconciles only `exposes_service` for the exact selected `VERIFIED` IP after a fully validated successful TCP snapshot. A valid empty result closes stale service relations; command errors, malformed/partial scanner output and target mismatch leave the prior relation state intact. Nmap XML requires its successful completion marker; malformed Naabu JSON is rejected.
 - Legacy assets are backfilled from `first_seen`; legacy assets already marked not alive receive a current-state snapshot at migration/backfill time because the exact disappearance time is unknown. The API reports `contains_legacy_backfill` when such lower-precision history is present.
-- Regression tests cover created/observed/disappeared/reappeared/retired transitions, edge closure/re-add, missing-source non-inference, stale-source rejection, legacy precision, historical scope/last-seen, API as-of nodes and cursor-paginated multi-page asset/edge diffs with organization isolation.
+- Regression tests cover created/observed/disappeared/reappeared/retired transitions, edge closure/re-add, missing-source non-inference, stale-source rejection, legacy precision, historical scope/last-seen, API as-of nodes, cursor-paginated multi-page asset/edge diffs, discovery edge observation IDs and VERIFIED-IP service-edge reconciliation on successful/failed scans.
 
 ### Remaining Stage 05 work
 
-- Evidence-TTL/source-authoritative edge reconciliation is not automated. A relationship must not be deactivated merely because one source failed or returned an empty response.
-- Full as-of reconstruction of observations/findings and automatic source-authoritative edge reconciliation remain open.
+- General evidence-TTL reconciliation across all sources is not automated. Source-specific reconciliation currently covers only `exposes_service` from a completed, validated `network_scan`; other adapters need explicit completeness/partial-error contracts before their edges can be removed.
+- Full as-of reconstruction of observations/findings remains open. Failed, malformed or partial source results must never deactivate relationships.
 - Legacy backfill cannot restore precise historical disappearance times that were never stored.
 
 This is a partial Stage 05 implementation, not a claim that temporal graph acceptance is complete.
