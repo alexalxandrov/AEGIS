@@ -77,6 +77,36 @@ class PassiveCollectorPipelineTests(unittest.TestCase):
         self.assertIn("certificate_name", edge_types)
         self.assertIn("resolves_to", edge_types)
 
+        ct_edge = self.connection.execute(
+            """SELECT obs_ids FROM edge
+               WHERE rel='certificate_name' LIMIT 1"""
+        ).fetchone()
+        self.assertIsNotNone(ct_edge)
+        ct_evidence_ids = json.loads(ct_edge["obs_ids"] or "[]")
+        self.assertTrue(ct_evidence_ids)
+        self.assertEqual(
+            self.connection.execute(
+                "SELECT source FROM observation WHERE id=?",
+                (ct_evidence_ids[0],),
+            ).fetchone()["source"],
+            "ct",
+        )
+
+        dns_edge = self.connection.execute(
+            """SELECT obs_ids FROM edge
+               WHERE rel='resolves_to' LIMIT 1"""
+        ).fetchone()
+        self.assertIsNotNone(dns_edge)
+        dns_evidence_ids = json.loads(dns_edge["obs_ids"] or "[]")
+        self.assertTrue(dns_evidence_ids)
+        self.assertEqual(
+            self.connection.execute(
+                "SELECT source FROM observation WHERE id=?",
+                (dns_evidence_ids[0],),
+            ).fetchone()["source"],
+            "dns_A",
+        )
+
         sources = {
             row["source"] for row in self.connection.execute(
                 "SELECT DISTINCT source FROM observation"
