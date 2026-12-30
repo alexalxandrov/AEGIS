@@ -134,7 +134,9 @@ export function FindingDetailPanel({ findingId }: { findingId: number }) {
           </p>
         </section>
 
-        {data.state !== "accepted" &&
+        {data.evidence_refs_complete &&
+          (data.evidence_count ?? 0) > 0 &&
+          data.state !== "accepted" &&
           data.state !== "false_positive" &&
           data.state !== "resolved" &&
           revalidation !== "current" && (
