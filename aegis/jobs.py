@@ -111,7 +111,7 @@ def _run_dict(r):
 def create_run(
     c, org_id, mode="passive", source_names=None, limit=300,
     brute=False, wayback=False, hours=48, asset_ids=None,
-    monitoring_schedule_id=None, commit=True,
+    monitoring_schedule_id=None, revalidation_finding_id=None, commit=True,
 ):
     if mode not in ("passive", "active", "full"):
         raise ValueError("mode must be passive|active|full")
@@ -148,6 +148,14 @@ def create_run(
         })
     if monitoring_schedule_id is not None:
         payload["monitoring_schedule_id"] = int(monitoring_schedule_id)
+    if revalidation_finding_id is not None:
+        if (
+            isinstance(revalidation_finding_id, bool)
+            or not isinstance(revalidation_finding_id, int)
+            or revalidation_finding_id <= 0
+        ):
+            raise ValueError("revalidation_finding_id must be a positive integer")
+        payload["revalidation_finding_id"] = int(revalidation_finding_id)
     db.enqueue(c, "scan", payload, run_id=run_id, commit=False)
     if commit:
         c.commit()
@@ -671,6 +679,13 @@ def execute_run(run_id: int):
         payload = json.loads(payload_row.get("payload") or "{}")
         if not isinstance(payload, dict):
             raise ValueError("scan task payload must be a JSON object")
+        revalidation_finding_id = payload.get("revalidation_finding_id")
+        if (
+            isinstance(revalidation_finding_id, int)
+            and not isinstance(revalidation_finding_id, bool)
+            and revalidation_finding_id > 0
+        ):
+            stats["revalidation_finding_id"] = int(revalidation_finding_id)
         srcs = json.loads(run["sources_json"] or "[]")
         if not isinstance(srcs, list):
             raise ValueError("scan sources must be a JSON array")
