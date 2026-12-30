@@ -148,7 +148,7 @@ Roadmap v3 разбивает прежние 11 крупных фаз на 18 н
 - [ ] Определить stale/expiry и source-authoritative resolution; отсутствие/ошибка источника не считается исчезновением проблемы.
 - [x] Добавить append-only finding event history для created/state_changed/reopened/evidence_updated/note_updated/details_updated/rule_updated; сохранять severity/text/rule_version в каждом event, history API — read-only и с cursor pagination; legacy rows помечать только snapshot-ом на момент backfill.
 - [x] Сделать finding traceable к asset, observation IDs, source/key через связанные observations и rule_version в finding/event history.
-- [x] Ввести optional source-provided observation TTL в секундах и read-only freshness (fresh/expired/unknown) в finding API; отсутствие TTL остаётся unknown и не трактуется как stale.
+- [x] Ввести optional source-provided observation TTL в секундах и read-only freshness (fresh/expired/mixed/unknown) в finding API; отсутствие TTL остаётся unknown и не трактуется как stale.
 - [x] Подключить фактический DNS RRset TTL из DNS history collector к primary observation TTL; refresh TTL обновляет ту же observation, timeout ничего не меняет.
 - [ ] Прокинуть source TTL из остальных adapters и формализовать authoritative negative results до автоматического stale/closure.
 - [x] Добавить тесты duplicate evidence, false_positive suppression, per-port identity, recurrence/reopen и ограниченной миграции legacy identities.
