@@ -472,6 +472,38 @@ class PassiveCollectorPipelineTests(unittest.TestCase):
         self.assertEqual(evidence["ttl"], 75)
 
 
+    def test_dns_cache_provenance_is_isolated_per_worker_thread(self):
+        from threading import Thread
+
+        runner._dns_cache.clear()
+        runner._dns_cache_metadata.clear()
+        resolvers = ("192.0.2.53",)
+        answer = {"values": ["192.0.2.10"], "errors": {}}
+        with patch("aegis.runner.dns.resolve", return_value=answer) as resolve:
+            original = runner.cached_dns("thread.example", "A", resolvers)
+            main_info = runner._dns_cache_info("thread.example", "A", resolvers)
+            results = []
+
+            def cached_worker():
+                cached = runner.cached_dns("thread.example", "A", resolvers)
+                results.append((
+                    cached is original,
+                    runner._dns_cache_info("thread.example", "A", resolvers),
+                ))
+
+            worker = Thread(target=cached_worker)
+            worker.start()
+            worker.join(timeout=5)
+
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(resolve.call_count, 1)
+        self.assertTrue(results[0][0])
+        self.assertTrue(results[0][1]["cache_hit"])
+        self.assertFalse(main_info["cache_hit"])
+        self.assertEqual(main_info["observed_at"], runner._dns_cache_info(
+            "thread.example", "A", resolvers
+        )["observed_at"])
+
     def test_dns_a_result_is_classified_per_asset_with_cache_provenance(self):
         resolvers = ("192.0.2.53", "192.0.2.54")
         negative_result = {
