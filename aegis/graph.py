@@ -198,14 +198,18 @@ class Graph:
             (int(asset_id),),
         ).fetchone()
         if latest is not None:
+            latest_at = float(latest["observed_at"])
+            if timestamp < latest_at:
+                # Delayed evidence must not rewrite a newer lifecycle state.
+                return False
             if event_type != "observed" and int(latest["active"]) == active:
                 return False
             if (
                 event_type == "observed"
                 and int(latest["active"]) == 1
-                and float(latest["observed_at"]) == timestamp
-                and latest["event_type"] == "observed"
+                and timestamp - latest_at < 300.0
             ):
+                # Coalesce repeated positive sightings from multiple collectors.
                 return False
         changed = self.conn.execute(
             """INSERT INTO graph_asset_event(
