@@ -81,7 +81,10 @@ class SourceSelectionTests(unittest.TestCase):
         _, _ = store.upsert_asset(self.connection, 1, "ip", "192.0.2.10")
         with patch(
             "aegis.tentacles.network_scan.run_network_scan",
-            return_value=[{"host": "example.com", "port": "443"}],
+            side_effect=[
+                [],
+                [{"host": "192.0.2.10", "port": "443", "protocol": "tcp"}],
+            ],
         ) as scan:
             passive = runner.run_org(
                 self.connection, "Source selection",
@@ -106,6 +109,89 @@ class SourceSelectionTests(unittest.TestCase):
         self.assertGreaterEqual(active["obs_new"], 1)
         self.assertEqual(active["source_errors"], [])
         self.assertEqual(passive["source_errors"], [])
+
+    def test_verified_ip_scan_reconciles_exposes_service_only_on_success(self):
+        domain_id, _ = store.upsert_asset(self.connection, 1, "domain", "example.com")
+        ip_id, _ = store.upsert_asset(self.connection, 1, "ip", "192.0.2.10")
+        scope.set_scope(self.connection, domain_id, scope.VERIFIED)
+        scope.set_scope(self.connection, ip_id, scope.VERIFIED)
+        self.connection.commit()
+
+        open_port = {"host": "192.0.2.10", "port": "443", "protocol": "tcp"}
+        with patch(
+            "aegis.tentacles.network_scan.run_network_scan",
+            side_effect=[[], [open_port]],
+        ):
+            first = runner.run_org(
+                self.connection, "Source selection",
+                allow_active=True, enabled_sources={"network_scan"},
+            )
+        self.assertEqual(first["service_edges_added"], 1)
+        service_id = self.connection.execute(
+            "SELECT id FROM asset WHERE kind='service' AND value='tcp://192.0.2.10:443'"
+        ).fetchone()["id"]
+        edge = self.connection.execute(
+            """SELECT obs_ids FROM edge
+               WHERE src=? AND dst=? AND rel='exposes_service'""",
+            (ip_id, service_id),
+        ).fetchone()
+        self.assertIsNotNone(edge)
+        first_evidence = self.connection.execute(
+            """SELECT id FROM observation
+               WHERE asset_id=? AND source='network_scan' AND key='ports'
+               ORDER BY id DESC LIMIT 1""",
+            (ip_id,),
+        ).fetchone()
+        self.assertIn(first_evidence["id"], __import__("json").loads(edge["obs_ids"]))
+
+        # A failed scan is not an authoritative empty snapshot: keep the edge.
+        with patch(
+            "aegis.tentacles.network_scan.run_network_scan",
+            side_effect=[[], RuntimeError("scanner timeout")],
+        ):
+            failed = runner.run_org(
+                self.connection, "Source selection",
+                allow_active=True, enabled_sources={"network_scan"},
+            )
+        self.assertTrue(any(
+            item.get("source") == "network_scan"
+            for item in failed["source_errors"]
+        ))
+        self.assertIsNotNone(self.connection.execute(
+            """SELECT 1 FROM edge
+               WHERE src=? AND dst=? AND rel='exposes_service'""",
+            (ip_id, service_id),
+        ).fetchone())
+
+        # A completed empty TCP snapshot is authoritative and closes the edge.
+        with patch(
+            "aegis.tentacles.network_scan.run_network_scan",
+            side_effect=[[], []],
+        ):
+            empty = runner.run_org(
+                self.connection, "Source selection",
+                allow_active=True, enabled_sources={"network_scan"},
+            )
+        self.assertEqual(empty["service_edges_removed"], 1)
+        self.assertIsNone(self.connection.execute(
+            """SELECT 1 FROM edge
+               WHERE src=? AND dst=? AND rel='exposes_service'""",
+            (ip_id, service_id),
+        ).fetchone())
+        empty_evidence = self.connection.execute(
+            """SELECT id FROM observation
+               WHERE asset_id=? AND source='network_scan' AND key='ports'
+               ORDER BY id DESC LIMIT 1""",
+            (ip_id,),
+        ).fetchone()
+        removal = self.connection.execute(
+            """SELECT obs_ids FROM graph_edge_event
+               WHERE src=? AND dst=? AND rel='exposes_service' AND active=0
+               ORDER BY observed_at DESC,id DESC LIMIT 1""",
+            (ip_id, service_id),
+        ).fetchone()
+        self.assertIsNotNone(removal)
+        self.assertIn(empty_evidence["id"], __import__("json").loads(removal["obs_ids"]))
 
 
 class ScopeIndependentRiskTests(unittest.TestCase):
@@ -201,6 +287,294 @@ class ScopeIndependentRiskTests(unittest.TestCase):
         self.assertEqual(assessment["obs_ids"], [])
         factor_names = {factor["name"] for factor in assessment["factors"]}
         self.assertIn("no_direct_observations", factor_names)
+
+class AssetLifecycleTests(unittest.TestCase):
+    def setUp(self):
+        self.connection = db.connect(":memory:")
+        self.connection.execute(
+            "INSERT INTO organization(name,created) VALUES('Asset lifecycle',1)"
+        )
+        self.connection.commit()
+
+    def tearDown(self):
+        self.connection.close()
+
+    def test_asset_presence_and_related_edges_reconstruct_across_lifecycle(self):
+        domain_id, created = store.upsert_asset(
+            self.connection, 1, "domain", "Example.COM.", observed_at=100
+        )
+        ip_id, ip_created = store.upsert_asset(
+            self.connection, 1, "ip", "192.0.2.44", observed_at=100
+        )
+        self.assertTrue(created)
+        self.assertTrue(ip_created)
+        store.edge(
+            self.connection, domain_id, ip_id, "resolves_to",
+            confidence=0.9, obs_ids=[7], observed_at=120,
+        )
+
+        history = graph.Graph(self.connection)
+        self.assertEqual(
+            {row["id"] for row in history.assets_at(150, org_id=1)},
+            {domain_id, ip_id},
+        )
+        self.assertEqual(len(history.edges_at(150)), 1)
+
+        self.assertTrue(store.mark_asset_disappeared(
+            self.connection, domain_id,
+            reason="authoritative complete inventory no longer contains the asset",
+            observed_at=200,
+        ))
+        self.assertFalse(store.mark_asset_disappeared(
+            self.connection, domain_id, reason="duplicate absence", observed_at=210
+        ))
+        at_199 = history.assets_at(199, org_id=1)
+        at_200 = history.assets_at(200, org_id=1)
+        self.assertEqual({row["id"] for row in at_199}, {domain_id, ip_id})
+        self.assertEqual({row["id"] for row in at_200}, {ip_id})
+        self.assertEqual(len(history.edges_at(199)), 1)
+        self.assertEqual(history.edges_at(200), [])
+        self.assertIsNone(self.connection.execute(
+            "SELECT 1 FROM edge WHERE src=? AND dst=? AND rel='resolves_to'",
+            (domain_id, ip_id),
+        ).fetchone())
+
+        # A delayed positive result from before the disappearance must not
+        # revive the current inventory row or resurrect historical edges.
+        stale_id, _ = store.upsert_asset(
+            self.connection, 1, "domain", "example.com", observed_at=150
+        )
+        self.assertEqual(stale_id, domain_id)
+        self.assertEqual(
+            self.connection.execute(
+                "SELECT is_alive FROM asset WHERE id=?", (domain_id,)
+            ).fetchone()["is_alive"],
+            0,
+        )
+        self.assertEqual(
+            {row["id"] for row in history.assets_at(200, org_id=1)},
+            {ip_id},
+        )
+
+        asset_id, was_created = store.upsert_asset(
+            self.connection, 1, "domain", "example.com", observed_at=300
+        )
+        self.assertEqual(asset_id, domain_id)
+        self.assertFalse(was_created)
+        self.assertEqual(
+            {row["id"] for row in history.assets_at(299, org_id=1)},
+            {ip_id},
+        )
+        reappeared = history.assets_at(300, org_id=1)
+        self.assertEqual({row["id"] for row in reappeared}, {domain_id, ip_id})
+        # Relationships do not silently return with a reappearing node.
+        self.assertEqual(history.edges_at(300), [])
+
+        store.edge(
+            self.connection, domain_id, ip_id, "resolves_to",
+            confidence=0.95, obs_ids=[8], observed_at=310,
+        )
+        self.assertEqual(history.edges_at(309), [])
+        self.assertEqual(len(history.edges_at(310)), 1)
+        lifecycle = self.connection.execute(
+            """SELECT event_type,active,observed_at FROM graph_asset_event
+               WHERE asset_id=? ORDER BY observed_at,id""",
+            (domain_id,),
+        ).fetchall()
+        self.assertEqual(
+            [(row["event_type"], row["active"]) for row in lifecycle],
+            [("created", 1), ("disappeared", 0), ("reappeared", 1)],
+        )
+
+    def test_upsert_does_not_infer_disappearance_from_missing_source_result(self):
+        asset_id, _ = store.upsert_asset(
+            self.connection, 1, "domain", "quiet.example", observed_at=100
+        )
+        # A later positive sighting advances last_seen; an unmentioned asset
+        # is otherwise untouched and is not automatically marked absent.
+        store.upsert_asset(
+            self.connection, 1, "domain", "quiet.example", observed_at=500
+        )
+        current = self.connection.execute(
+            "SELECT is_alive,last_seen FROM asset WHERE id=?", (asset_id,)
+        ).fetchone()
+        self.assertEqual(current["is_alive"], 1)
+        self.assertEqual(current["last_seen"], 500)
+        events = self.connection.execute(
+            "SELECT event_type FROM graph_asset_event WHERE asset_id=?",
+            (asset_id,),
+        ).fetchall()
+        self.assertEqual(
+            [row["event_type"] for row in events],
+            ["created", "observed"],
+        )
+        self.assertEqual(
+            len(graph.Graph(self.connection).assets_at(400, org_id=1)),
+            1,
+        )
+
+    def test_as_of_asset_nodes_do_not_leak_future_scope_or_last_seen(self):
+        asset_id, _ = store.upsert_asset(
+            self.connection, 1, "domain", "scope-history.example",
+            observed_at=100,
+        )
+        with patch("aegis.scope.time.time", return_value=200):
+            scope.set_scope(
+                self.connection, asset_id, scope.VERIFIED,
+                method="operator", note="verified in temporal fixture",
+            )
+        store.upsert_asset(
+            self.connection, 1, "domain", "scope-history.example",
+            observed_at=300,
+        )
+
+        history = graph.Graph(self.connection)
+        before_scope_change = history.assets_at(150, org_id=1)[0]
+        after_scope_change = history.assets_at(250, org_id=1)[0]
+        after_positive_observation = history.assets_at(350, org_id=1)[0]
+
+        self.assertEqual(before_scope_change["scope"], scope.CANDIDATE)
+        self.assertEqual(before_scope_change["last_seen"], 100)
+        self.assertEqual(after_scope_change["scope"], scope.VERIFIED)
+        self.assertEqual(after_scope_change["last_seen"], 100)
+        self.assertEqual(after_positive_observation["scope"], scope.VERIFIED)
+        self.assertEqual(after_positive_observation["last_seen"], 300)
+
+    def test_operator_retirement_is_distinct_from_disappearance(self):
+        asset_id, _ = store.upsert_asset(
+            self.connection, 1, "domain", "retired.example", observed_at=100
+        )
+        peer_id, _ = store.upsert_asset(
+            self.connection, 1, "ip", "192.0.2.88", observed_at=100
+        )
+        store.edge(
+            self.connection, asset_id, peer_id, "resolves_to", observed_at=120
+        )
+
+        self.assertTrue(store.retire_asset(
+            self.connection, asset_id,
+            reason="Operator confirmed service retirement",
+            observed_at=150,
+        ))
+        history = graph.Graph(self.connection)
+        self.assertEqual(
+            {row["id"] for row in history.assets_at(149, org_id=1)},
+            {asset_id, peer_id},
+        )
+        self.assertEqual(
+            {row["id"] for row in history.assets_at(150, org_id=1)},
+            {peer_id},
+        )
+        event = self.connection.execute(
+            """SELECT event_type,active,reason FROM graph_asset_event
+               WHERE asset_id=? ORDER BY observed_at DESC,id DESC LIMIT 1""",
+            (asset_id,),
+        ).fetchone()
+        self.assertEqual(event["event_type"], "retired")
+        self.assertEqual(event["active"], 0)
+        self.assertIn("Operator confirmed", event["reason"])
+        self.assertEqual(history.edges_at(150), [])
+
+    def test_temporal_graph_diff_merges_asset_and_edge_events_with_keyset_paging(self):
+        domain_id, _ = store.upsert_asset(
+            self.connection, 1, "domain", "diff.example", observed_at=100
+        )
+        ip_id, _ = store.upsert_asset(
+            self.connection, 1, "ip", "192.0.2.99", observed_at=100
+        )
+        store.edge(
+            self.connection, domain_id, ip_id, "resolves_to",
+            obs_ids=[41], observed_at=120,
+        )
+        self.connection.execute(
+            "INSERT INTO organization(name,created) VALUES('Other graph org',1)"
+        )
+        store.upsert_asset(
+            self.connection, 2, "domain", "foreign.example", observed_at=130
+        )
+        self.assertTrue(store.mark_asset_disappeared(
+            self.connection, domain_id,
+            reason="authoritative temporal diff fixture",
+            observed_at=200,
+        ))
+
+        history = graph.Graph(self.connection)
+        first = history.events_between(1, 99, 200, limit=2)
+        self.assertEqual(len(first["items"]), 2)
+        self.assertTrue(first["has_more"])
+        self.assertTrue(first["next_cursor"])
+
+        pages = [first]
+        while pages[-1]["has_more"]:
+            pages.append(history.events_between(
+                1, 99, 200, limit=2, cursor=pages[-1]["next_cursor"]
+            ))
+        items = [item for page in pages for item in page["items"]]
+        self.assertEqual(
+            [item["event_name"] for item in items],
+            ["created", "created", "edge_added", "disappeared", "edge_removed"],
+        )
+        self.assertEqual(
+            [(item["observed_at"], item["entity_type"], item["event_id"]) for item in items],
+            sorted(
+                (item["observed_at"], item["entity_type"], item["event_id"])
+                for item in items
+            ),
+        )
+        self.assertEqual(
+            len({(item["entity_type"], item["event_id"]) for item in items}),
+            len(items),
+        )
+        edge_added = next(item for item in items if item["event_name"] == "edge_added")
+        self.assertEqual((edge_added["src"], edge_added["dst"]), (domain_id, ip_id))
+        self.assertEqual(edge_added["obs_ids"], [41])
+        self.assertNotIn("foreign.example", {
+            item.get("asset_value") for item in items
+        })
+
+        with self.assertRaises(ValueError):
+            history.events_between(1, 99, 200, cursor="not-a-valid-cursor")
+        with self.assertRaises(ValueError):
+            history.events_between(1, 200, 100)
+
+    def test_legacy_asset_backfill_marks_unknown_timing_as_lower_precision(self):
+        self.connection.execute(
+            """INSERT INTO asset(
+                   org_id,kind,value,scope,first_seen,last_seen,is_alive
+               ) VALUES(1,'domain','legacy.example','CANDIDATE',100,150,1)"""
+        )
+        dead_id = self.connection.execute(
+            """INSERT INTO asset(
+                   org_id,kind,value,scope,first_seen,last_seen,is_alive
+               ) VALUES(1,'domain','legacy-dead.example','CANDIDATE',110,140,0)"""
+        ).lastrowid
+        self.connection.commit()
+
+        with patch("aegis.graph.time.time", return_value=200):
+            history = graph.Graph(self.connection)
+
+        active = history.assets_at(199, org_id=1)
+        self.assertEqual(
+            {item["value"] for item in active},
+            {"legacy.example", "legacy-dead.example"},
+        )
+        self.assertEqual(
+            {item["history_precision"] for item in active},
+            {"legacy_backfill"},
+        )
+        self.assertNotIn(dead_id, {
+            item["id"] for item in history.assets_at(200, org_id=1)
+        })
+        dead_snapshot = self.connection.execute(
+            """SELECT event_type,history_precision,reason
+               FROM graph_asset_event WHERE asset_id=?
+               ORDER BY observed_at DESC,id DESC LIMIT 1""",
+            (dead_id,),
+        ).fetchone()
+        self.assertEqual(dead_snapshot["event_type"], "disappeared")
+        self.assertEqual(dead_snapshot["history_precision"], "legacy_state_snapshot")
+        self.assertIn("exact disappearance time is unavailable", dead_snapshot["reason"])
+
 
 class TemporalGraphTests(unittest.TestCase):
     def setUp(self):
