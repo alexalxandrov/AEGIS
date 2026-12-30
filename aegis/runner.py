@@ -113,15 +113,26 @@ def _insert_asset(
     return asset_id, is_new
 
 
+def _observe_with_id(
+    conn: sqlite3.Connection, asset_id: int, name: str, key: str,
+    value: str, allow_empty: bool = True,
+) -> tuple[bool, int | None]:
+    """Record a value and return its stable evidence ID for graph relations."""
+    changed, observation_id = store.observe_with_id(
+        conn, asset_id, name, key, value, allow_empty=allow_empty
+    )
+    conn.commit()
+    return changed, observation_id
+
+
 def _observe(
     conn: sqlite3.Connection, asset_id: int, name: str, key: str,
     value: str, allow_empty: bool = True,
 ) -> bool:
-    """Record a value only when it changes; identical polls refresh last_confirmed."""
-    changed = store.observe(
+    """Backward-compatible boolean observation API."""
+    changed, _observation_id = _observe_with_id(
         conn, asset_id, name, key, value, allow_empty=allow_empty
     )
-    conn.commit()
     return changed
 
 
@@ -461,6 +472,7 @@ def _run_source_checks(
             record_collector_errors(ct_res, "crt.sh")
             ct_res = ct_res or []
             ct_payloads: Dict[str, Any] = {}
+            ct_edge_targets: Dict[str, set[int]] = {}
             for item in ct_res:
                 key = str(item.get("key") or "ct")
                 discovered = item.get("asset_value")
@@ -472,13 +484,7 @@ def _run_source_checks(
                     )
                     if is_new:
                         stats["assets_new"] += 1
-                    edge_created = conn.execute(
-                        "SELECT 1 FROM edge WHERE src=? AND dst=? AND rel=?",
-                        (asset_id, discovered_id, "certificate_name"),
-                    ).fetchone() is None
-                    store.edge(conn, asset_id, discovered_id, "certificate_name")
-                    if edge_created:
-                        stats["obs_new"] += 1
+                    ct_edge_targets.setdefault(key, set()).add(int(discovered_id))
                 else:
                     if key not in ct_payloads:
                         ct_payloads[key] = item.get("value")
@@ -499,8 +505,17 @@ def _run_source_checks(
                             value, sort_keys=True, ensure_ascii=False, default=str
                         ),
                     )
-                if _observe(conn, asset_id, "ct", key, payload):
+                changed, evidence_id = _observe_with_id(
+                    conn, asset_id, "ct", key, payload, allow_empty=True
+                )
+                if changed:
                     stats["obs_new"] += 1
+                if evidence_id is not None:
+                    for discovered_id in sorted(ct_edge_targets.get(key, set())):
+                        store.edge(
+                            conn, asset_id, discovered_id, "certificate_name",
+                            obs_ids=[evidence_id],
+                        )
         except Exception as e:
             source_failed("crt.sh", e, f"CT collection failed for {value}")
 
@@ -584,9 +599,15 @@ def _run_source_checks(
                 )
                 if is_new:
                     stats["assets_new"] += 1
-                if _observe(conn, asset_id, "dns_A", ip, ip):
+                changed, evidence_id = _observe_with_id(
+                    conn, asset_id, "dns_A", ip, ip, allow_empty=True
+                )
+                if changed:
                     stats["obs_new"] += 1
-                store.edge(conn, asset_id, ip_asset_id, "resolves_to")
+                store.edge(
+                    conn, asset_id, ip_asset_id, "resolves_to",
+                    obs_ids=[evidence_id] if evidence_id is not None else [],
+                )
         except Exception:
             source_failed("dns", RuntimeError("DNS resolver failure"), f"Passive DNS resolution failed for {value}")
 
@@ -619,9 +640,16 @@ def _run_source_checks(
                         )
                         if is_new:
                             stats["assets_new"] += 1
-                        if _observe(conn, asset_id, record_key, normalized_ip, normalized_ip):
+                        changed, evidence_id = _observe_with_id(
+                            conn, asset_id, record_key, normalized_ip,
+                            normalized_ip, allow_empty=True,
+                        )
+                        if changed:
                             stats["obs_new"] += 1
-                        store.edge(conn, asset_id, ip_asset_id, "resolves_to")
+                        store.edge(
+                            conn, asset_id, ip_asset_id, "resolves_to",
+                            obs_ids=[evidence_id] if evidence_id is not None else [],
+                        )
                 elif value_data not in (None, [], {}, ""):
                     if _observe(conn, asset_id, "dns", key, value_data):
                         stats["obs_new"] += 1
@@ -640,9 +668,16 @@ def _run_source_checks(
                         )
                         if is_new:
                             stats["assets_new"] += 1
-                        store.edge(conn, asset_id, discovered_id, "has_subdomain")
-                        if _observe(conn, discovered_id, "dns_brute", "A", result["values"]):
+                        changed, evidence_id = _observe_with_id(
+                            conn, discovered_id, "dns_brute", "A",
+                            result["values"], allow_empty=True,
+                        )
+                        if changed:
                             stats["obs_new"] += 1
+                        store.edge(
+                            conn, asset_id, discovered_id, "has_subdomain",
+                            obs_ids=[evidence_id] if evidence_id is not None else [],
+                        )
                 except Exception:
                     continue
         except Exception as e:
@@ -846,34 +881,69 @@ def run_org(
             try:
                 from .tentacles import network_scan
                 port_results = network_scan.run_network_scan(ip_row["value"])
-                if _observe(conn, ip_row["id"], "network_scan", "ports", port_results, allow_empty=True):
-                    total_stats["obs_new"] += 1
+                if not isinstance(port_results, list) or any(
+                    not isinstance(item, dict) for item in port_results
+                ):
+                    raise ValueError("Network scanner returned an incomplete port snapshot")
+                desired_service_values: set[str] = set()
                 for port_item in port_results:
-                    if not isinstance(port_item, dict):
-                        continue
                     host = str(port_item.get("host") or ip_row["value"])
                     protocol = str(port_item.get("protocol") or "tcp").lower()
                     try:
+                        parsed_host = ipaddress.ip_address(host)
                         port = int(port_item.get("port"))
-                        if (
-                            ipaddress.ip_address(host) != ipaddress.ip_address(str(ip_row["value"]))
-                            or protocol != "tcp" or not 1 <= port <= 65535
-                        ):
-                            continue
-                    except (TypeError, ValueError):
-                        continue
-                    address = ipaddress.ip_address(host)
-                    service_host = f"[{address}]" if address.version == 6 else str(address)
-                    service_value = f"tcp://{service_host}:{port}"
+                    except (TypeError, ValueError) as exc:
+                        raise ValueError("Network scanner returned an invalid host or port") from exc
+                    if parsed_host != ipaddress.ip_address(str(ip_row["value"])):
+                        raise ValueError("Network scanner returned a result for a different IP")
+                    if protocol != "tcp":
+                        raise ValueError("Network scanner returned an unsupported protocol")
+                    if not 1 <= port <= 65535:
+                        raise ValueError("Network scanner returned an invalid TCP port")
+                    service_host = f"[{parsed_host}]" if parsed_host.version == 6 else str(parsed_host)
+                    desired_service_values.add(f"tcp://{service_host}:{port}")
+
+                # Persist only a fully validated result; a malformed parser
+                # output must not become evidence for removing graph edges.
+                changed, evidence_id = _observe_with_id(
+                    conn, int(ip_row["id"]), "network_scan", "ports",
+                    port_results, allow_empty=True,
+                )
+                if changed:
+                    total_stats["obs_new"] += 1
+                if evidence_id is None:
+                    raise RuntimeError("Successful network scan has no persisted evidence ID")
+                snapshot = conn.execute(
+                    "SELECT last_confirmed FROM observation WHERE id=?",
+                    (evidence_id,),
+                ).fetchone()
+                if snapshot is None:
+                    raise RuntimeError("Network scan evidence disappeared before reconciliation")
+
+                desired_service_ids: set[int] = set()
+                for service_value in sorted(desired_service_values):
                     service_id, created = _insert_asset(
                         conn, org_id, "service", service_value, scope.CANDIDATE
                     )
                     if created:
                         total_stats["assets_new"] += 1
-                    store.edge(
-                        conn, int(ip_row["id"]), service_id, "exposes_service",
-                        confidence=1.0,
-                    )
+                    desired_service_ids.add(int(service_id))
+
+                # This relation is authoritative only for a successfully
+                # completed scan of this exact VERIFIED IP. An exception or
+                # malformed result exits before reconciliation, preserving
+                # the previous graph state.
+                changes = store.reconcile_edges(
+                    conn, int(ip_row["id"]), "exposes_service",
+                    desired_service_ids, obs_ids=[evidence_id],
+                    observed_at=float(snapshot["last_confirmed"]),
+                )
+                total_stats["service_edges_added"] = (
+                    total_stats.get("service_edges_added", 0) + len(changes["added"])
+                )
+                total_stats["service_edges_removed"] = (
+                    total_stats.get("service_edges_removed", 0) + len(changes["removed"])
+                )
             except Exception as exc:
                 total_stats["source_errors"].append({
                     "source": "network_scan",
