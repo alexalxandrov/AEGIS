@@ -25,11 +25,15 @@ def upsert_asset(
                attribution_conf=MAX(attribution_conf,?) WHERE id=?""",
             (t, existence, attribution, r["id"]),
         )
-        if not was_alive:
-            history.record_asset_event(
-                r["id"], "reappeared", observed_at=t,
-                reason="Asset observed again by a collector",
-            )
+        history.record_asset_event(
+            r["id"],
+            "reappeared" if not was_alive else "observed",
+            observed_at=t,
+            reason=(
+                "Asset observed again after a recorded disappearance"
+                if not was_alive else "Asset positively observed by a collector"
+            ),
+        )
         return r["id"], False
     cur = c.execute(
         """INSERT INTO asset(
@@ -45,12 +49,9 @@ def upsert_asset(
     return asset_id, True
 
 
-def mark_asset_disappeared(c, asset_id: int, *, reason: str, observed_at=None) -> bool:
-    """Mark an asset absent only after an authoritative caller decision.
-
-    A missing/failed source response must never call this function. Related
-    current edges are closed in the same caller-owned SQLite transaction.
-    """
+def _mark_asset_inactive(
+    c, asset_id: int, event_type: str, *, reason: str, observed_at=None,
+) -> bool:
     row = c.execute(
         "SELECT id,is_alive FROM asset WHERE id=?",
         (int(asset_id),),
@@ -61,8 +62,8 @@ def mark_asset_disappeared(c, asset_id: int, *, reason: str, observed_at=None) -
     from .graph import Graph
     history = Graph(c)
     history.record_asset_event(
-        int(asset_id), "disappeared", observed_at=timestamp,
-        reason=reason or "Authoritative reconciliation marked asset absent",
+        int(asset_id), event_type, observed_at=timestamp,
+        reason=reason or "Asset marked inactive by an authoritative decision",
     )
     related_edges = c.execute(
         "SELECT src,dst,rel FROM edge WHERE src=? OR dst=?",
@@ -75,6 +76,24 @@ def mark_asset_disappeared(c, asset_id: int, *, reason: str, observed_at=None) -
         )
     c.execute("UPDATE asset SET is_alive=0 WHERE id=?", (int(asset_id),))
     return True
+
+
+def mark_asset_disappeared(c, asset_id: int, *, reason: str, observed_at=None) -> bool:
+    """Mark an asset absent only after an authoritative caller decision.
+
+    A missing/failed source response must never call this function. Related
+    current edges are closed in the same caller-owned SQLite transaction.
+    """
+    return _mark_asset_inactive(
+        c, asset_id, "disappeared", reason=reason, observed_at=observed_at
+    )
+
+
+def retire_asset(c, asset_id: int, *, reason: str, observed_at=None) -> bool:
+    """Record an explicit operator/owner retirement, distinct from disappearance."""
+    return _mark_asset_inactive(
+        c, asset_id, "retired", reason=reason, observed_at=observed_at
+    )
 
 def observe(c, asset_id, source, key, value, allow_empty=False):
     """Возвращает True, если значение изменилось/новое (создана новая запись)."""
