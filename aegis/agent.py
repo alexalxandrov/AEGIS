@@ -506,6 +506,98 @@ class UnifiedOllamaAgent:
             return None, {}
         return name, arguments
 
+    def _validated_final_report(self, question: str, raw_text: str) -> str:
+        """Fail closed unless every returned claim carries valid org-scoped evidence IDs."""
+        from . import ai_analyst
+
+        candidate = str(raw_text or "").strip()
+        if candidate.startswith("```"):
+            lines = candidate.splitlines()
+            if lines and lines[0].lstrip().startswith("```"):
+                lines = lines[1:]
+            if lines and lines[-1].strip().startswith("```"):
+                lines = lines[:-1]
+            candidate = "\n".join(lines).strip()
+        try:
+            payload = json.loads(candidate)
+        except (TypeError, ValueError, json.JSONDecodeError):
+            payload = None
+
+        if not isinstance(payload, dict) or not isinstance(payload.get("claims"), list):
+            answer = (
+                "Итоговый ответ не прошёл проверку формата доказательств. "
+                "Фактические утверждения не опубликованы: модель должна вернуть "
+                "структуру claims с отдельными citation IDs для каждого утверждения."
+            )
+            ai_analyst._save_analysis(
+                self.engine.db, self.org_id, question, answer, [], config.MODEL
+            )
+            return answer
+
+        accepted: list[dict[str, Any]] = []
+        all_cites: list[str] = []
+        seen_cites: set[str] = set()
+        rejected_claims = 0
+        rejected_citations = 0
+        claims = payload["claims"]
+        for claim in claims[:100]:
+            if not isinstance(claim, dict):
+                rejected_claims += 1
+                continue
+            statement = str(claim.get("text") or "").strip()[:2000]
+            kind = claim.get("kind")
+            if not statement or kind not in {"fact", "hypothesis"}:
+                rejected_claims += 1
+                continue
+            raw_cites = claim.get("cites")
+            valid_cites = ai_analyst._validate_cites(
+                self.engine.db, self.org_id, raw_cites
+            )
+            raw_count = len(raw_cites) if isinstance(raw_cites, (list, tuple)) else 0
+            rejected_citations += max(0, raw_count - len(valid_cites))
+            if not valid_cites:
+                rejected_claims += 1
+                continue
+            accepted.append({
+                "text": statement,
+                "kind": kind,
+                "cites": valid_cites,
+            })
+            for cite in valid_cites:
+                if cite not in seen_cites:
+                    seen_cites.add(cite)
+                    all_cites.append(cite)
+
+        if len(claims) > 100:
+            rejected_claims += len(claims) - 100
+
+        if not accepted:
+            answer = (
+                "Недостаточно подтверждённых данных: ни одно утверждение не прошло "
+                "проверку citation IDs внутри текущей организации."
+            )
+        else:
+            lines = ["Тезисы с валидными ссылками на записи текущей организации:"]
+            for item in accepted:
+                label = "Факт" if item["kind"] == "fact" else "Гипотеза"
+                lines.append(
+                    f"- [классификация модели: {label}] {item['text']} "
+                    f"(валидные ссылки: {', '.join(item['cites'])})"
+                )
+            if payload.get("insufficient") is True:
+                lines.append("Дополнительно: имеющихся данных недостаточно для полного вывода.")
+            if rejected_claims or rejected_citations:
+                lines.append(
+                    "Неподтверждённые утверждения/ссылки исключены: "
+                    f"утверждений={rejected_claims}, ссылок={rejected_citations}."
+                )
+            answer = "\n".join(lines)
+
+        ai_analyst._save_analysis(
+            self.engine.db, self.org_id, question, answer, all_cites, config.MODEL
+        )
+        return answer[:12000]
+
     def think_and_act(self, question: str) -> str:
         """Run a bounded native Ollama tool-calling turn."""
         try:
@@ -521,7 +613,13 @@ class UnifiedOllamaAgent:
             + "\n\nЗАДАЧА ОПЕРАТОРА:\n"
             + str(question or "Проведи очередной цикл пассивной разведки и мониторинга.")[:4000]
             + "\n\nСамостоятельно используй подходящие инструменты. После получения результатов "
-            "проанализируй их и ответь по-русски, отделяя факты от гипотез."
+            "верни итог строго JSON без Markdown: "
+            "{\"claims\":[{\"text\":\"одно отдельное утверждение\",\"kind\":\"fact\",\"cites\":[\"obs:123\"]}],\"insufficient\":false}. "
+            "Поле kind должно быть строго fact либо hypothesis. "
+            "Каждое фактическое утверждение оформляй отдельным claim и указывай только реальные "
+            "citation IDs из его собственных доказательств. Не объединяй ссылки разных утверждений. "
+            "Если доказательств для утверждения нет, не включай его в claims; при нехватке данных "
+            "укажи insufficient=true."
         )
         system_prompt = SYSTEM_PROMPT
         if not self.allow_passive_collection:
@@ -577,13 +675,13 @@ class UnifiedOllamaAgent:
         if not final_text:
             messages.append({
                 "role": "user",
-                "content": "Лимит вызовов инструментов достигнут. Сформируй промежуточную сводку на русском языке, не заявляя о невыполненных проверках.",
+                "content": "Лимит вызовов инструментов достигнут. Верни промежуточный ответ строго JSON без Markdown: {\"claims\":[{\"text\":\"одно утверждение\",\"kind\":\"fact\",\"cites\":[\"asset:1\"]}],\"insufficient\":true}. Поле kind должно быть строго fact либо hypothesis. Не включай утверждения без собственных проверяемых citation IDs и не заявляй о невыполненных проверках.",
             })
             response = self._chat(messages)
             final_text = str((response.get("message") or {}).get("content") or "").strip()
         if not final_text:
-            final_text = "Модель не вернула текстовую сводку."
-        return final_text[:12000]
+            final_text = ""
+        return self._validated_final_report(question, final_text)
 
 
 def _targets_from_database(engine: Any) -> list[str]:
