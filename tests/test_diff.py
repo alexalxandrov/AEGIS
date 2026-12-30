@@ -241,4 +241,32 @@ class T(unittest.TestCase):
         self.assertEqual(identified[0]["id"], first_id)
         self.assertIsNone(next(row["identity_key"] for row in rows if row["id"] == second_id))
 
+
+    def test_compute_creates_one_identity_per_new_port(self):
+        c = db.connect(":memory:")
+        c.execute("INSERT INTO organization(name) VALUES('o')")
+        asset_id, _ = store.upsert_asset(c, 1, "ip", "192.0.2.80")
+        store.observe(
+            c, asset_id, "intel", "internetdb", {"ports": []}, allow_empty=True
+        )
+        c.execute("UPDATE observation SET first_seen=1000")
+        store.observe(
+            c, asset_id, "intel", "internetdb", {"ports": [80, 443]},
+            allow_empty=True,
+        )
+        c.execute("UPDATE observation SET first_seen=2000 WHERE id=(SELECT MAX(id) FROM observation)")
+        events = [
+            event for event in diff.compute(c, 1, 2000)
+            if event["kind"] == "NEW_PORT"
+        ]
+        self.assertEqual(len(events), 2)
+        self.assertEqual(
+            {event["identity"]["port"] for event in events},
+            {80, 443},
+        )
+        saved = diff.save(c, events)
+        self.assertEqual(len(saved), 2)
+        self.assertEqual(len({item["finding_id"] for item in saved}), 2)
+        self.assertEqual(diff.save(c, events), [])
+
 if __name__ == "__main__": unittest.main()
