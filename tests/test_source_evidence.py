@@ -1203,6 +1203,43 @@ def test_nvd_cve_and_osv_evaluations_have_distinct_exact_asset_datasets():
         connection.close()
 
 
+def test_email_policy_is_recorded_as_execution_only_exact_domain_dataset():
+    connection, org_id, first_asset, second_asset = _fixture()
+    try:
+        run_id = _run(
+            connection, org_id, status="done", source="email_policy"
+        )
+        result = jobs._record_source_evaluations(
+            connection,
+            run_id,
+            {"email_policy": [first_asset]},
+        )
+        assert result["errors"] == []
+        assert len(result["recorded"]) == 1
+        recorded = result["recorded"][0]
+        assert recorded["source"] == "email_policy"
+        assert recorded["dataset_key"] == "domain_email_policy"
+        row = connection.execute(
+            """SELECT source,dataset_key,asset_ids_json,status,
+                      coverage_complete,absence_authoritative,details_json
+               FROM source_evaluation WHERE id=?""",
+            (recorded["id"],),
+        ).fetchone()
+        assert row["source"] == "email_policy"
+        assert row["dataset_key"] == "domain_email_policy"
+        assert json.loads(row["asset_ids_json"]) == [first_asset]
+        assert second_asset not in json.loads(row["asset_ids_json"])
+        assert row["status"] == "done"
+        assert row["coverage_complete"] == 0
+        assert row["absence_authoritative"] == 0
+        details = json.loads(row["details_json"])
+        assert details["scope_key"] == "email_policy"
+        assert details["evaluation_mode"] == "execution_only"
+        assert details["absence_authority"] is False
+    finally:
+        connection.close()
+
+
 def test_sslbl_and_service_probe_have_separate_scoped_ledger_datasets():
     connection, org_id, domain_asset, _ = _fixture()
     try:
