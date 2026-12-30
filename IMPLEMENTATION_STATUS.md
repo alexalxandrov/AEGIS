@@ -472,7 +472,7 @@ A SQLite append-only `finding_event` timeline records changes to finding records
 
 - Database triggers record `created`, `state_changed`, `reopened`, `evidence_updated` and `note_updated` events, including previous/new state, current evidence IDs, actor label, note and a fractional Unix timestamp.
 - Triggers make the audit path independent of whether a state/evidence update originates in the API or another SQL caller. Events are written in the same transaction as the finding mutation.
-- `GET /api/findings/{finding_id}/history` returns the finding's ordered event timeline and parsed observation IDs.
+- `GET /api/findings/{finding_id}/history` returns the finding's ordered event timeline and parsed observation IDs with bounded keyset pagination (`after_id`, `limit`, `next_after_id`).
 - Existing findings receive one `legacy_snapshot` with `history_precision=legacy_state_snapshot` at migration time. The migration does not fabricate prior state transitions; a marker prevents duplicate snapshots.
 - Regression tests cover create, accepted, reopened, evidence update, note update, legacy backfill idempotency, timestamp ordering and the read-only API.
 
