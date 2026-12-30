@@ -1215,6 +1215,24 @@ def test_email_policy_is_recorded_as_execution_only_exact_domain_dataset():
             connection,
             run_id,
             {"email_policy": [first_asset]},
+            {
+                "domain_email_policy": {
+                    str(first_asset): {
+                        "spf": {
+                            "coverage_complete": True,
+                            "outcome": "negative",
+                            "policy_present": True,
+                            "negative_proof": "spf_policy_present_consensus",
+                        },
+                        "dmarc": {
+                            "coverage_complete": False,
+                            "outcome": "unknown",
+                            "policy_present": None,
+                            "negative_proof": None,
+                        },
+                    }
+                }
+            },
         )
         assert result["errors"] == []
         assert len(result["recorded"]) == 1
@@ -1236,8 +1254,25 @@ def test_email_policy_is_recorded_as_execution_only_exact_domain_dataset():
         assert row["absence_authoritative"] == 0
         details = json.loads(row["details_json"])
         assert details["scope_key"] == "email_policy"
-        assert details["evaluation_mode"] == "execution_only"
+        assert details["evaluation_mode"] == "per_asset_policy_resolver_consensus"
         assert details["absence_authority"] is False
+        assert details["coverage_certified"] is False
+        assert details["policy_results"] == {
+            str(first_asset): {
+                "spf": {
+                    "coverage_complete": True,
+                    "outcome": "negative",
+                    "policy_present": True,
+                    "negative_proof": "spf_policy_present_consensus",
+                },
+                "dmarc": {
+                    "coverage_complete": False,
+                    "outcome": "unknown",
+                    "policy_present": None,
+                    "negative_proof": None,
+                },
+            }
+        }
     finally:
         connection.close()
 
