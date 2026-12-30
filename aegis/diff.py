@@ -113,26 +113,28 @@ def compute(c, org_id, since):
         old_value = _j(prev["value"]) if prev else None
         new_value = _j(o["value"])
 
-        # A DNS A observation is a current-state assertion scoped to one
-        # domain/IP pair. The append-only history keeps the observation that
-        # first established it; only an authoritative per-domain DNS A
-        # negative proof may later resolve this narrow rule kind.
-        if str(o["source"] or "").lower() == "dns_a" and o["akind"] == "domain":
+        # A/AAAA observations are per-record facts with independent identities.
+        # Each RRset has a separately validated source evaluation and absence proof.
+        dns_source = str(o["source"] or "").lower()
+        dns_rrtype = {"dns_a": "A", "dns_aaaa": "AAAA"}.get(dns_source)
+        if dns_rrtype and o["akind"] == "domain":
             try:
                 address = ipaddress.ip_address(str(o["key"]).strip())
             except ValueError:
                 address = None
+            expected_version = 4 if dns_rrtype == "A" else 6
             if (
-                address is not None and address.version == 4
+                address is not None and address.version == expected_version
                 and str(new_value).strip() == str(address)
             ):
+                kind = f"DNS_{dns_rrtype}_PRESENT"
                 ev.append({
                     "asset_id": int(o["asset_id"]),
-                    "kind": "DNS_A_PRESENT",
+                    "kind": kind,
                     "severity": "info",
-                    "text": f"{o['aval']}: активная A-запись {address}",
+                    "text": f"{o['aval']}: активная {dns_rrtype}-запись {address}",
                     "obs": [int(o["id"])],
-                    "identity": {"rrtype": "A", "value": str(address)},
+                    "identity": {"rrtype": dns_rrtype, "value": str(address)},
                 })
             continue
 
