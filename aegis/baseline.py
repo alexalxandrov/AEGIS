@@ -168,11 +168,36 @@ def capture_snapshot(
             connection, org_id, "asset", "first_seen", "AND lower(a.kind)='service'",
         ),
     }
+    source_day_rows = connection.execute(
+        """SELECT DISTINCT CAST(r.finished/86400 AS INTEGER) AS day,lower(st.source) AS source
+           FROM scan_run r JOIN scan_task st ON st.run_id=r.id
+           WHERE r.org_id=? AND r.status='done' AND r.finished IS NOT NULL
+             AND st.status='done' AND r.finished>=? AND r.finished<?
+        """,
+        (int(org_id), earliest_day * 86400, (today + 1) * 86400),
+    ).fetchall()
+    sources_by_day: dict[int, set[str]] = {}
+    for source_row in source_day_rows:
+        sources_by_day.setdefault(int(source_row["day"]), set()).add(str(source_row["source"]))
 
+    metric_days = {
+        "assets_added": sample_days,
+        "observations_changed": sample_days,
+        "findings_created": sample_days,
+        "dns_observations": [
+            day for day in sample_days
+            if sources_by_day.get(day, set()) & {"dns", "dns_history", "passive_dns"}
+        ],
+        "service_assets_added": [
+            day for day in sample_days
+            if "network_scan" in sources_by_day.get(day, set())
+        ],
+    }
+    evaluation_sources = sources_by_day.get(evaluation_day, set()) if evaluation_day is not None else set()
     series = {
         metric: [
             {"day": _date_for_day(day), "value": int(maps[metric].get(day, 0))}
-            for day in sample_days
+            for day in metric_days[metric]
         ]
         for metric in METRIC_NAMES
     }
@@ -180,13 +205,26 @@ def capture_snapshot(
         metric: robust_profile([item["value"] for item in series[metric]])
         for metric in METRIC_NAMES
     }
-    evaluation_values = {
-        metric: int(maps[metric].get(evaluation_day, 0)) if evaluation_day is not None else None
-        for metric in METRIC_NAMES
-    }
+    evaluation_values = {}
+    for metric in METRIC_NAMES:
+        required_sources = {
+            "dns_observations": {"dns", "dns_history", "passive_dns"},
+            "service_assets_added": {"network_scan"},
+        }.get(metric, set())
+        sampled = not required_sources or bool(evaluation_sources & required_sources)
+        evaluation_values[metric] = (
+            int(maps[metric].get(evaluation_day, 0))
+            if evaluation_day is not None and sampled else None
+        )
     anomalies = {}
     for metric, value in evaluation_values.items():
-        if value is not None:
+        if value is None:
+            anomalies[metric] = {
+                "status": "not_sampled",
+                "value": None,
+                "message": "The corresponding source did not complete on the evaluation day.",
+            }
+        else:
             anomalies[metric] = evaluate_value(value, profiles[metric])
 
     status = "ready" if len(sample_days) >= MIN_SAMPLE_DAYS else "insufficient_data"
@@ -202,6 +240,10 @@ def capture_snapshot(
             json.dumps(series, sort_keys=True),
             json.dumps({
                 "profiles": profiles,
+                "metric_sample_days": {
+                    metric: [_date_for_day(day) for day in metric_days[metric]]
+                    for metric in METRIC_NAMES
+                },
                 "evaluation_day": _date_for_day(evaluation_day) if evaluation_day is not None else None,
                 "evaluation_values": evaluation_values,
                 "anomalies": anomalies,
