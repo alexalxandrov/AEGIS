@@ -413,3 +413,88 @@ def test_source_evaluation_rejects_invalid_scope_and_nonterminal_status():
             )
     finally:
         connection.close()
+
+
+def test_runner_dns_execution_is_recorded_without_claiming_completeness_or_authority():
+    connection, org_id, first_asset, second_asset = _fixture()
+    try:
+        run_id = _run(connection, org_id, status="done", source="dns")
+        result = jobs._record_source_evaluations(
+            connection, run_id, {"dns": [first_asset]}
+        )
+        assert len(result["recorded"]) == 1
+        assert result["errors"] == []
+        entry = result["recorded"][0]
+        assert entry["source"] == "dns"
+        assert entry["dataset_key"] == "domain_dns_records"
+        assert entry["asset_count"] == 1
+
+        row = connection.execute(
+            """SELECT asset_ids_json,status,coverage_complete,absence_authoritative,
+                      details_json
+               FROM source_evaluation WHERE id=?""",
+            (entry["id"],),
+        ).fetchone()
+        assert json.loads(row["asset_ids_json"]) == [first_asset]
+        assert row["status"] == "done"
+        assert row["coverage_complete"] == 0
+        assert row["absence_authoritative"] == 0
+        details = json.loads(row["details_json"])
+        assert details["evaluation_mode"] == "execution_only"
+        assert details["coverage_certified"] is False
+
+        decision = evaluate_absence_authority(
+            connection,
+            asset_id=first_asset,
+            source="dns",
+            dataset_key="domain_dns_records",
+        )
+        assert decision["authorized"] is False
+        assert decision["reason"] == "source did not certify complete coverage"
+        wrong_asset = evaluate_absence_authority(
+            connection,
+            asset_id=second_asset,
+            source="dns",
+            dataset_key="domain_dns_records",
+        )
+        assert wrong_asset["authorized"] is False
+        assert wrong_asset["evaluation_id"] is None
+    finally:
+        connection.close()
+
+
+def test_partial_runner_source_execution_is_recorded_as_partial_and_non_authoritative():
+    connection, org_id, first_asset, _ = _fixture()
+    try:
+        run_id = _run(
+            connection, org_id, status="partial",
+            source="crt.sh", source_status="partial",
+        )
+        result = jobs._record_source_evaluations(
+            connection, run_id, {"crt.sh": [first_asset]}
+        )
+        assert len(result["recorded"]) == 1
+        row = connection.execute(
+            "SELECT status,coverage_complete,absence_authoritative "
+            "FROM source_evaluation WHERE id=?",
+            (result["recorded"][0]["id"],),
+        ).fetchone()
+        assert row["status"] == "partial"
+        assert row["coverage_complete"] == 0
+        assert row["absence_authoritative"] == 0
+    finally:
+        connection.close()
+
+
+def test_runner_source_evaluation_is_not_created_without_an_exact_asset_scope():
+    connection, org_id, first_asset, _ = _fixture()
+    try:
+        run_id = _run(connection, org_id, status="done", source="dns")
+        result = jobs._record_source_evaluations(connection, run_id, {})
+        assert result == {"recorded": [], "errors": []}
+        assert connection.execute(
+            "SELECT COUNT(*) FROM source_evaluation WHERE run_id=?",
+            (run_id,),
+        ).fetchone()[0] == 0
+    finally:
+        connection.close()
