@@ -112,7 +112,7 @@ Roadmap v3 разбивает прежние 11 крупных фаз на 18 н
 
 Работы:
 - [x] Ввести lifecycle events для asset: created, observed, disappeared, reappeared, retired.
-- [x] Реконструировать состояние узла на заданный timestamp по последнему lifecycle event; `/graph/at` больше не берёт узлы только из текущего `asset.first_seen`.
+- [x] Реконструировать состояние узла на заданный timestamp по последнему lifecycle event; `/graph/at` восстанавливает также исторические `scope` и `last_seen`, а не берёт их из текущей строки `asset`.
 - [x] При явном authoritative disappearance/retirement закрывать текущие связанные рёбра в той же SQLite-транзакции; reappearance не восстанавливает старые рёбра без нового evidence.
 - [ ] Автоматически reconciliate рёбра по TTL/истечению конкретного supporting observation; отсутствие/ошибка источника не считается доказательством disappearance.
 - [ ] Реализовать diff произвольных дат и курсорную пагинацию temporal events.
