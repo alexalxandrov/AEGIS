@@ -509,19 +509,22 @@ def insert_asset(
     asset_id = int(row["id"])
     if cur.rowcount != 1:
         was_alive = bool(row["is_alive"])
+        if not was_alive:
+            recorded = history.record_asset_event(
+                asset_id, "reappeared", observed_at=now,
+                reason="Asset observed again after a recorded disappearance",
+            )
+            if not recorded:
+                return asset_id, False
+        else:
+            history.record_asset_event(
+                asset_id, "observed", observed_at=now,
+                reason="Asset positively observed by a collector",
+            )
         conn.execute(
             """UPDATE asset SET last_seen=MAX(COALESCE(last_seen,0),?),is_alive=1
                WHERE id=?""",
             (now, asset_id),
-        )
-        history.record_asset_event(
-            asset_id,
-            "reappeared" if not was_alive else "observed",
-            observed_at=now,
-            reason=(
-                "Asset observed again after a recorded disappearance"
-                if not was_alive else "Asset positively observed by a collector"
-            ),
         )
     return asset_id, cur.rowcount == 1
 
