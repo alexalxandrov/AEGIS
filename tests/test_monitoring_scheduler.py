@@ -14,7 +14,7 @@ from unittest.mock import patch
 import pytest
 from fastapi.testclient import TestClient
 
-from aegis import config, db, jobs, runner, scope
+from aegis import config, db, graph, jobs, runner, scope, store
 from aegis.api.app import create_app
 
 
@@ -268,6 +268,97 @@ def test_worker_health_api_exposes_scheduler_and_oldest_queued_scan():
                 assert health["queue"]["running"] == 0
                 assert health["queue"]["expired_leases"] == 0
                 assert health["queue"]["oldest_queued_age_seconds"] >= 170
+    finally:
+        config.DB_PATH = old_db_path
+        config.DATA_DIR = old_data_dir
+
+
+def test_graph_at_api_uses_asset_lifecycle_events_not_current_inventory():
+    old_db_path, old_data_dir = config.DB_PATH, config.DATA_DIR
+    try:
+        with tempfile.TemporaryDirectory(prefix="aegis-graph-at-api-") as tmp, patch.dict(
+            os.environ, {"AEGIS_DATA": tmp}
+        ):
+            config.DATA_DIR = Path(tmp)
+            config.DB_PATH = Path(tmp) / "aegis.db"
+            with TestClient(create_app()) as client:
+                org = client.post("/api/orgs", json={"name": "Temporal graph API"})
+                assert org.status_code == 201
+                org_id = org.json()["id"]
+                seed = client.post(
+                    f"/api/orgs/{org_id}/seeds",
+                    json={"kind": "domain", "value": "temporal.example"},
+                )
+                assert seed.status_code == 201
+                asset_id = seed.json()["asset_id"]
+
+                connection = db.connect(config.DB_PATH)
+                try:
+                    asset = connection.execute(
+                        "SELECT first_seen FROM asset WHERE id=?", (asset_id,)
+                    ).fetchone()
+                    created_at = float(asset["first_seen"])
+                    assert graph.Graph(connection).assets_at(
+                        created_at + 1, org_id=org_id
+                    )
+                    assert store.mark_asset_disappeared(
+                        connection, asset_id,
+                        reason="authoritative fixture disappearance",
+                        observed_at=created_at + 10,
+                    )
+                    connection.commit()
+                finally:
+                    connection.close()
+
+                before = client.get(
+                    f"/api/orgs/{org_id}/graph/at",
+                    params={"at": created_at + 5},
+                )
+                after = client.get(
+                    f"/api/orgs/{org_id}/graph/at",
+                    params={"at": created_at + 10},
+                )
+                assert before.status_code == 200
+                assert after.status_code == 200
+                assert [node["id"] for node in before.json()["nodes"]] == [asset_id]
+                assert after.json()["nodes"] == []
+                assert before.json()["history_precision"] == "event_timestamps"
+
+                first_page = client.get(
+                    f"/api/orgs/{org_id}/graph/diff",
+                    params={
+                        "from_at": created_at - 1,
+                        "to_at": created_at + 10,
+                        "limit": 1,
+                    },
+                )
+                assert first_page.status_code == 200
+                first_payload = first_page.json()
+                assert first_payload["has_more"] is True
+                assert first_payload["items"][0]["event_name"] == "created"
+                assert first_payload["items"][0]["asset_id"] == asset_id
+                assert first_payload["next_cursor"]
+
+                second_page = client.get(
+                    f"/api/orgs/{org_id}/graph/diff",
+                    params={
+                        "from_at": created_at - 1,
+                        "to_at": created_at + 10,
+                        "limit": 1,
+                        "cursor": first_payload["next_cursor"],
+                    },
+                )
+                assert second_page.status_code == 200
+                second_payload = second_page.json()
+                assert second_payload["has_more"] is False
+                assert second_payload["items"][0]["event_name"] == "disappeared"
+                assert second_payload["items"][0]["asset_id"] == asset_id
+
+                invalid_range = client.get(
+                    f"/api/orgs/{org_id}/graph/diff",
+                    params={"from_at": created_at + 10, "to_at": created_at},
+                )
+                assert invalid_range.status_code == 422
     finally:
         config.DB_PATH = old_db_path
         config.DATA_DIR = old_data_dir

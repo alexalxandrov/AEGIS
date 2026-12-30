@@ -514,16 +514,40 @@ def insert_asset(
     value = (value or "").strip()
     state = (scope or "CANDIDATE").upper()
     now = time.time()
+    # Install the lifecycle insert trigger before inserting the asset. Existing
+    # databases are backfilled once by Graph; new rows are recorded atomically.
+    from .graph import Graph
+    history = Graph(conn)
     cur = conn.execute(
         """INSERT OR IGNORE INTO asset(org_id,kind,value,scope,first_seen,last_seen,is_alive)
            VALUES(?,?,?,?,?,?,1)""",
         (org_id, kind, value, state, now, now),
     )
     row = conn.execute(
-        "SELECT id FROM asset WHERE org_id IS ? AND kind=? AND value=?",
+        "SELECT id,is_alive FROM asset WHERE org_id IS ? AND kind=? AND value=?",
         (org_id, kind, value),
     ).fetchone()
-    return int(row["id"]), cur.rowcount == 1
+    asset_id = int(row["id"])
+    if cur.rowcount != 1:
+        was_alive = bool(row["is_alive"])
+        if not was_alive:
+            recorded = history.record_asset_event(
+                asset_id, "reappeared", observed_at=now,
+                reason="Asset observed again after a recorded disappearance",
+            )
+            if not recorded:
+                return asset_id, False
+        else:
+            history.record_asset_event(
+                asset_id, "observed", observed_at=now,
+                reason="Asset positively observed by a collector",
+            )
+        conn.execute(
+            """UPDATE asset SET last_seen=MAX(COALESCE(last_seen,0),?),is_alive=1
+               WHERE id=?""",
+            (now, asset_id),
+        )
+    return asset_id, cur.rowcount == 1
 
 
 def insert_observation(

@@ -492,25 +492,49 @@ def create_app() -> FastAPI:
     ):
         """Return the temporal graph as it was observed at a Unix timestamp."""
         _org_or_404(connection, org_id)
-        assets = connection.execute(
-            "SELECT id,kind,value,scope,first_seen,last_seen FROM asset "
-            "WHERE org_id=? AND COALESCE(first_seen,0)<=? ORDER BY id",
-            (org_id, at),
-        ).fetchall()
-        nodes = [dict(row) for row in assets]
+        history = graph.Graph(connection)
+        asset_rows = history.assets_at(at, org_id=org_id, limit=limit + 1)
+        nodes_truncated = len(asset_rows) > limit
+        nodes = asset_rows[:limit]
         node_ids = {row["id"] for row in nodes}
-        edges = [
-            edge for edge in graph.Graph(connection).edges_at(at)
+        all_edges = [
+            edge for edge in history.edges_at(at)
             if edge["src"] in node_ids and edge["dst"] in node_ids
         ]
-        truncated = len(edges) > limit
+        edges_truncated = len(all_edges) > limit
+        legacy_history = any(
+            node["history_precision"] != "observed" for node in nodes
+        )
         return {
             "org_id": org_id,
             "at": at,
             "nodes": nodes,
-            "edges": edges[:limit],
-            "truncated": truncated,
+            "edges": all_edges[:limit],
+            "truncated": nodes_truncated or edges_truncated,
+            "nodes_truncated": nodes_truncated,
+            "edges_truncated": edges_truncated,
+            "history_precision": (
+                "contains_legacy_backfill" if legacy_history else "event_timestamps"
+            ),
         }
+
+    @app.get("/api/orgs/{org_id}/graph/diff")
+    def get_graph_diff(
+        org_id: int,
+        from_at: float = Query(..., gt=0),
+        to_at: float = Query(..., gt=0),
+        limit: int = Query(default=200, ge=1, le=1000),
+        cursor: str | None = Query(default=None, max_length=2048),
+        connection=Depends(get_db),
+    ):
+        """Return ordered asset/edge events in (from_at, to_at] with keyset pagination."""
+        _org_or_404(connection, org_id)
+        try:
+            return graph.Graph(connection).events_between(
+                org_id, from_at, to_at, limit=limit, cursor=cursor
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     @app.post("/api/assets/{asset_id}/scope")
     def update_asset_scope(

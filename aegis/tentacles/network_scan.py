@@ -60,10 +60,17 @@ def detect_subnet(cidr: str, max_hosts: int | None = None) -> str:
 
 def _parse_nmap_xml(payload: str) -> List[Dict[str, str]]:
     results: List[Dict[str, str]] = []
+    if not isinstance(payload, str) or not payload.strip():
+        raise ValueError("Nmap returned an empty XML snapshot")
     try:
-        root = ET.fromstring(payload or "<nmaprun />")
-    except ET.ParseError:
-        return results
+        root = ET.fromstring(payload)
+    except ET.ParseError as exc:
+        raise ValueError("Nmap returned malformed XML; snapshot is incomplete") from exc
+    if root.tag != "nmaprun":
+        raise ValueError("Nmap returned an unexpected XML document")
+    finished = root.find("./runstats/finished")
+    if finished is None or finished.attrib.get("exit") != "success":
+        raise ValueError("Nmap XML has no successful completion marker")
     for host in root.findall("host"):
         address = host.find("address")
         host_value = address.attrib.get("addr", "") if address is not None else ""
@@ -98,10 +105,14 @@ def run_network_scan(
         )
         results: List[Dict[str, str]] = []
         for line in output.splitlines():
+            if not line.strip():
+                continue
             try:
                 item = json.loads(line)
-            except json.JSONDecodeError:
-                continue
+            except json.JSONDecodeError as exc:
+                raise ValueError("Naabu returned a malformed JSON line; snapshot is incomplete") from exc
+            if not isinstance(item, dict):
+                raise ValueError("Naabu returned a non-object JSON record")
             results.append({
                 "host": str(item.get("host") or item.get("ip") or target),
                 "port": str(item.get("port") or ""),
