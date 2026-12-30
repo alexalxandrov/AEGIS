@@ -182,8 +182,8 @@ class Graph:
         """Append an asset lifecycle transition without inventing implicit absence.
 
         Returns False for duplicate state transitions, stale out-of-order
-        events, or observations coalesced within five minutes. By default, the
-        caller owns the surrounding transaction.
+        events, or observations coalesced within the same one-second burst.
+        By default, the caller owns the surrounding transaction.
         """
         states = {
             "created": 1, "observed": 1, "reappeared": 1,
@@ -208,9 +208,9 @@ class Graph:
             if (
                 event_type == "observed"
                 and int(latest["active"]) == 1
-                and timestamp - latest_at < 300.0
+                and timestamp - latest_at < 1.0
             ):
-                # Coalesce repeated positive sightings from multiple collectors.
+                # Coalesce duplicate positive sightings within the same timestamp burst.
                 return False
         changed = self.conn.execute(
             """INSERT INTO graph_asset_event(
