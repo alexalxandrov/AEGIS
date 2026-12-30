@@ -556,7 +556,7 @@ def _ensure_finding_history(conn: sqlite3.Connection) -> None:
         return
     snapshot_at = time.time()
     legacy_rows = conn.execute(
-        "SELECT id,state,obs_ids,note,severity,text,identity_key,rule_version,occurrence_count FROM finding ORDER BY id"
+        "SELECT id,state,obs_ids,note,severity,text,identity_key,rule_version,occurrence_count,classification,proof_class FROM finding ORDER BY id"
     ).fetchall()
     for row in legacy_rows:
         existing = conn.execute(
@@ -569,14 +569,18 @@ def _ensure_finding_history(conn: sqlite3.Connection) -> None:
             """INSERT INTO finding_event(
                    finding_id,observed_at,event_type,previous_state,new_state,
                    obs_ids,actor,note,history_precision,severity,text,
-                   identity_key,rule_version,occurrence_count
+                   identity_key,rule_version,occurrence_count,classification,proof_class
                ) VALUES(?,?,'legacy_snapshot',NULL,?,?,'migration',?,
-                        'legacy_state_snapshot',?,?,?, ?,?)""",
+                        'legacy_state_snapshot',?,?,?,?,?,?,?)""",
             (
                 int(row["id"]), snapshot_at, row["state"],
                 row["obs_ids"] or "[]", row["note"], row["severity"], row["text"],
                 row["identity_key"], row["rule_version"] or DEFAULT_RULE_VERSION,
                 row["occurrence_count"] or 1,
+                "hypothesis" if row["classification"] == "hypothesis" else (
+                    row["classification"] or "unclassified"
+                ),
+                row["proof_class"] or ("inferred" if row["classification"] == "hypothesis" else "unclassified"),
             ),
         )
     conn.execute(
