@@ -142,7 +142,9 @@ Roadmap v3 разбивает прежние 11 крупных фаз на 18 н
 Уже есть: diff/change events, findings, evidence-linked observation IDs, ручные finding states.
 
 Работы:
-- [ ] Полностью формализовать правила преобразования всех change events в findings и taxonomy фактов/предупреждений/гипотез/ошибок источника.
+- [x] Внедрить taxonomy fact/warning/hypothesis/unclassified и привязать текущие известные rule kinds к proof_class; неизвестные правила остаются unclassified.
+- [x] Отделить source diagnostics от target findings: source_errors/scan_task сохраняют ошибки источников, а diff.save() не принимает source_diagnostic как finding.
+- [ ] Завершить каталогизацию всех будущих event producers/adapters и проверку каждого правила на корректную classification/proof.
 - [x] Добавить стабильную identity на основе asset + rule + optional discriminator; повтор одного evidence идемпотентен, отдельные порты/CVE получают отдельные identities.
 - [x] Определить recurrence для одной identity: новое evidence обновляет существующий finding; после resolved/baseline новое evidence переводит его в open и увеличивает occurrence_count; accepted/false_positive подавляют автоматическое переоткрытие.
 - [ ] Определить stale/expiry и source-authoritative resolution; отсутствие/ошибка источника не считается исчезновением проблемы.
