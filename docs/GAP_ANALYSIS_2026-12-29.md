@@ -204,10 +204,12 @@ Remaining operational gaps:
 
 Branch `aegis/finding-lifecycle-history` adds an append-only timeline for finding mutations.
 
-- SQLite `finding_event` triggers capture finding creation, state changes, reopening, evidence reference changes and note changes in the same transaction as the underlying row update.
+- SQLite `finding_event` triggers capture finding creation, state changes, reopening, evidence reference changes, notes, severity/text changes and rule-version changes in the same transaction as the underlying row update.
 - `GET /api/findings/{finding_id}/history` exposes the ordered event history and observation IDs with bounded keyset pagination by event ID.
 - Existing findings are backfilled with one `legacy_snapshot` at migration time and marked `legacy_state_snapshot`; the previous transition history is not available and is not invented.
-- Tests cover the event sequence, timestamp ordering, legacy backfill idempotency and multi-page API history retrieval.
+- Event rows snapshot severity, text, identity key, rule version and occurrence count as well as evidence IDs; metadata-only updates create `details_updated` / `rule_updated` events.
+- SQLite schema v3 rebuilds the prior event table without losing event IDs or earlier event rows. Existing v2 DBs are backed up as `.pre-v3.bak` before migration.
+- Tests cover the event sequence, timestamp ordering, legacy backfill idempotency, v2 event-table rebuild and multi-page API history retrieval including historical severity/text.
 
 Still open: a formal finding identity/recurrence/reopen/stale/expiry model, rule-version provenance, enforced transition policy (including verification before resolved), suppression/false-positive policy and full false-positive/adversarial regression fixtures.
 
@@ -216,11 +218,11 @@ Still open: a formal finding identity/recurrence/reopen/stale/expiry model, rule
 Branch `aegis/finding-lifecycle-history` adds stable identity to findings and replaces evidence-set duplicate creation with rule-instance recurrence handling.
 
 - Identity is a deterministic digest of asset + rule kind + optional discriminator. Observation IDs are deliberately excluded so a finding survives evidence refreshes.
-- SQLite schema v2 adds identity, rule version, occurrence count and first/last seen fields, with a unique partial index for non-null asset/identity pairs. Existing schema-v1 files are backed up as `.pre-v2.bak` before migration.
+- SQLite schema v3 carries identity, rule version, occurrence count, first/last seen fields and historical severity/text snapshots, with a unique partial index for non-null asset/identity pairs. Existing schema-v2 files are backed up as `.pre-v3.bak` before migration.
 - For the same identity, repeated identical observation IDs are idempotent; new evidence updates the same row and its evidence references. If a resolved/baseline finding reappears with a different observation set, it returns to open and occurrence_count increments. Repeated evidence alone cannot reopen it.
 - `accepted` and `false_positive` suppress automatic recurrence. Manual transition to open is audited as state_changed rather than being mistaken for an evidence-driven recurrence.
-- Port and CVE findings use per-instance discriminators; identity and rule-version snapshots are also carried in finding history.
+- Port and CVE findings use per-instance discriminators; identity, rule-version, severity and text snapshots are also carried in finding history. Metadata-only revisions update the same finding and append `details_updated` / `rule_updated` events.
 - Legacy rows are preserved. A canonical identity is assigned to one preferred legacy row per asset/rule; older duplicate rows are not merged and assetless legacy findings are left unkeyed.
-- Test coverage includes duplicate-evidence idempotency, new-evidence update, recurrence, false-positive suppression, per-port separation, legacy identity backfill and schema-v2 backup.
+- Test coverage includes duplicate-evidence idempotency, new-evidence update, recurrence, false-positive suppression, per-port separation, legacy identity backfill, v2→v3 history-table preservation and schema-v3 backup.
 
 Still open: full fact/warning/hypothesis/diagnostic classification; stale/expiry and evidence disappearance; source-authoritative negative-result closure; additional per-instance discriminators for other rule families; verification-before-resolved; full rule-version lifecycle governance. No source outage is treated as proof that a target condition has disappeared.
