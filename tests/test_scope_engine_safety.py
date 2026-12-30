@@ -206,7 +206,7 @@ class LegacyOrganizationSchemaTests(unittest.TestCase):
             finally:
                 connection.close()
         finally:
-            for suffix in ("", "-wal", "-shm", ".pre-v6.bak"):
+            for suffix in ("", "-wal", "-shm", ".pre-v1.bak"):
                 try:
                     os.unlink(path + suffix)
                 except FileNotFoundError:
@@ -249,7 +249,7 @@ class LegacyDatabaseMigrationTests(unittest.TestCase):
             legacy.close()
 
             conn = db.connect(path)
-            backup_path = path + ".pre-v6.bak"
+            backup_path = path + ".pre-v1.bak"
             self.assertTrue(os.path.exists(backup_path))
             backup = sqlite3.connect(backup_path)
             try:
@@ -280,7 +280,7 @@ class LegacyDatabaseMigrationTests(unittest.TestCase):
             )
             conn.close()
         finally:
-            for suffix in ("", "-wal", "-shm", ".pre-v6.bak"):
+            for suffix in ("", "-wal", "-shm", ".pre-v1.bak"):
                 try:
                     os.unlink(path + suffix)
                 except FileNotFoundError:
@@ -313,9 +313,9 @@ class LegacyDatabaseMigrationTests(unittest.TestCase):
                 conn.execute("SELECT COUNT(*) FROM organization").fetchone()[0], 2
             )
             conn.close()
-            self.assertTrue(os.path.exists(path + ".pre-v6.bak"))
+            self.assertTrue(os.path.exists(path + ".pre-v1.bak"))
         finally:
-            for suffix in ("", "-wal", "-shm", ".pre-v6.bak"):
+            for suffix in ("", "-wal", "-shm", ".pre-v1.bak"):
                 try:
                     os.unlink(path + suffix)
                 except FileNotFoundError:
