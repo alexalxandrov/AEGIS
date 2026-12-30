@@ -240,3 +240,59 @@ def test_nvd_cve_and_osv_lookups_expose_only_assets_actually_sent_to_collectors(
         }
     finally:
         connection.close()
+
+
+def test_service_probe_ledger_scope_contains_only_verified_selected_endpoints():
+    connection = db.connect(":memory:")
+    try:
+        connection.execute(
+            "INSERT INTO organization(id,name,created) VALUES(1,'Service ledger scope',1)"
+        )
+        ip_id, _ = db.insert_asset(
+            connection, 1, "ip", "8.8.8.8", scope.VERIFIED
+        )
+        service_id, _ = db.insert_asset(
+            connection, 1, "service", "tcp://8.8.8.8:443", scope.VERIFIED
+        )
+        fingerprint = "f" * 64
+        certificate_id, _ = db.insert_asset(
+            connection, 1, "certificate", fingerprint, scope.CANDIDATE
+        )
+        other_ip_id, _ = db.insert_asset(
+            connection, 1, "ip", "1.1.1.1", scope.VERIFIED
+        )
+        other_service_id, _ = db.insert_asset(
+            connection, 1, "service", "tcp://1.1.1.1:443", scope.VERIFIED
+        )
+        runner.store.edge(
+            connection, ip_id, service_id, "exposes_service", confidence=1.0
+        )
+        runner.store.edge(
+            connection, service_id, certificate_id,
+            "presents_tls_certificate", confidence=1.0,
+        )
+        runner.store.edge(
+            connection, other_ip_id, other_service_id,
+            "exposes_service", confidence=1.0,
+        )
+        connection.commit()
+
+        with (
+            patch("aegis.runner.scope.require_active", return_value=None),
+            patch(
+                "aegis.tentacles.tls.probe_service",
+                return_value={"tls": {"sha256_fingerprint": fingerprint}},
+            ) as probe,
+        ):
+            stats = runner._run_service_monitoring(
+                connection, 1, [service_id, certificate_id]
+            )
+
+        assert probe.call_count == 2
+        assert stats["source_asset_ids"] == {
+            "service_probe_endpoint": [service_id],
+            "service_probe_certificate": [certificate_id],
+        }
+        assert other_service_id not in stats["source_asset_ids"]["service_probe_endpoint"]
+    finally:
+        connection.close()
