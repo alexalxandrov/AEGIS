@@ -176,8 +176,10 @@ def _finding_dict(connection, row, include_observations=False):
         result["evidence_freshness"] = "unknown"
     elif all(status == "expired" for status in evidence_statuses):
         result["evidence_freshness"] = "expired"
-    else:
+    elif all(status == "fresh" for status in evidence_statuses):
         result["evidence_freshness"] = "fresh"
+    else:
+        result["evidence_freshness"] = "mixed"
     if include_observations:
         detail_items = []
         for observation in observations:
