@@ -690,3 +690,44 @@ def test_active_domain_datasets_keep_source_task_identity_and_separate_keys():
         assert all(row["absence_authoritative"] == 0 for row in rows)
     finally:
         connection.close()
+
+
+def test_public_feed_correlation_evaluation_is_exact_scoped_and_non_authoritative():
+    connection, org_id, first_asset, second_asset = _fixture()
+    try:
+        run_id = _run(
+            connection, org_id, status="done", source="public_feeds"
+        )
+        result = jobs._record_source_evaluations(
+            connection, run_id, {"public_feeds": [first_asset]}
+        )
+        assert len(result["recorded"]) == 1
+        row = connection.execute(
+            """SELECT source,dataset_key,asset_ids_json,status,
+                      coverage_complete,absence_authoritative
+               FROM source_evaluation WHERE id=?""",
+            (result["recorded"][0]["id"],),
+        ).fetchone()
+        assert row["source"] == "public_feeds"
+        assert row["dataset_key"] == "ip_public_feed_correlation"
+        assert json.loads(row["asset_ids_json"]) == [first_asset]
+        assert row["status"] == "done"
+        assert row["coverage_complete"] == 0
+        assert row["absence_authoritative"] == 0
+
+        decision = evaluate_absence_authority(
+            connection,
+            asset_id=first_asset,
+            source="public_feeds",
+            dataset_key="ip_public_feed_correlation",
+        )
+        assert decision["authorized"] is False
+        assert decision["evaluation_id"] == result["recorded"][0]["id"]
+        assert evaluate_absence_authority(
+            connection,
+            asset_id=second_asset,
+            source="public_feeds",
+            dataset_key="ip_public_feed_correlation",
+        )["evaluation_id"] is None
+    finally:
+        connection.close()
