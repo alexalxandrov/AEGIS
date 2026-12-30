@@ -394,6 +394,53 @@ def test_dns_a_authority_requires_globally_done_scan_run():
         connection.close()
 
 
+def test_dns_a_authority_rejects_unexpected_asset_results_outside_exact_scope():
+    from aegis.sources import ensure_registry
+
+    connection, org_id, first_asset, second_asset = _fixture()
+    try:
+        ensure_registry(connection)
+        connection.execute(
+            """UPDATE source_registry SET meta_json=?
+               WHERE LOWER(name)='dns'""",
+            (json.dumps({
+                "fixture": "example.com",
+                "absence_authoritative": True,
+                "absence_authoritative_datasets": ["domain_dns_A_rrset"],
+                "negative_proof_classes": [
+                    "nxdomain_consensus", "nodata_consensus"
+                ],
+            }),),
+        )
+        run_id = _run(connection, org_id, source="dns")
+        result = jobs._record_source_evaluations(
+            connection,
+            run_id,
+            {"dns_A_authority": [first_asset]},
+            {"domain_dns_A_rrset": {
+                str(first_asset): {
+                    "coverage_complete": True,
+                    "outcome": "negative",
+                    "negative_proof": "nxdomain_consensus",
+                },
+                str(second_asset): {
+                    "coverage_complete": True,
+                    "outcome": "negative",
+                    "negative_proof": "nxdomain_consensus",
+                },
+            }},
+        )
+        assert result["recorded"][0]["coverage_complete"] is False
+        assert result["recorded"][0]["absence_authoritative"] is False
+        decision = evaluate_absence_authority(
+            connection, asset_id=first_asset, source="dns",
+            dataset_key="domain_dns_A_rrset",
+        )
+        assert decision["authorized"] is False
+    finally:
+        connection.close()
+
+
 def test_dns_a_jobs_ledger_rejects_positive_cached_and_incomplete_results():
     from aegis.sources import ensure_registry
 
