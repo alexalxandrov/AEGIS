@@ -816,6 +816,10 @@ def _run_source_checks(
             source_failed("dns", e, f"Passive DNS record collection failed for {value}")
 
     if brute and allow_active and (_source_enabled(enabled_sources, "dns_brute") or _source_enabled(enabled_sources, "dns")):
+        if _source_enabled(enabled_sources, "dns_brute"):
+            record_source_scope("dns_brute")
+        else:
+            record_source_scope("dns_brute_via_dns")
         try:
             for word in wordlist.WORDS:
                 sub = f"{word}.{value}"
