@@ -255,7 +255,11 @@ Still open: exhaustive catalog coverage for all current and future finding produ
 - The read-only decision helper checks the newest result covering an asset/dataset; a newer partial/failed result supersedes an older complete result. An evaluation for a different asset set does not supersede a result for the queried asset.
 - Source evaluation rows are immutable; scan detail includes parsed source_evaluations. The ledger does not modify findings.
 
-Still open: real adapters have not yet been wired to emit source_evaluation rows; no source currently receives automatic authority to assert absence. Source-specific completeness and negative-result semantics, freshness policy, disappeared-evidence fixtures and any future automatic stale/closure transition remain unimplemented. A source outage or incomplete run must never close a finding.
+DNS A and CT (crt.sh) are now wired to append execution-only source_evaluation rows for the exact domain asset IDs traversed by the runner, carrying the persisted terminal task status and a source-specific dataset key.
+
+These rows deliberately set coverage_complete=false and absence_authoritative=false; a successful collector invocation is not enough to certify that an empty response means absence. The source registry remains non-authoritative by default.
+
+Still open: per-asset completeness and authoritative-negative semantics for DNS/CT; exact target/dataset integration for remaining adapters; freshness policy; disappeared-evidence fixtures; and any automatic stale/closure transition. A source outage or incomplete run must never close a finding.
 
 ## 19. Findings UI audit/freshness surfacing (2026-12-30)
 
@@ -263,3 +267,13 @@ Still open: real adapters have not yet been wired to emit source_evaluation rows
 - Finding detail surfaces proof class, rule version, first/last seen, recurrence, observation source/key plus TTL/freshness and newest audit events.
 - Finding history supports descending cursor pagination for efficient latest-event display. Existing ascending cursor behavior remains available.
 - UI presentation is metadata only: it does not change finding state based on evidence expiry and does not treat unknown classification as fact.
+
+## 20. Execution-only DNS/CT source evaluation integration (2026-12-30)
+
+- runner.run_org() now returns the exact in-scope domain asset IDs traversed for the selected DNS and CT adapters.
+- jobs.execute_run() persists source_evaluation rows for dns (domain_dns_records) and crt.sh (ct_certificate_names) using the matching persisted scan_task terminal status.
+- Each row records only the domain asset IDs actually traversed by the runner. Empty scope produces no row; partial/failed task states remain partial/failed in the ledger.
+- These entries are explicitly execution-only: coverage_complete=0 and absence_authoritative=0. The adapters do not yet prove complete per-asset coverage or distinguish every authoritative negative response from incomplete/ambiguous responses.
+- Regression tests verify exact domain-only scope, asset isolation, successful and partial task recording, and refusal to create an evaluation without an exact scope.
+
+This connects real collectors to the audit ledger but does not yet authorize an absence or mutate a finding.
