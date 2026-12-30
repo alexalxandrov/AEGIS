@@ -18,7 +18,7 @@ from . import config
 from .finding_identity import DEFAULT_RULE_VERSION, finding_identity_key
 from .finding_rules import resolve_classification
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS organization (
@@ -61,6 +61,46 @@ CREATE TABLE IF NOT EXISTS finding (
     resolution_source_evaluation_id INTEGER,
     resolution_proof TEXT
 );
+CREATE TABLE IF NOT EXISTS remediation (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    org_id INTEGER NOT NULL,
+    finding_id INTEGER NOT NULL,
+    owner TEXT,
+    proposed_action TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'planned' CHECK(status IN (
+        'planned','fixed_unverified','verification_pending',
+        'verified','failed','stale','cancelled'
+    )),
+    created REAL NOT NULL,
+    updated REAL NOT NULL,
+    verification_run_id INTEGER,
+    verified_source_evaluation_id INTEGER,
+    verification_note TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_remediation_finding
+    ON remediation(finding_id,created DESC,id DESC);
+CREATE INDEX IF NOT EXISTS ix_remediation_org_status
+    ON remediation(org_id,status,updated DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_remediation_active_finding
+    ON remediation(finding_id)
+    WHERE status IN ('planned','fixed_unverified','verification_pending');
+CREATE TABLE IF NOT EXISTS remediation_event (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    remediation_id INTEGER NOT NULL,
+    observed_at REAL NOT NULL,
+    event_type TEXT NOT NULL,
+    previous_status TEXT,
+    new_status TEXT,
+    actor TEXT NOT NULL DEFAULT 'operator',
+    note TEXT,
+    run_id INTEGER,
+    source_evaluation_ids_json TEXT NOT NULL DEFAULT '[]',
+    evidence_ids_json TEXT NOT NULL DEFAULT '[]',
+    details_json TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS ix_remediation_event_timeline
+    ON remediation_event(remediation_id,observed_at,id);
+
 CREATE TABLE IF NOT EXISTS task (
     id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, payload TEXT,
     status TEXT NOT NULL DEFAULT 'queued', run_id INTEGER, run_after REAL NOT NULL DEFAULT 0,
@@ -750,6 +790,20 @@ def migrate(conn: sqlite3.Connection) -> None:
     
     _ensure_finding_history(conn)
     _ensure_source_evaluation_guards(conn)
+    conn.execute("DROP TRIGGER IF EXISTS trg_remediation_event_immutable_update")
+    conn.execute("DROP TRIGGER IF EXISTS trg_remediation_event_immutable_delete")
+    conn.execute(
+        """CREATE TRIGGER trg_remediation_event_immutable_update
+           BEFORE UPDATE ON remediation_event BEGIN
+               SELECT RAISE(ABORT,'remediation_event is append-only');
+           END"""
+    )
+    conn.execute(
+        """CREATE TRIGGER trg_remediation_event_immutable_delete
+           BEFORE DELETE ON remediation_event BEGIN
+               SELECT RAISE(ABORT,'remediation_event is append-only');
+           END"""
+    )
 
     # Migrate old verified_by to NULL (neural decisions don't store operator name)
     conn.execute("UPDATE asset SET verified_by=NULL WHERE verified_by IS NOT NULL")
