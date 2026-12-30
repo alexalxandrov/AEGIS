@@ -8,6 +8,7 @@ import type {
   Exclusion,
   Finding,
   FindingHistoryPage,
+  FindingRevalidationResult,
   GraphData,
   Org,
   Overview,
@@ -112,6 +113,11 @@ export const api = {
     request<{ ok: boolean }>(`/api/findings/${id}/state`, {
       method: "POST",
       body: JSON.stringify({ state, note }),
+    }),
+
+  revalidateFinding: (id: number) =>
+    request<FindingRevalidationResult>(`/api/findings/${id}/revalidate`, {
+      method: "POST",
     }),
 
   orgRisk: (orgId: number) => request<RiskOverview>(`/api/orgs/${orgId}/risk`),
