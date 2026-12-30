@@ -9,6 +9,8 @@ import type {
   Finding,
   FindingHistoryPage,
   FindingRevalidationResult,
+  Remediation,
+  RemediationHistoryPage,
   GraphData,
   Org,
   Overview,
@@ -121,6 +123,23 @@ export const api = {
     request<FindingRevalidationResult>(`/api/findings/${id}/revalidate`, {
       method: "POST",
     }),
+
+  listRemediations: (findingId: number) =>
+    request<{ items: Remediation[] }>(`/api/findings/${findingId}/remediations`),
+  createRemediation: (findingId: number, body: { owner?: string; proposed_action: string }) =>
+    request<Remediation>(`/api/findings/${findingId}/remediations`, {
+      method: "POST", body: JSON.stringify(body),
+    }),
+  updateRemediation: (remediationId: number, body: { status: string; note?: string }) =>
+    request<{ id: number; status: string; updated: number }>(`/api/remediations/${remediationId}`, {
+      method: "PATCH", body: JSON.stringify(body),
+    }),
+  verifyRemediation: (remediationId: number) =>
+    request<FindingRevalidationResult>(`/api/remediations/${remediationId}/verify`, {
+      method: "POST",
+    }),
+  remediationHistory: (remediationId: number) =>
+    request<RemediationHistoryPage>(`/api/remediations/${remediationId}/history`),
 
   orgRisk: (orgId: number) => request<RiskOverview>(`/api/orgs/${orgId}/risk`),
 
