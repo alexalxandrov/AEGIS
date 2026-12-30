@@ -394,3 +394,12 @@ Remaining work is a trustworthy per-record completeness and negative-proof contr
 - Every discovered runner scope must exist in `jobs._SOURCE_EVALUATION_DATASETS`; otherwise the source-evidence test fails. This prevents a collector from being integrated into runner execution but silently omitted from the durable coverage ledger.
 - The test is intentionally one-way: job-owned or service-level datasets may exist in the ledger without being emitted by `runner.py`, but every runner-emitted scope needs a registered exact source/task/dataset mapping.
 - The guard complements email-policy execution-only coverage and does not upgrade coverage/absence-authority flags for any adapter.
+## 30. Email-policy positive TXT TTL propagation (2026-12-30)
+
+- The email-policy adapter now returns source-provided TXT RRset TTL metadata for positive SPF, DMARC and DKIM selector answers.
+- SPF and DMARC each retain their own RRset TTL. The aggregate DKIM selector observation uses the minimum TTL among positive selector answers only when every positive answer has a TTL.
+- Missing/unknown policy answers and positive DKIM responses with incomplete TTL metadata remain freshness-unknown. No negative TTL is invented.
+- Runner stores the TTL map on the corresponding `email` observation rows but skips the private `_ttls` helper field itself.
+- Tests cover extraction, conservative unknown handling and end-to-end observation persistence.
+
+Email-policy source evaluation remains execution-only and non-authoritative. The configured DKIM selector list is bounded, so absence from that list is not complete proof that the domain has no DKIM policy; TTL metadata does not change that proof boundary.
