@@ -70,38 +70,67 @@ def resolve_classification(
     rule_version: str | None = None,
     is_hypothesis: bool = False,
 ) -> dict[str, str | bool]:
-    """Resolve rule metadata without guessing unknown rules into facts."""
-    if classification is None:
-        rule = get_rule(kind)
-        resolved_class = rule.classification if rule else "unclassified"
-    else:
-        resolved_class = str(classification).strip().lower()
-    if resolved_class not in CLASSIFICATIONS:
-        raise ValueError(f"Unsupported finding classification: {resolved_class}")
+    """Resolve metadata conservatively; callers cannot self-promote unknown rules.
+
+    A registered rule owns its default classification and proof class. Callers
+    may downgrade it to hypothesis/unclassified, but cannot relabel it as a
+    different positive class or supply stronger/foreign proof metadata.
+    Unknown rule kinds remain unclassified unless explicitly marked as a
+    hypothesis; an event payload cannot turn an unregistered kind into a fact
+    or warning.
+    """
     if not isinstance(is_hypothesis, bool) and is_hypothesis not in (0, 1):
         raise ValueError("is_hypothesis must be a boolean")
-    if bool(is_hypothesis):
-        resolved_class = "hypothesis"
 
     rule = get_rule(kind)
-    if proof_class is not None:
-        resolved_proof = str(proof_class).strip().lower()
-    elif resolved_class == "hypothesis":
-        resolved_proof = "inferred"
-    elif resolved_class == "fact":
-        resolved_proof = (
-            rule.proof_class
-            if rule is not None and rule.classification == "fact"
-            else "source_observation"
-        )
-    elif resolved_class == "warning":
-        resolved_proof = (
-            rule.proof_class
-            if rule is not None and rule.classification == "warning"
-            else "rule_derived_from_observation"
-        )
+    requested_class = (
+        str(classification).strip().lower()
+        if classification is not None else None
+    )
+    requested_proof = (
+        str(proof_class).strip().lower()
+        if proof_class is not None else None
+    )
+
+    if requested_class is not None and requested_class not in CLASSIFICATIONS:
+        raise ValueError(f"Unsupported finding classification: {requested_class}")
+
+    hypothesis = bool(is_hypothesis) or requested_class == "hypothesis"
+    if rule is None:
+        if requested_class not in (None, "unclassified", "hypothesis"):
+            raise ValueError(
+                f"Unregistered finding rule {kind!r} cannot be classified as "
+                f"{requested_class!r}"
+            )
+        if requested_proof not in (None, "unclassified", "inferred"):
+            raise ValueError(
+                f"Unregistered finding rule {kind!r} cannot claim proof "
+                f"{requested_proof!r}"
+            )
+        resolved_class = "hypothesis" if hypothesis else "unclassified"
+        resolved_proof = "inferred" if hypothesis else "unclassified"
     else:
-        resolved_proof = "unclassified"
+        allowed_classes = {rule.classification, "unclassified", "hypothesis"}
+        if requested_class is not None and requested_class not in allowed_classes:
+            raise ValueError(
+                f"Rule {rule.kind!r} is registered as {rule.classification!r}; "
+                f"cannot relabel it as {requested_class!r}"
+            )
+        if hypothesis:
+            resolved_class = "hypothesis"
+            resolved_proof = "inferred"
+        elif requested_class == "unclassified":
+            resolved_class = "unclassified"
+            resolved_proof = "unclassified"
+        else:
+            resolved_class = rule.classification
+            resolved_proof = rule.proof_class
+
+        if requested_proof is not None and requested_proof != resolved_proof:
+            raise ValueError(
+                f"Rule {rule.kind!r} requires proof class {resolved_proof!r}, "
+                f"not {requested_proof!r}"
+            )
 
     version = str(
         rule_version
