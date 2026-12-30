@@ -708,6 +708,328 @@ def apply_dns_a_lifecycle_policy(conn, evaluation_id: int) -> dict[str, Any]:
 
     return summary
 
+
+def _dns_aaaaaaa_observation_for_finding(conn, *, asset_id: int, finding_row):
+    """Return the one exact AAAA-record observation that defines a DNS_AAAA_PRESENT identity."""
+    try:
+        obs_ids = json.loads(finding_row["obs_ids"] or "[]")
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return None
+    if (
+        not isinstance(obs_ids, list) or len(obs_ids) != 1
+        or isinstance(obs_ids[0], bool) or not isinstance(obs_ids[0], int)
+        or obs_ids[0] <= 0
+    ):
+        return None
+    observation = conn.execute(
+        """SELECT id,asset_id,source,key,value,last_confirmed
+           FROM observation WHERE id=? AND asset_id=?""",
+        (obs_ids[0], asset_id),
+    ).fetchone()
+    if observation is None or str(observation["source"] or "").lower() != "dns_aaaa":
+        return None
+    try:
+        address = ipaddress.ip_address(str(observation["key"]).strip())
+        payload = json.loads(observation["value"])
+    except (ValueError, TypeError, json.JSONDecodeError):
+        return None
+    if address.version != 6 or str(payload).strip() != str(address):
+        return None
+    expected_identity = finding_identity_key(
+        asset_id, "DNS_AAAA_PRESENT", {"rrtype": "AAAA", "value": str(address)}
+    )
+    if finding_row["identity_key"] != expected_identity:
+        return None
+    return {**dict(observation), "address": str(address)}
+
+
+def _normalise_positive_aaaa_values(values: Any) -> list[str] | None:
+    if not isinstance(values, (list, tuple)) or not values:
+        return None
+    addresses = []
+    for value in values:
+        try:
+            address = ipaddress.ip_address(str(value).strip())
+        except ValueError:
+            return None
+        if address.version != 6:
+            return None
+        canonical = str(address)
+        if canonical in addresses:
+            return None
+        addresses.append(canonical)
+    return sorted(addresses)
+
+
+def apply_dns_aaaaaaa_lifecycle_policy(conn, evaluation_id: int) -> dict[str, Any]:
+    """Apply the first narrowly scoped authoritative DNS AAAAAAA lifecycle policy.
+
+    Only DNS_AAAA_PRESENT facts backed by one exact, same-asset dns_AAAA observation
+    are eligible. NXDOMAIN/NODATA consensus resolves them. A later fresh,
+    complete positive resolver consensus reopens the same identity. Historical
+    DNS_NEW/DNS_CHANGE findings and every other rule family are never touched.
+    This function never interprets TTL expiry, missing tasks or source failures
+    as negative evidence.
+    """
+    if isinstance(evaluation_id, bool) or not isinstance(evaluation_id, int) or evaluation_id <= 0:
+        raise ValueError("evaluation_id must be a positive integer")
+    row = conn.execute(
+        """SELECT e.*,r.status scan_status,r.org_id run_org_id,
+                  t.status task_status,t.started task_started,t.finished task_finished
+           FROM source_evaluation e
+           JOIN scan_run r ON r.id=e.run_id
+           LEFT JOIN scan_task t ON t.run_id=e.run_id AND t.source=e.source
+           WHERE e.id=?""",
+        (evaluation_id,),
+    ).fetchone()
+    empty = {
+        "evaluation_id": evaluation_id,
+        "resolved_finding_ids": [],
+        "reopened_finding_ids": [],
+        "skipped_findings": 0,
+    }
+    if row is None:
+        return {**empty, "applied": False, "reason": "source evaluation does not exist"}
+    source = str(row["source"] or "").strip().lower()
+    dataset = str(row["dataset_key"] or "").strip()
+    if source != "dns" or dataset != "domain_dns_AAAAAAA_rrset":
+        return {**empty, "applied": False, "reason": "no lifecycle policy is registered for this source dataset"}
+    if (
+        row["status"] != "done" or row["scan_status"] != "done"
+        or row["task_status"] != "done" or row["task_started"] is None
+        or row["task_finished"] is None or row["started"] is None
+        or row["finished"] is None or not bool(row["coverage_complete"])
+        or not bool(row["absence_authoritative"])
+    ):
+        return {**empty, "applied": False, "reason": "source evaluation is not complete and authoritative"}
+    if (
+        abs(float(row["finished"]) - float(row["task_finished"])) > 0.001
+        or abs(float(row["started"]) - float(row["task_started"])) > 0.001
+    ):
+        return {**empty, "applied": False, "reason": "source evaluation does not match the persisted task timestamps"}
+    if (
+        not _source_declares_authoritative_absence(conn, source)
+        or dataset not in _source_authoritative_datasets(conn, source)
+    ):
+        return {**empty, "applied": False, "reason": "source registry does not authorize this dataset"}
+    try:
+        asset_ids = json.loads(row["asset_ids_json"] or "[]")
+        details = json.loads(row["details_json"] or "{}")
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return {**empty, "applied": False, "reason": "source evaluation scope/details are malformed"}
+    if (
+        not isinstance(asset_ids, list) or not asset_ids
+        or any(isinstance(value, bool) or not isinstance(value, int) or value <= 0 for value in asset_ids)
+        or len(set(asset_ids)) != len(asset_ids)
+        or not isinstance(details, dict)
+        or not isinstance(details.get("asset_results"), dict)
+        or set(details["asset_results"]) != {str(value) for value in asset_ids}
+    ):
+        return {**empty, "applied": False, "reason": "source evaluation does not contain an exact per-asset result set"}
+
+    summary = {**empty, "applied": True, "reason": "evaluation validated"}
+    allowed_negative_proofs = _source_authoritative_negative_proofs(conn, source)
+    started = float(row["task_started"] or row["started"] or 0)
+    finished = float(row["finished"])
+    for asset_id in sorted(asset_ids):
+        asset = conn.execute(
+            "SELECT id,org_id,kind FROM asset WHERE id=?",
+            (asset_id,),
+        ).fetchone()
+        if (
+            asset is None or int(asset["org_id"]) != int(row["org_id"])
+            or str(asset["kind"] or "").lower() != "domain"
+            or not _latest_evaluation_matches_asset(
+                conn, evaluation_id=evaluation_id, asset_id=asset_id,
+                source=source, dataset_key=dataset,
+            )
+        ):
+            summary["skipped_findings"] += 1
+            continue
+        result = details["asset_results"].get(str(asset_id))
+        if not isinstance(result, dict) or result.get("coverage_complete") is not True:
+            summary["skipped_findings"] += 1
+            continue
+        try:
+            resolver_count = int(result.get("resolver_count"))
+        except (TypeError, ValueError):
+            resolver_count = 0
+        if (
+            resolver_count < 2 or result.get("cache_hit") is not False
+        ):
+            summary["skipped_findings"] += 1
+            continue
+        outcome = str(result.get("outcome") or "").strip().lower()
+        if outcome == "negative":
+            proof = str(result.get("negative_proof") or "").strip()
+            if proof not in allowed_negative_proofs:
+                summary["skipped_findings"] += 1
+                continue
+            decision = evaluate_absence_authority(
+                conn, asset_id=asset_id, source=source, dataset_key=dataset
+            )
+            if (
+                not decision.get("authorized")
+                or int(decision.get("evaluation_id") or 0) != evaluation_id
+                or decision.get("negative_proof") != proof
+            ):
+                summary["skipped_findings"] += 1
+                continue
+            findings = conn.execute(
+                """SELECT id,obs_ids,identity_key FROM finding
+                   WHERE asset_id=? AND UPPER(kind)='DNS_AAAA_PRESENT'
+                     AND state IN ('open','baseline')
+                     AND classification='fact'
+                     AND proof_class='source_observation'
+                     AND COALESCE(is_hypothesis,0)=0
+                     AND resolution_source_evaluation_id IS NULL
+                   ORDER BY id""",
+                (asset_id,),
+            ).fetchall()
+            for finding in findings:
+                evidence = _dns_aaaaaaa_observation_for_finding(
+                    conn, asset_id=asset_id, finding_row=finding
+                )
+                # If an A observation was refreshed during/after this negative
+                # evaluation, a concurrent positive check supersedes closure.
+                if (
+                    evidence is None or evidence.get("last_confirmed") is None
+                    or float(evidence["last_confirmed"]) >= started
+                    or float(evidence["last_confirmed"]) > finished
+                ):
+                    summary["skipped_findings"] += 1
+                    continue
+                updated = conn.execute(
+                    """UPDATE finding
+                       SET state='resolved',resolution_source_evaluation_id=?,
+                           resolution_proof=?
+                       WHERE id=? AND state IN ('open','baseline')
+                         AND resolution_source_evaluation_id IS NULL""",
+                    (evaluation_id, proof, finding["id"]),
+                )
+                if updated.rowcount == 1:
+                    summary["resolved_finding_ids"].append(int(finding["id"]))
+        elif outcome == "positive":
+            if str(result.get("positive_proof") or "").strip() != "resolver_consensus":
+                summary["skipped_findings"] += 1
+                continue
+            values = _normalise_positive_aaaa_values(result.get("values"))
+            if values is None:
+                summary["skipped_findings"] += 1
+                continue
+            for address in values:
+                observation = conn.execute(
+                    """SELECT id,last_confirmed FROM observation
+                       WHERE asset_id=? AND source='dns_AAAA' AND key=?
+                       ORDER BY id DESC LIMIT 1""",
+                    (asset_id, address),
+                ).fetchone()
+                if (
+                    observation is None or observation["last_confirmed"] is None
+                    or float(observation["last_confirmed"]) < started
+                    or float(observation["last_confirmed"]) > finished + 1.0
+                ):
+                    continue
+                identity_key = finding_identity_key(
+                    asset_id, "DNS_AAAA_PRESENT",
+                    {"rrtype": "AAAA", "value": address},
+                )
+                finding = conn.execute(
+                    """SELECT id,obs_ids,identity_key,occurrence_count,
+                              resolution_source_evaluation_id
+                       FROM finding
+                       WHERE asset_id=? AND UPPER(kind)='DNS_AAAA_PRESENT'
+                         AND identity_key=? AND state='resolved'
+                         AND resolution_source_evaluation_id IS NOT NULL
+                         AND classification='fact'
+                         AND proof_class='source_observation'
+                         AND COALESCE(is_hypothesis,0)=0
+                       LIMIT 1""",
+                    (asset_id, identity_key),
+                ).fetchone()
+                if finding is None:
+                    continue
+                previous_evaluation = conn.execute(
+                    """SELECT e.source,e.dataset_key,e.status,e.coverage_complete,
+                              e.absence_authoritative,e.details_json,r.status scan_status,
+                              t.status task_status,t.started task_started,t.finished task_finished,
+                              e.started,e.finished
+                       FROM source_evaluation e
+                       JOIN scan_run r ON r.id=e.run_id
+                       LEFT JOIN scan_task t ON t.run_id=e.run_id AND t.source=e.source
+                       WHERE e.id=?""",
+                    (finding["resolution_source_evaluation_id"],),
+                ).fetchone()
+                if (
+                    previous_evaluation is None
+                    or previous_evaluation["source"] != "dns"
+                    or previous_evaluation["dataset_key"] != "domain_dns_AAAAAAA_rrset"
+                    or previous_evaluation["status"] != "done"
+                    or previous_evaluation["scan_status"] != "done"
+                    or previous_evaluation["task_status"] != "done"
+                    or previous_evaluation["task_started"] is None
+                    or previous_evaluation["task_finished"] is None
+                    or previous_evaluation["started"] is None
+                    or previous_evaluation["finished"] is None
+                    or abs(
+                        float(previous_evaluation["started"])
+                        - float(previous_evaluation["task_started"])
+                    ) > 0.001
+                    or abs(
+                        float(previous_evaluation["finished"])
+                        - float(previous_evaluation["task_finished"])
+                    ) > 0.001
+                    or not bool(previous_evaluation["coverage_complete"])
+                    or not bool(previous_evaluation["absence_authoritative"])
+                ):
+                    summary["skipped_findings"] += 1
+                    continue
+                try:
+                    previous_details = json.loads(
+                        previous_evaluation["details_json"] or "{}"
+                    )
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    previous_details = {}
+                previous_result = (
+                    previous_details.get("asset_results", {}).get(str(asset_id))
+                    if isinstance(previous_details, dict)
+                    and isinstance(previous_details.get("asset_results"), dict)
+                    else None
+                )
+                if (
+                    not isinstance(previous_result, dict)
+                    or previous_result.get("coverage_complete") is not True
+                    or previous_result.get("outcome") != "negative"
+                    or previous_result.get("negative_proof")
+                        not in allowed_negative_proofs
+                ):
+                    summary["skipped_findings"] += 1
+                    continue
+                previous_evidence = _dns_aaaaaaa_observation_for_finding(
+                    conn, asset_id=asset_id, finding_row=finding
+                )
+                if (
+                    previous_evidence is None
+                    or int(previous_evidence["id"]) != int(observation["id"])
+                ):
+                    summary["skipped_findings"] += 1
+                    continue
+                occurrence = max(1, int(finding["occurrence_count"] or 1)) + 1
+                updated = conn.execute(
+                    """UPDATE finding
+                       SET state='open',occurrence_count=?,last_seen=?,
+                           resolution_source_evaluation_id=NULL,resolution_proof=NULL
+                       WHERE id=? AND state='resolved'
+                         AND resolution_source_evaluation_id IS NOT NULL""",
+                    (occurrence, float(observation["last_confirmed"]), finding["id"]),
+                )
+                if updated.rowcount == 1:
+                    summary["reopened_finding_ids"].append(int(finding["id"]))
+        else:
+            summary["skipped_findings"] += 1
+
+    return summary
+
 def source_result_authorizes_absence(conn, **kwargs) -> bool:
     """Boolean wrapper for policies that need only the conservative gate."""
     return bool(evaluate_absence_authority(conn, **kwargs)["authorized"])
