@@ -307,9 +307,21 @@ def test_finding_history_api_returns_state_timeline():
                 )
                 assert seed.status_code == 201
                 asset_id = seed.json()["asset_id"]
+                other_seed = client.post(
+                    f"/api/orgs/{org_id}/seeds",
+                    json={"kind": "domain", "value": "other-finding-api.example"},
+                )
+                assert other_seed.status_code == 201
+                other_asset_id = other_seed.json()["asset_id"]
 
                 connection = db.connect()
                 try:
+                    foreign_observation_id = connection.execute(
+                        """INSERT INTO observation(
+                               asset_id,source,key,value,first_seen,last_confirmed
+                           ) VALUES(?,'foreign_source','foreign_key','"foreign"',1,1)""",
+                        (other_asset_id,),
+                    ).lastrowid
                     observation_id = connection.execute(
                         """INSERT INTO observation(asset_id,source,key,value,first_seen,last_confirmed)
                            VALUES(?,'test','marker','"api evidence"',1,1)""",
@@ -319,11 +331,47 @@ def test_finding_history_api_returns_state_timeline():
                         """INSERT INTO finding(
                                asset_id,kind,severity,state,text,obs_ids,created
                            ) VALUES(?,'API_TEST','high','open','API timeline test',?,?)""",
-                        (asset_id, json.dumps([observation_id]), time.time()),
+                        (
+                            asset_id,
+                            json.dumps([observation_id, foreign_observation_id]),
+                            time.time(),
+                        ),
                     ).lastrowid
                     connection.commit()
                 finally:
                     connection.close()
+
+                detail = client.get(f"/api/findings/{finding_id}")
+                assert detail.status_code == 200
+                detail_item = detail.json()
+                assert detail_item["evidence_obs_ids"] == [observation_id]
+                assert detail_item["evidence_ids_total"] == 2
+                assert detail_item["evidence_count"] == 1
+                assert detail_item["evidence_refs_truncated"] is False
+                assert detail_item["evidence_sources"] == ["test"]
+                assert detail_item["evidence_refs"] == [{
+                    "id": observation_id,
+                    "source": "test",
+                    "key": "marker",
+                    "first_seen": 1.0,
+                    "last_confirmed": 1.0,
+                }]
+                assert [item["id"] for item in detail_item["observations"]] == [observation_id]
+                assert detail_item["obs_ids"] == json.dumps([
+                    observation_id, foreign_observation_id
+                ])
+
+                listing = client.get(
+                    f"/api/orgs/{org_id}/findings",
+                    params={"state": "all"},
+                )
+                assert listing.status_code == 200
+                listing_item = next(
+                    item for item in listing.json()["items"]
+                    if item["id"] == finding_id
+                )
+                assert listing_item["evidence_obs_ids"] == [observation_id]
+                assert listing_item["evidence_refs"][0]["source"] == "test"
 
                 changed = client.post(
                     f"/api/findings/{finding_id}/state",
