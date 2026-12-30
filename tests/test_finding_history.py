@@ -1,0 +1,187 @@
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+import time
+from pathlib import Path
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+
+from aegis import config, db, diff, store
+from aegis.api.app import create_app
+
+
+def _finding_connection():
+    connection = db.connect(":memory:")
+    connection.execute(
+        "INSERT INTO organization(name,created) VALUES('Finding history',1)"
+    )
+    asset_id, _ = store.upsert_asset(
+        connection, 1, "domain", "history.example"
+    )
+    observation_id = connection.execute(
+        """INSERT INTO observation(asset_id,source,key,value,first_seen,last_confirmed)
+           VALUES(?,'test','marker','"observed"',1,1)""",
+        (asset_id,),
+    ).lastrowid
+    created = diff.save(connection, [{
+        "asset_id": asset_id,
+        "kind": "TEST_FINDING",
+        "severity": "high",
+        "text": "Evidence-backed test finding",
+        "obs": [observation_id],
+    }])
+    assert len(created) == 1
+    finding_id = connection.execute(
+        "SELECT id FROM finding WHERE asset_id=? AND kind='TEST_FINDING'",
+        (asset_id,),
+    ).fetchone()["id"]
+    return connection, finding_id, asset_id, observation_id
+
+
+def test_finding_insert_state_reopen_evidence_and_note_changes_are_audited():
+    connection, finding_id, asset_id, observation_id = _finding_connection()
+    try:
+        created = connection.execute(
+            "SELECT * FROM finding_event WHERE finding_id=? ORDER BY id",
+            (finding_id,),
+        ).fetchall()
+        assert [row["event_type"] for row in created] == ["created"]
+        assert json.loads(created[0]["obs_ids"]) == [observation_id]
+
+        connection.execute(
+            "UPDATE finding SET state='accepted',note='Operator accepted' WHERE id=?",
+            (finding_id,),
+        )
+        connection.execute(
+            "UPDATE finding SET state='open',note='Condition returned' WHERE id=?",
+            (finding_id,),
+        )
+        second_observation = connection.execute(
+            """INSERT INTO observation(asset_id,source,key,value,first_seen,last_confirmed)
+               VALUES(?,'test','marker','"new evidence"',2,2)""",
+            (asset_id,),
+        ).lastrowid
+        connection.execute(
+            "UPDATE finding SET obs_ids=? WHERE id=?",
+            (json.dumps([observation_id, second_observation]), finding_id),
+        )
+        connection.execute(
+            "UPDATE finding SET note='Updated operator note' WHERE id=?",
+            (finding_id,),
+        )
+        connection.commit()
+
+        events = connection.execute(
+            """SELECT event_type,previous_state,new_state,obs_ids,note,
+                      history_precision
+               FROM finding_event WHERE finding_id=? ORDER BY id""",
+            (finding_id,),
+        ).fetchall()
+        assert [row["event_type"] for row in events] == [
+            "created", "state_changed", "reopened", "evidence_updated", "note_updated"
+        ]
+        assert (events[1]["previous_state"], events[1]["new_state"]) == ("open", "accepted")
+        assert (events[2]["previous_state"], events[2]["new_state"]) == ("accepted", "open")
+        assert json.loads(events[3]["obs_ids"]) == [observation_id, second_observation]
+        assert events[4]["note"] == "Updated operator note"
+        assert all(row["history_precision"] == "event_timestamps" for row in events)
+    finally:
+        connection.close()
+
+
+def test_legacy_findings_receive_one_limited_precision_snapshot_on_upgrade():
+    connection, finding_id, asset_id, observation_id = _finding_connection()
+    try:
+        connection.execute("DROP TRIGGER IF EXISTS trg_finding_event_insert")
+        connection.execute("DROP TRIGGER IF EXISTS trg_finding_event_update")
+        connection.execute("DROP TABLE finding_event")
+        connection.execute(
+            "DELETE FROM state WHERE key='finding_history_backfill_v1'"
+        )
+        connection.execute(
+            "UPDATE finding SET state='resolved',note='legacy state' WHERE id=?",
+            (finding_id,),
+        )
+        connection.commit()
+
+        db.migrate(connection)
+        event = connection.execute(
+            "SELECT * FROM finding_event WHERE finding_id=?",
+            (finding_id,),
+        ).fetchone()
+        assert event["event_type"] == "legacy_snapshot"
+        assert event["new_state"] == "resolved"
+        assert event["history_precision"] == "legacy_state_snapshot"
+        assert event["note"] == "legacy state"
+        assert json.loads(event["obs_ids"]) == [observation_id]
+
+        db.migrate(connection)
+        assert connection.execute(
+            "SELECT COUNT(*) FROM finding_event WHERE finding_id=?",
+            (finding_id,),
+        ).fetchone()[0] == 1
+    finally:
+        connection.close()
+
+
+def test_finding_history_api_returns_state_timeline():
+    old_db_path, old_data_dir = config.DB_PATH, config.DATA_DIR
+    try:
+        with tempfile.TemporaryDirectory(prefix="aegis-finding-history-api-") as tmp, patch.dict(
+            os.environ, {"AEGIS_DATA": tmp}
+        ):
+            config.DATA_DIR = Path(tmp)
+            config.DB_PATH = Path(tmp) / "aegis.db"
+            with TestClient(create_app()) as client:
+                organization = client.post(
+                    "/api/orgs", json={"name": "Finding history API"}
+                )
+                assert organization.status_code == 201
+                org_id = organization.json()["id"]
+                seed = client.post(
+                    f"/api/orgs/{org_id}/seeds",
+                    json={"kind": "domain", "value": "finding-api.example"},
+                )
+                assert seed.status_code == 201
+                asset_id = seed.json()["asset_id"]
+
+                connection = db.connect()
+                try:
+                    observation_id = connection.execute(
+                        """INSERT INTO observation(asset_id,source,key,value,first_seen,last_confirmed)
+                           VALUES(?,'test','marker','"api evidence"',1,1)""",
+                        (asset_id,),
+                    ).lastrowid
+                    finding_id = connection.execute(
+                        """INSERT INTO finding(
+                               asset_id,kind,severity,state,text,obs_ids,created
+                           ) VALUES(?,'API_TEST','high','open','API timeline test',?,?)""",
+                        (asset_id, json.dumps([observation_id]), time.time()),
+                    ).lastrowid
+                    connection.commit()
+                finally:
+                    connection.close()
+
+                changed = client.post(
+                    f"/api/findings/{finding_id}/state",
+                    json={"state": "resolved", "note": "Verified by operator"},
+                )
+                assert changed.status_code == 200
+
+                history = client.get(f"/api/findings/{finding_id}/history")
+                assert history.status_code == 200
+                payload = history.json()
+                assert payload["finding_id"] == finding_id
+                assert [item["event_type"] for item in payload["items"]] == [
+                    "created", "state_changed"
+                ]
+                assert payload["items"][1]["previous_state"] == "open"
+                assert payload["items"][1]["new_state"] == "resolved"
+                assert payload["items"][1]["note"] == "Verified by operator"
+                assert payload["items"][0]["obs_ids"] == [observation_id]
+    finally:
+        config.DB_PATH = old_db_path
+        config.DATA_DIR = old_data_dir
