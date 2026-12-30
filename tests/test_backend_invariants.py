@@ -298,11 +298,49 @@ class AssetLifecycleTests(unittest.TestCase):
             "SELECT event_type FROM graph_asset_event WHERE asset_id=?",
             (asset_id,),
         ).fetchall()
-        self.assertEqual([row["event_type"] for row in events], ["created"])
+        self.assertEqual(
+            [row["event_type"] for row in events],
+            ["created", "observed"],
+        )
         self.assertEqual(
             len(graph.Graph(self.connection).assets_at(400, org_id=1)),
             1,
         )
+
+    def test_operator_retirement_is_distinct_from_disappearance(self):
+        asset_id, _ = store.upsert_asset(
+            self.connection, 1, "domain", "retired.example", observed_at=100
+        )
+        peer_id, _ = store.upsert_asset(
+            self.connection, 1, "ip", "192.0.2.88", observed_at=100
+        )
+        store.edge(
+            self.connection, asset_id, peer_id, "resolves_to", observed_at=120
+        )
+
+        self.assertTrue(store.retire_asset(
+            self.connection, asset_id,
+            reason="Operator confirmed service retirement",
+            observed_at=150,
+        ))
+        history = graph.Graph(self.connection)
+        self.assertEqual(
+            {row["id"] for row in history.assets_at(149, org_id=1)},
+            {asset_id, peer_id},
+        )
+        self.assertEqual(
+            {row["id"] for row in history.assets_at(150, org_id=1)},
+            {peer_id},
+        )
+        event = self.connection.execute(
+            """SELECT event_type,active,reason FROM graph_asset_event
+               WHERE asset_id=? ORDER BY observed_at DESC,id DESC LIMIT 1""",
+            (asset_id,),
+        ).fetchone()
+        self.assertEqual(event["event_type"], "retired")
+        self.assertEqual(event["active"], 0)
+        self.assertIn("Operator confirmed", event["reason"])
+        self.assertEqual(history.edges_at(150), [])
 
     def test_legacy_asset_backfill_marks_unknown_timing_as_lower_precision(self):
         self.connection.execute(
