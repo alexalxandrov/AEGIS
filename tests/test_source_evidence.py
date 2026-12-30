@@ -1,10 +1,12 @@
+import ast
+import inspect
 import json
 import sqlite3
 import time
 
 import pytest
 
-from aegis import db, jobs, store
+from aegis import db, jobs, runner, store
 from aegis.source_evidence import (
     evaluate_absence_authority,
     record_source_evaluation,
@@ -1239,6 +1241,55 @@ def test_email_policy_is_recorded_as_execution_only_exact_domain_dataset():
     finally:
         connection.close()
 
+
+
+def test_every_runner_source_scope_has_a_registered_ledger_dataset():
+    tree = ast.parse(inspect.getsource(runner))
+    runner_scopes = set()
+
+    def add_literal(value):
+        if isinstance(value, ast.Constant) and isinstance(value.value, str):
+            runner_scopes.add(value.value)
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            if (
+                isinstance(node.func, ast.Name)
+                and node.func.id == "record_source_scope"
+                and node.args
+            ):
+                add_literal(node.args[0])
+            if (
+                isinstance(node.func, ast.Attribute)
+                and node.func.attr == "setdefault"
+                and isinstance(node.func.value, ast.Name)
+                and node.func.value.id == "source_asset_ids"
+                and node.args
+            ):
+                add_literal(node.args[0])
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if (
+                    isinstance(target, ast.Subscript)
+                    and isinstance(target.value, ast.Name)
+                    and target.value.id == "source_asset_ids"
+                ):
+                    add_literal(target.slice)
+        if isinstance(node, ast.AnnAssign):
+            target = node.target
+            if (
+                isinstance(target, ast.Subscript)
+                and isinstance(target.value, ast.Name)
+                and target.value.id == "source_asset_ids"
+            ):
+                add_literal(target.slice)
+
+    assert runner_scopes, "runner source-scope inventory must not be empty"
+    missing = runner_scopes - set(jobs._SOURCE_EVALUATION_DATASETS)
+    assert not missing, (
+        "Runner emits source scopes without an exact source-evaluation dataset: "
+        f"{sorted(missing)}"
+    )
 
 def test_sslbl_and_service_probe_have_separate_scoped_ledger_datasets():
     connection, org_id, domain_asset, _ = _fixture()
