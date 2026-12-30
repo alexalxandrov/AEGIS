@@ -165,6 +165,7 @@ Roadmap v3 разбивает прежние 11 крупных фаз на 18 н
 - [x] Ввести optional source-provided observation TTL в секундах и read-only freshness (fresh/expired/mixed/unknown) в finding API; отсутствие TTL остаётся unknown и не трактуется как stale.
 - [x] Подключить фактический DNS RRset TTL из DNS history и primary DNS A/AAAA resolver collectors к observation TTL; сохранять согласованный minimum TTL, cache-hit не обновляет `last_confirmed`/TTL, timeout ничего не меняет.
 - [x] Прокинуть фактические positive TXT RRset TTL для SPF/DMARC/DKIM через email-policy adapter в соответствующие observations; для missing/unknown и неполного DKIM TTL остаётся unknown, служебные поля не сохраняются как evidence.
+- [x] Сохранять per-asset SPF/DMARC resolver-consensus evaluations в source_evaluation details для аудита; неполные/расходящиеся ответы дают `unknown`, но общий email-policy dataset остаётся `coverage_complete=false` и `absence_authoritative=false`.
 - [ ] Прокинуть source TTL из остальных adapters и формализовать authoritative negative results до автоматического stale/closure.
 - [x] Добавить тесты duplicate evidence, false_positive suppression, per-port identity, recurrence/reopen и ограниченной миграции legacy identities.
 - [x] Добавить lifecycle regression tests для DNS A и AAAA: authoritative negative, resolver/cache gates, asset-scoped evidence, accepted/manual states, source_resolved audit, per-RRset isolation и positive recurrence.
