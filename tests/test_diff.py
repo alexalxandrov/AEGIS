@@ -569,4 +569,83 @@ class T(unittest.TestCase):
             "unclassified",
         )
 
+
+    def test_port_closures_and_new_vulns_keep_per_instance_identity(self):
+        c = db.connect(":memory:")
+        c.execute("INSERT INTO organization(name) VALUES('o')")
+        asset_id, _ = store.upsert_asset(c, 1, "ip", "192.0.2.90")
+        store.observe(
+            c, asset_id, "intel", "internetdb",
+            {"ports": [80, 443], "vulns": []}, allow_empty=True,
+        )
+        c.execute("UPDATE observation SET first_seen=1000")
+        store.observe(
+            c, asset_id, "intel", "internetdb",
+            {
+                "ports": [80, 8080],
+                "vulns": ["CVE-2024-1111", "CVE-2024-2222"],
+            },
+            allow_empty=True,
+        )
+        c.execute(
+            "UPDATE observation SET first_seen=2000 WHERE id=(SELECT MAX(id) FROM observation)"
+        )
+        events = diff.compute(c, 1, 2000)
+        identities = {
+            event["kind"]: event.get("identity") for event in events
+        }
+        self.assertEqual(identities["NEW_PORT"], {"port": 8080})
+        self.assertEqual(identities["PORT_CLOSED"], {"port": 443})
+        vuln_ids = {
+            event["identity"]["cve"] for event in events
+            if event["kind"] == "NEW_VULN"
+        }
+        self.assertEqual(vuln_ids, {"CVE-2024-1111", "CVE-2024-2222"})
+        saved = diff.save(c, events)
+        self.assertEqual(len(saved), 4)
+        self.assertEqual(len({item["finding_id"] for item in saved}), 4)
+        self.assertEqual(
+            c.execute(
+                "SELECT COUNT(*) FROM finding WHERE asset_id=? AND kind='NEW_VULN'",
+                (asset_id,),
+            ).fetchone()[0],
+            2,
+        )
+        self.assertEqual(diff.save(c, events), [])
+
+    def test_multiple_removed_security_headers_have_independent_identity(self):
+        c = db.connect(":memory:")
+        c.execute("INSERT INTO organization(name) VALUES('o')")
+        asset_id, _ = store.upsert_asset(c, 1, "domain", "headers.example")
+        store.observe(
+            c, asset_id, "http_tls", "http_443",
+            {"status": 200, "sec": {
+                "hsts": True, "x_frame_options": True,
+            }},
+            allow_empty=True,
+        )
+        c.execute("UPDATE observation SET first_seen=1000")
+        store.observe(
+            c, asset_id, "http_tls", "http_443",
+            {"status": 200, "sec": {
+                "hsts": False, "x_frame_options": False,
+            }},
+            allow_empty=True,
+        )
+        c.execute(
+            "UPDATE observation SET first_seen=2000 WHERE id=(SELECT MAX(id) FROM observation)"
+        )
+        events = [
+            event for event in diff.compute(c, 1, 2000)
+            if event["kind"] == "HEADER_REMOVED"
+        ]
+        self.assertEqual(
+            {event["identity"]["header"] for event in events},
+            {"hsts", "x_frame_options"},
+        )
+        saved = diff.save(c, events)
+        self.assertEqual(len(saved), 2)
+        self.assertEqual(len({item["finding_id"] for item in saved}), 2)
+        self.assertEqual(diff.save(c, events), [])
+
 if __name__ == "__main__": unittest.main()
