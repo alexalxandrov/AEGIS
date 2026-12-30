@@ -1,6 +1,7 @@
 """Diff по истории наблюдений: что появилось/изменилось с момента since. Правила -> findings."""
 import json, time
 from .finding_identity import DEFAULT_RULE_VERSION, finding_identity_key
+from .finding_rules import is_source_diagnostic, resolve_classification
 from datetime import datetime, timezone
 
 def _j(v):
@@ -165,11 +166,29 @@ def compute(c, org_id, since):
     return ev + static_checks(c, org_id)
 
 def save(c, events):
-    """Persist findings by stable rule identity and reopen on genuinely new evidence."""
+    """Persist classified findings by stable rule identity and evidence provenance."""
     persisted = []
     for event in events:
+        if is_source_diagnostic(event):
+            # Collector/source failures describe observation quality, not target
+            # state. They belong in scan_task/source diagnostics, never findings.
+            continue
         asset_id = int(event["asset_id"])
         kind = str(event.get("kind") or "legacy").strip().upper()
+        hypothesis_value = event.get("is_hypothesis", False)
+        if isinstance(hypothesis_value, bool):
+            is_hypothesis = hypothesis_value
+        elif hypothesis_value in (0, 1):
+            is_hypothesis = bool(hypothesis_value)
+        else:
+            raise ValueError("is_hypothesis must be a boolean")
+        classification = resolve_classification(
+            kind,
+            classification=event.get("classification"),
+            proof_class=event.get("proof_class"),
+            rule_version=event.get("rule_version"),
+            is_hypothesis=is_hypothesis,
+        )
         evidence_ids = []
         for candidate in event.get("obs") or []:
             if isinstance(candidate, bool):
@@ -195,13 +214,12 @@ def save(c, events):
         identity_key = finding_identity_key(
             asset_id, kind, event.get("identity")
         )
-        rule_version = str(
-            event.get("rule_version") or DEFAULT_RULE_VERSION
-        ).strip()[:80] or DEFAULT_RULE_VERSION
+        rule_version = str(classification["rule_version"])
 
         existing = c.execute(
             """SELECT id,state,obs_ids,severity,text,rule_version,
-                      occurrence_count,first_seen
+                      occurrence_count,first_seen,classification,proof_class,
+                      is_hypothesis
                FROM finding WHERE asset_id=? AND identity_key=?
                LIMIT 1""",
             (asset_id, identity_key),
@@ -232,7 +250,8 @@ def save(c, events):
                 )
                 existing = c.execute(
                     """SELECT id,state,obs_ids,severity,text,rule_version,
-                              occurrence_count,first_seen
+                              occurrence_count,first_seen,classification,proof_class,
+                              is_hypothesis
                        FROM finding WHERE id=?""",
                     (legacy["id"],),
                 ).fetchone()
@@ -242,16 +261,20 @@ def save(c, events):
             cursor = c.execute(
                 """INSERT INTO finding(
                        asset_id,kind,type,severity,state,obs_ids,created,text,
-                       identity_key,rule_version,occurrence_count,first_seen,last_seen
-                   ) VALUES(?,?,?,?,?,?,?,?,?,?,1,?,?)""",
+                       identity_key,rule_version,occurrence_count,first_seen,last_seen,
+                       classification,proof_class,is_hypothesis
+                   ) VALUES(?,?,?,?,?,?,?,?,?,?,1,?,?,?,?,?)""",
                 (
                     asset_id, kind, kind, event["severity"], "open",
                     evidence_json, now_at, event["text"], identity_key,
                     rule_version, now_at, now_at,
+                    classification["classification"], classification["proof_class"],
+                    int(classification["is_hypothesis"]),
                 ),
             )
             persisted.append({
                 **event,
+                **classification,
                 "kind": kind,
                 "obs": evidence_ids,
                 "finding_id": int(cursor.lastrowid),
@@ -279,23 +302,32 @@ def save(c, events):
             existing["severity"] != event["severity"]
             or existing["text"] != event["text"]
             or (existing["rule_version"] or DEFAULT_RULE_VERSION) != rule_version
+            or (existing["classification"] or "unclassified")
+                != classification["classification"]
+            or (existing["proof_class"] or "unclassified")
+                != classification["proof_class"]
+            or bool(existing["is_hypothesis"]) != bool(classification["is_hypothesis"])
         )
         if same_evidence:
             # Repeated polling of the same observation IDs is not a new
-            # occurrence. Metadata/rule changes are still audited in place.
+            # occurrence. Re-evaluation metadata is still audited in place.
             if not metadata_changed:
                 continue
             c.execute(
                 """UPDATE finding
-                   SET severity=?,text=?,description=?,rule_version=?
+                   SET severity=?,text=?,description=?,rule_version=?,
+                       classification=?,proof_class=?,is_hypothesis=?
                    WHERE id=?""",
                 (
                     event["severity"], event["text"], event["text"],
-                    rule_version, existing["id"],
+                    rule_version, classification["classification"],
+                    classification["proof_class"], int(classification["is_hypothesis"]),
+                    existing["id"],
                 ),
             )
             persisted.append({
                 **event,
+                **classification,
                 "kind": kind,
                 "obs": evidence_ids,
                 "finding_id": int(existing["id"]),
@@ -313,16 +345,20 @@ def save(c, events):
         c.execute(
             """UPDATE finding
                SET state=?,severity=?,obs_ids=?,text=?,description=?,
-                   rule_version=?,occurrence_count=?,last_seen=?
+                   rule_version=?,occurrence_count=?,last_seen=?,
+                   classification=?,proof_class=?,is_hypothesis=?
                WHERE id=?""",
             (
                 next_state, event["severity"], evidence_json,
                 event["text"], event["text"], rule_version,
-                occurrence_count, now_at, existing["id"],
+                occurrence_count, now_at,
+                classification["classification"], classification["proof_class"],
+                int(classification["is_hypothesis"]), existing["id"],
             ),
         )
         persisted.append({
             **event,
+            **classification,
             "kind": kind,
             "obs": evidence_ids,
             "finding_id": int(existing["id"]),
