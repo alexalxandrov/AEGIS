@@ -465,3 +465,21 @@ Recovery counters must not be conflated with roadmap completion. Formal product 
 - Certificate checks compare the observed SHA-256 fingerprint with the selected certificate asset. SNI is taken only from exactly one VERIFIED domain linked to the parent IP; otherwise no hostname is inferred.
 - The Monitoring page now exposes schedule creation/list/removal. UDP service scheduling is not enabled.
 - CI runs real loopback TCP and TLS integration tests, Python compilation/tests and frontend production build. No public or third-party targets were probed. Operator-host/live-target validation and the week-long unattended soak remain unclaimed.
+
+## Finding lifecycle event history (2026-12-30; branch `aegis/finding-lifecycle-history`)
+
+A SQLite append-only `finding_event` timeline records changes to finding records from the moment the migration is installed.
+
+- Database triggers record `created`, `state_changed`, `reopened`, `evidence_updated` and `note_updated` events, including previous/new state, current evidence IDs, actor label, note and a fractional Unix timestamp.
+- Triggers make the audit path independent of whether a state/evidence update originates in the API or another SQL caller. Events are written in the same transaction as the finding mutation.
+- `GET /api/findings/{finding_id}/history` returns the finding's ordered event timeline and parsed observation IDs.
+- Existing findings receive one `legacy_snapshot` with `history_precision=legacy_state_snapshot` at migration time. The migration does not fabricate prior state transitions; a marker prevents duplicate snapshots.
+- Regression tests cover create, accepted, reopened, evidence update, note update, legacy backfill idempotency, timestamp ordering and the read-only API.
+
+### Remaining Stage 07 work
+
+- Finding identity, recurrence semantics, stale/expiry, and rule-versioned provenance are still not formalized.
+- The timeline records the state/evidence values written to the finding row, but does not yet enforce a transition state machine or verification-before-resolved policy.
+- False-positive/suppression policy and source-error classification remain separate open work. No source failure is turned into a target finding by this change.
+
+This is an audit-history increment, not full Stage 07 acceptance.
