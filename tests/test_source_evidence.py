@@ -311,7 +311,7 @@ def test_source_evaluation_rejects_invalid_scope_and_nonterminal_status():
                 asset_ids=[first_asset],
                 status="running",
             )
-        with pytest.raises(ValueError, match="complete done result"):
+        with pytest.raises(ValueError, match="only a done source result"):
             record_source_evaluation(
                 connection,
                 run_id=run_id,
