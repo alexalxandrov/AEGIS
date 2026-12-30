@@ -13,6 +13,7 @@ from typing import Any
 log = logging.getLogger("aegis.db")
 
 from . import config
+from .finding_identity import DEFAULT_RULE_VERSION, finding_identity_key
 
 SCHEMA_VERSION = 1
 
@@ -50,7 +51,9 @@ CREATE TABLE IF NOT EXISTS finding (
     severity TEXT NOT NULL DEFAULT 'info', state TEXT NOT NULL DEFAULT 'open',
     text TEXT, description TEXT, obs_ids TEXT NOT NULL DEFAULT '[]', created REAL,
     created_at TEXT, confidence REAL, evidence TEXT, rationale TEXT, recommendation TEXT,
-    note TEXT, is_hypothesis INTEGER NOT NULL DEFAULT 0, proof_class TEXT
+    note TEXT, is_hypothesis INTEGER NOT NULL DEFAULT 0, proof_class TEXT,
+    identity_key TEXT, rule_version TEXT NOT NULL DEFAULT '1',
+    occurrence_count INTEGER NOT NULL DEFAULT 1, first_seen REAL, last_seen REAL
 );
 CREATE TABLE IF NOT EXISTS task (
     id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, payload TEXT,
@@ -299,6 +302,53 @@ def _ensure_organization_created_default(conn: sqlite3.Connection) -> None:
     conn.execute("DROP TABLE organization_legacy_migration")
 
 
+def _ensure_finding_identity(conn: sqlite3.Connection) -> None:
+    """Backfill one canonical rule identity per asset/kind without merging legacy rows."""
+    _add_columns(conn, "finding", {
+        "identity_key": "TEXT",
+        "rule_version": "TEXT NOT NULL DEFAULT '1'",
+        "occurrence_count": "INTEGER NOT NULL DEFAULT 1",
+        "first_seen": "REAL",
+        "last_seen": "REAL",
+    })
+    conn.execute(
+        """UPDATE finding
+           SET first_seen=COALESCE(first_seen,created),
+               last_seen=COALESCE(last_seen,created),
+               rule_version=COALESCE(NULLIF(rule_version,''),?)""",
+        (DEFAULT_RULE_VERSION,),
+    )
+    groups = conn.execute(
+        """SELECT asset_id,COALESCE(kind,type,'legacy') kind
+           FROM finding WHERE identity_key IS NULL
+           GROUP BY asset_id,COALESCE(kind,type,'legacy')"""
+    ).fetchall()
+    for group in groups:
+        row = conn.execute(
+            """SELECT id FROM finding
+               WHERE asset_id=? AND COALESCE(kind,type,'legacy')=?
+               ORDER BY CASE state
+                   WHEN 'open' THEN 0
+                   WHEN 'resolved' THEN 1
+                   WHEN 'baseline' THEN 2
+                   WHEN 'accepted' THEN 3
+                   WHEN 'false_positive' THEN 4
+                   ELSE 5 END,
+                   COALESCE(created,0) DESC,id DESC
+               LIMIT 1""",
+            (group["asset_id"], group["kind"]),
+        ).fetchone()
+        if row is not None:
+            conn.execute(
+                "UPDATE finding SET identity_key=? WHERE id=? AND identity_key IS NULL",
+                (finding_identity_key(group["asset_id"], group["kind"]), row["id"]),
+            )
+    conn.execute(
+        """CREATE UNIQUE INDEX IF NOT EXISTS ux_finding_asset_identity
+           ON finding(asset_id,identity_key) WHERE identity_key IS NOT NULL"""
+    )
+
+
 def _ensure_finding_history(conn: sqlite3.Connection) -> None:
     """Install an append-only state/evidence timeline and snapshot legacy rows."""
     conn.execute(
@@ -460,8 +510,12 @@ def migrate(conn: sqlite3.Connection) -> None:
         "confidence": "REAL", "evidence": "TEXT", "rationale": "TEXT",
         "recommendation": "TEXT", "note": "TEXT",
         "is_hypothesis": "INTEGER NOT NULL DEFAULT 0",
-        "proof_class": "TEXT",
+        "proof_class": "TEXT", "identity_key": "TEXT",
+        "rule_version": "TEXT NOT NULL DEFAULT '1'",
+        "occurrence_count": "INTEGER NOT NULL DEFAULT 1",
+        "first_seen": "REAL", "last_seen": "REAL",
     })
+    _ensure_finding_identity(conn)
     conn.execute("UPDATE asset SET scope=UPPER(scope) WHERE scope IS NOT NULL")
     conn.execute("UPDATE asset SET scope='CANDIDATE' WHERE scope IS NULL OR scope=''")
     conn.execute("UPDATE finding SET kind=COALESCE(kind,type,'legacy'),type=COALESCE(type,kind,'legacy')")
