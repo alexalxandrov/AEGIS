@@ -298,3 +298,14 @@ No new live scan was executed to implement this wiring. The changes are limited 
 - Tests verify selected-IP scope, source-task identity, exact dataset key and asset isolation.
 
 The global government-advisory collector remains intentionally unscoped: it is an intelligence snapshot, not a target-specific evaluation.
+
+## 23. Per-asset DNS A authoritative-negative proof (2026-12-30)
+
+- DNS A is the first source dataset with a per-asset resolver proof contract. All resolvers must agree on the same explicit negative result (`NXDOMAIN` or `NoAnswer`); a fresh cache miss is required for negative proof.
+- Positive answers, timeout, no response, mixed outcomes, disagreement, missing resolver rows and cached negative results never authorize absence.
+- The runner returns exact `domain_dns_A_rrset` results per domain asset with cache provenance. The jobs recorder persists them after both source task and global scan run have completed successfully, in the same SQLite transaction as the terminal run status.
+- The DNS registry opts in only for `domain_dns_A_rrset` and only proof classes `nxdomain_consensus` / `nodata_consensus`; other DNS datasets do not inherit that authority.
+- The source-evidence decision remains non-mutating: it identifies whether the exact asset/dataset has an eligible negative proof, but it does not resolve any finding.
+- Tests cover resolver consensus, negative proof classes, cache rejection, partial outcomes, registry dataset allowlisting, asset-level isolation and completed-run gating.
+
+Still open: per-rule closure semantics and actual stale/resolved transitions, as well as completeness contracts for other DNS RR types and other source adapters. A DNS A negative cannot be reused to close findings that depend on AAAA, MX, TXT, PTR, CT, TLS, services or vulnerability intelligence.
