@@ -115,9 +115,9 @@ Roadmap v3 разбивает прежние 11 крупных фаз на 18 н
 - [x] Реконструировать состояние узла на заданный timestamp по последнему lifecycle event; `/graph/at` восстанавливает также исторические `scope` и `last_seen`, а не берёт их из текущей строки `asset`.
 - [x] При явном authoritative disappearance/retirement закрывать текущие связанные рёбра в той же SQLite-транзакции; reappearance не восстанавливает старые рёбра без нового evidence.
 - [ ] Автоматически reconciliate рёбра по TTL/истечению конкретного supporting observation; отсутствие/ошибка источника не считается доказательством disappearance.
-- [ ] Реализовать diff произвольных дат и курсорную пагинацию temporal events.
+- [x] Реализовать `/graph/diff` для произвольного диапазона `(from_at, to_at]` с keyset cursor pagination по `(timestamp, entity_type, event_id)` для объединённого потока asset/edge events.
 - [x] Обеспечить legacy backfill с явной пометкой ограниченной исторической точности.
-- [x] Добавить тесты add/remove/re-add edge, asset disappearance/reappearance/retirement и as-of snapshots.
+- [x] Добавить тесты add/remove/re-add edge, asset disappearance/reappearance/retirement, historical node attributes, `/graph/at` и multi-page `/graph/diff`.
 
 **Приёмка:** запрос на дату возвращает корректное состояние assets и edges; diff двух дат воспроизводим и объясним через evidence/event IDs.
 
