@@ -1,4 +1,4 @@
-import unittest, json
+import unittest, json, time
 from aegis import db, store, diff
 class T(unittest.TestCase):
     def test_diff(self):
