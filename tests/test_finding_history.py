@@ -212,6 +212,81 @@ def test_schema_v2_database_is_backed_up_before_v3_migration(tmp_path):
         backup.close()
 
 
+
+def test_schema_v2_finding_event_table_is_rebuilt_without_losing_events():
+    connection, finding_id, _asset_id, observation_id = _finding_connection()
+    try:
+        for trigger in (
+            "trg_finding_event_insert",
+            "trg_finding_event_update",
+            "trg_finding_event_immutable_update",
+            "trg_finding_event_immutable_delete",
+        ):
+            connection.execute(f"DROP TRIGGER IF EXISTS {trigger}")
+        connection.execute("DROP TABLE finding_event")
+        connection.execute(
+            """CREATE TABLE finding_event (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                finding_id INTEGER NOT NULL,
+                observed_at REAL NOT NULL,
+                event_type TEXT NOT NULL CHECK(event_type IN (
+                    'created','state_changed','reopened','evidence_updated',
+                    'note_updated','legacy_snapshot'
+                )),
+                previous_state TEXT,
+                new_state TEXT,
+                obs_ids TEXT NOT NULL DEFAULT '[]',
+                actor TEXT,
+                note TEXT,
+                history_precision TEXT NOT NULL DEFAULT 'event_timestamps',
+                identity_key TEXT,
+                rule_version TEXT NOT NULL DEFAULT '1',
+                occurrence_count INTEGER NOT NULL DEFAULT 1
+            )"""
+        )
+        connection.execute(
+            """INSERT INTO finding_event(
+                   id,finding_id,observed_at,event_type,new_state,obs_ids,
+                   actor,note,identity_key,rule_version,occurrence_count
+               ) VALUES(77,?,10,'created','open',?,'legacy-test','old row',?,'1',1)""",
+            (
+                finding_id, json.dumps([observation_id]),
+                connection.execute(
+                    "SELECT identity_key FROM finding WHERE id=?", (finding_id,)
+                ).fetchone()["identity_key"],
+            ),
+        )
+        connection.execute("PRAGMA user_version=2")
+        connection.commit()
+
+        db.migrate(connection)
+        legacy = connection.execute(
+            "SELECT * FROM finding_event WHERE id=77"
+        ).fetchone()
+        assert legacy is not None
+        assert legacy["event_type"] == "created"
+        assert json.loads(legacy["obs_ids"]) == [observation_id]
+        assert legacy["severity"] is None
+        assert legacy["text"] is None
+
+        connection.execute(
+            "UPDATE finding SET severity='critical',text='post-upgrade detail' WHERE id=?",
+            (finding_id,),
+        )
+        connection.commit()
+        latest = connection.execute(
+            """SELECT event_type,severity,text
+               FROM finding_event WHERE finding_id=?
+               ORDER BY id DESC LIMIT 1""",
+            (finding_id,),
+        ).fetchone()
+        assert latest["event_type"] == "details_updated"
+        assert latest["severity"] == "critical"
+        assert latest["text"] == "post-upgrade detail"
+    finally:
+        connection.close()
+
+
 def test_finding_history_api_returns_state_timeline():
     old_db_path, old_data_dir = config.DB_PATH, config.DATA_DIR
     try:
