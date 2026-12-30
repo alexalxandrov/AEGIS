@@ -3,17 +3,78 @@ import time, json, hashlib
 
 def now(): return time.time()
 
-def upsert_asset(c, org_id, kind, value, existence=0.0, attribution=0.0, scope="CANDIDATE"):
+def upsert_asset(
+    c, org_id, kind, value, existence=0.0, attribution=0.0,
+    scope="CANDIDATE", *, observed_at=None,
+):
+    """Create/update an asset and append lifecycle events only on real transitions."""
     value = value.strip().lower().rstrip(".")
-    t = now()
-    r = c.execute("SELECT id,existence_conf,attribution_conf FROM asset WHERE org_id=? AND kind=? AND value=?", (org_id, kind, value)).fetchone()
+    t = now() if observed_at is None else float(observed_at)
+    r = c.execute(
+        """SELECT id,existence_conf,attribution_conf,is_alive
+           FROM asset WHERE org_id=? AND kind=? AND value=?""",
+        (org_id, kind, value),
+    ).fetchone()
+    from .graph import Graph
+    history = Graph(c)
     if r:
-        c.execute("UPDATE asset SET last_seen=?,is_alive=1,existence_conf=MAX(existence_conf,?),attribution_conf=MAX(attribution_conf,?) WHERE id=?",
-                  (t, existence, attribution, r["id"]))
+        was_alive = bool(r["is_alive"])
+        c.execute(
+            """UPDATE asset SET last_seen=?,is_alive=1,
+               existence_conf=MAX(existence_conf,?),
+               attribution_conf=MAX(attribution_conf,?) WHERE id=?""",
+            (t, existence, attribution, r["id"]),
+        )
+        if not was_alive:
+            history.record_asset_event(
+                r["id"], "reappeared", observed_at=t,
+                reason="Asset observed again by a collector",
+            )
         return r["id"], False
-    cur = c.execute("INSERT INTO asset(org_id,kind,value,scope,existence_conf,attribution_conf,first_seen,last_seen) VALUES(?,?,?,?,?,?,?,?)",
-                    (org_id, kind, value, scope, existence, attribution, t, t))
-    return cur.lastrowid, True
+    cur = c.execute(
+        """INSERT INTO asset(
+               org_id,kind,value,scope,existence_conf,attribution_conf,first_seen,last_seen
+           ) VALUES(?,?,?,?,?,?,?,?)""",
+        (org_id, kind, value, scope, existence, attribution, t, t),
+    )
+    asset_id = int(cur.lastrowid)
+    history.record_asset_event(
+        asset_id, "created", observed_at=t,
+        reason="First recorded observation of this asset",
+    )
+    return asset_id, True
+
+
+def mark_asset_disappeared(c, asset_id: int, *, reason: str, observed_at=None) -> bool:
+    """Mark an asset absent only after an authoritative caller decision.
+
+    A missing/failed source response must never call this function. Related
+    current edges are closed in the same caller-owned SQLite transaction.
+    """
+    row = c.execute(
+        "SELECT id,is_alive FROM asset WHERE id=?",
+        (int(asset_id),),
+    ).fetchone()
+    if row is None or not bool(row["is_alive"]):
+        return False
+    timestamp = now() if observed_at is None else float(observed_at)
+    from .graph import Graph
+    history = Graph(c)
+    history.record_asset_event(
+        int(asset_id), "disappeared", observed_at=timestamp,
+        reason=reason or "Authoritative reconciliation marked asset absent",
+    )
+    related_edges = c.execute(
+        "SELECT src,dst,rel FROM edge WHERE src=? OR dst=?",
+        (int(asset_id), int(asset_id)),
+    ).fetchall()
+    for edge_row in related_edges:
+        history.remove_edge(
+            int(edge_row["src"]), int(edge_row["dst"]), edge_row["rel"],
+            observed_at=timestamp, commit=False,
+        )
+    c.execute("UPDATE asset SET is_alive=0 WHERE id=?", (int(asset_id),))
+    return True
 
 def observe(c, asset_id, source, key, value, allow_empty=False):
     """Возвращает True, если значение изменилось/новое (создана новая запись)."""
