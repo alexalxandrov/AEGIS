@@ -426,7 +426,15 @@ def _run_source_checks(
 
     It returns a stats dict with ``obs_new`` and ``assets_new`` counts.
     """
-    stats: Dict[str, Any] = {"obs_new": 0, "assets_new": 0, "source_errors": []}
+    stats: Dict[str, Any] = {
+        "obs_new": 0, "assets_new": 0, "source_errors": [],
+        "source_asset_ids": {},
+    }
+
+    def record_source_scope(source_name: str) -> None:
+        ids = stats["source_asset_ids"].setdefault(source_name, [])
+        if int(asset_id) not in ids:
+            ids.append(int(asset_id))
 
     def source_failed(source_name: str, error: Exception, message: str) -> None:
         stats["source_errors"].append({
@@ -517,6 +525,7 @@ def _run_source_checks(
             source_failed("email_policy", e, f"Email check failed for {value}")
     # -- Operator-selected bounded port scan -------------------------------
     if allow_active and _source_enabled(enabled_sources, "network_scan"):
+        record_source_scope("network_scan_domain")
         try:
             from .tentacles import network_scan
             port_results = network_scan.run_network_scan(value)
@@ -527,6 +536,7 @@ def _run_source_checks(
 
     # -- Operator-selected active web probe ---------------------------------
     if allow_active and _source_enabled(enabled_sources, "http_tls") and web_fn:
+        record_source_scope("http_tls")
         try:
             web_res = web_fn(conn, asset)
             if isinstance(web_res, dict):
@@ -541,6 +551,7 @@ def _run_source_checks(
     # -- Brute‑force DNS lookup ---------------------------------------------
     # Crawler (active; operator-selected, metadata-only HEAD requests)
     if allow_active and _source_enabled(enabled_sources, "crawler"):
+        record_source_scope("crawler")
         try:
             if crawler_fn is not None:
                 crawler_result = crawler_fn(conn, asset)
@@ -635,6 +646,10 @@ def _run_source_checks(
             source_failed("dns", e, f"Passive DNS record collection failed for {value}")
 
     if brute and allow_active and (_source_enabled(enabled_sources, "dns_brute") or _source_enabled(enabled_sources, "dns")):
+        if _source_enabled(enabled_sources, "dns_brute"):
+            record_source_scope("dns_brute")
+        else:
+            record_source_scope("dns_brute_via_dns")
         try:
             for word in wordlist.WORDS:
                 sub = f"{word}.{value}"
@@ -687,6 +702,7 @@ def _run_source_checks(
         source_failed("passive_dns", RuntimeError("passive DNS lookup failed"), f"Passive DNS lookup failed for {value}")
 
     if allow_active and _source_enabled(enabled_sources, "http_tls") and web_fn is None:
+        record_source_scope("http_tls")
         # Use the project's evidence-oriented HTTP/TLS probes. They record only
         # response metadata and certificate facts; response bodies are not stored.
         try:
@@ -827,6 +843,15 @@ def run_org(
         total_stats["obs_new"] += stats["obs_new"]
         total_stats["assets_new"] += stats["assets_new"]
         total_stats["source_errors"].extend(stats.get("source_errors", []))
+        for source_scope, source_ids in (stats.get("source_asset_ids") or {}).items():
+            if not isinstance(source_ids, (list, tuple, set)):
+                continue
+            current_ids = source_asset_ids.setdefault(source_scope, [])
+            current_ids.extend(
+                int(value) for value in source_ids
+                if isinstance(value, int) and not isinstance(value, bool)
+                and value > 0 and int(value) not in current_ids
+            )
 
         # Active network scans retain an explicit per-run work budget and, for
     # scheduled runs, are restricted to the exact selected IP asset IDs.
@@ -835,6 +860,7 @@ def run_org(
         active_ip_rows = (
             ip_rows[:max(0, int(limit))] if limit is not None else ip_rows
         )
+        network_scan_asset_ids = []
         for ip_row in active_ip_rows:
             try:
                 scope.require_active(
@@ -852,6 +878,7 @@ def run_org(
                     "asset": str(ip_row["value"]),
                 })
                 continue
+            network_scan_asset_ids.append(int(ip_row["id"]))
             try:
                 from .tentacles import network_scan
                 port_results = network_scan.run_network_scan(ip_row["value"])
@@ -891,6 +918,8 @@ def run_org(
                 })
                 logger.exception("Network scan failed for IP %s", ip_row["value"])
         total_stats["network_scan_checked"] = len(active_ip_rows)
+        if network_scan_asset_ids:
+            source_asset_ids["network_scan_ip"] = sorted(set(network_scan_asset_ids))
 
     # Local IP-to-ASN matching is an indexed SQLite lookup. No IP is
     # transmitted to a public service and no per-scan provider quota applies.
@@ -1434,6 +1463,7 @@ def run_org(
             ).fetchall()
         else:
             ptr_rows = []
+        ptr_checked_asset_ids = []
         for ip_row in ptr_rows:
             try:
                 address = ipaddress.ip_address(str(ip_row["value"]))
@@ -1441,6 +1471,7 @@ def run_org(
                 continue
             if not address.is_global:
                 continue
+            ptr_checked_asset_ids.append(int(ip_row["id"]))
             try:
                 response = cached_dns(
                     address.reverse_pointer,
@@ -1493,6 +1524,8 @@ def run_org(
                     "asset": str(address),
                 })
                 logger.exception("Reverse DNS failed for %s", address)
+        if ptr_checked_asset_ids:
+            source_asset_ids["dns_ptr"] = sorted(set(ptr_checked_asset_ids))
 
     # SSLBL is a passive correlation step over TLS certificate evidence
     # collected by an earlier/current operator-selected http_tls probe. It
