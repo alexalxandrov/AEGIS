@@ -110,6 +110,19 @@ def test_revalidation_queues_only_supported_passive_sources_for_exact_asset(tmp_
         assert started == [result["run_id"]]
 
 
+@pytest.mark.parametrize("source", ["ti_domain", "dns_passive"])
+def test_revalidation_does_not_claim_undispatched_sources_are_supported(tmp_path, monkeypatch, source):
+    client, started = _client(tmp_path, monkeypatch)
+    with client:
+        _org_id, _asset_id, finding_id, _ids = _finding(
+            client, sources=(source,)
+        )
+        response = client.post(f"/api/findings/{finding_id}/revalidate")
+        assert response.status_code == 409
+        assert response.json()["detail"]["unsupported_sources"] == [source]
+        assert started == []
+
+
 def test_revalidation_refuses_active_only_or_unsupported_evidence(tmp_path, monkeypatch):
     client, started = _client(tmp_path, monkeypatch)
     with client:
