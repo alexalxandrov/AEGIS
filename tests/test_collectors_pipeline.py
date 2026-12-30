@@ -473,10 +473,6 @@ class PassiveCollectorPipelineTests(unittest.TestCase):
 
 
     def test_dns_a_result_is_classified_per_asset_with_cache_provenance(self):
-        seed = self.connection.execute(
-            "SELECT id FROM asset WHERE org_id=1 AND kind='domain' AND value='example.com'"
-        ).fetchone()
-        asset_id = int(seed["id"])
         resolvers = ("192.0.2.53", "192.0.2.54")
         negative_result = {
             "agree": True,
@@ -508,6 +504,11 @@ class PassiveCollectorPipelineTests(unittest.TestCase):
                 allow_active=False,
                 enabled_sources={"dns"},
             )
+        seed = self.connection.execute(
+            "SELECT id FROM asset WHERE org_id=1 AND kind='domain' AND value='example.com'"
+        ).fetchone()
+        self.assertIsNotNone(seed)
+        asset_id = int(seed["id"])
         self.assertEqual(
             stats["source_asset_ids"]["dns_A_authority"],
             [asset_id],
