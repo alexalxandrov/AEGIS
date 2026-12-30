@@ -35,6 +35,7 @@ import aegis.sources as sources
 from aegis.tentacles import dns, ct, email, web, active_dns
 from aegis.tentacles import email as email_tentacle
 from aegis import config, scope
+from aegis.dns_evidence import classify_dns_rrset_result
 from aegis.tentacles import web as web_tentacle
 from aegis import wordlist
 from aegis import collectors
@@ -55,6 +56,7 @@ logger = logging.getLogger("aegis.runner")
 # ``_email_cache`` remains a simple key/value map.
 # ---------------------------------------------------------------------------
 _dns_cache: Dict[Tuple[str, str, Tuple[str, ...]], Tuple[dict, float]] = {}
+_dns_cache_metadata: Dict[Tuple[str, str, Tuple[str, ...]], dict] = {}
 _email_cache: Dict[str, List[dict]] = {}
 
 # Global resolver instance that provides a TTL.  We pull the value from the
@@ -148,6 +150,11 @@ def cached_dns(name: str, rtype: str, resolvers: Tuple[str, ...]) -> dict:
         # Default TTL from config or 300 seconds if unavailable
         ttl = getattr(_dns_resolver, "ttl", 300)
         if now - ts < ttl:
+            _dns_cache_metadata[key] = {
+                "cache_hit": True,
+                "cache_age_seconds": max(0.0, now - ts),
+                "observed_at": ts,
+            }
             return result
     # Cache miss or expired. Negative DNS answers are cacheable, but
     # transient resolver failures are not: retaining a timeout for the full
@@ -158,11 +165,26 @@ def cached_dns(name: str, rtype: str, resolvers: Tuple[str, ...]) -> dict:
         str(error).lower() not in {"no_answer", "nxdomain"}
         for error in (errors or {}).values()
     )
+    _dns_cache_metadata[key] = {
+        "cache_hit": False,
+        "cache_age_seconds": 0.0,
+        "observed_at": now,
+    }
     if not hard_failure:
         _dns_cache[key] = (result, now)
     else:
         _dns_cache.pop(key, None)
     return result
+
+
+def _dns_cache_info(name: str, rtype: str, resolvers: Tuple[str, ...]) -> dict:
+    """Return provenance for the immediately preceding cached DNS lookup."""
+    normalized_resolvers = tuple(resolvers or getattr(config, "DNS_RESOLVERS", ()))
+    key = (name, rtype, normalized_resolvers)
+    return dict(
+        _dns_cache_metadata.get(key)
+        or {"cache_hit": True, "cache_age_seconds": None, "observed_at": None}
+    )
 
 
 _CVE_HINT_RE = re.compile(r"^CVE-[0-9]{4}-[0-9]{4,}$", re.IGNORECASE)
@@ -443,6 +465,7 @@ def _run_source_checks(
     stats: Dict[str, Any] = {
         "obs_new": 0, "assets_new": 0, "source_errors": [],
         "source_asset_ids": {},
+        "source_asset_results": {},
     }
 
     def record_source_scope(source_name: str) -> None:
@@ -600,9 +623,20 @@ def _run_source_checks(
     # It runs for every domain seed even when no custom DNS callback is supplied.
     if _source_enabled(enabled_sources, "dns"):
         try:
-            dns_result = cached_dns(
-                value, "A", tuple(getattr(config, "DNS_RESOLVERS", ()))
+            resolvers = tuple(getattr(config, "DNS_RESOLVERS", ()))
+            dns_result = cached_dns(value, "A", resolvers)
+            record_source_scope("dns_A_authority")
+            dns_cache_info = _dns_cache_info(value, "A", resolvers)
+            dns_evaluation = classify_dns_rrset_result(
+                dns_result, cache_info=dns_cache_info
             )
+            stats["source_asset_results"].setdefault(
+                "domain_dns_A_rrset", {}
+            )[str(int(asset_id))] = {
+                **dns_evaluation,
+                "observed_at": dns_cache_info.get("observed_at"),
+                "cache_age_seconds": dns_cache_info.get("cache_age_seconds"),
+            }
             for ip in dns_result.get("values", []):
                 ip_asset_id, is_new = _insert_asset(
                     conn, org_id, "ip", ip, scope="THIRD_PARTY"
@@ -802,6 +836,7 @@ def run_org(
             ).fetchall()
     total_stats: Dict[str, Any] = {"obs_new": 0, "assets_new": 0, "source_errors": []}
     source_asset_ids: dict[str, list[int]] = {}
+    source_asset_results: dict[str, dict[str, dict]] = {}
     evaluated_domain_asset_ids: list[int] = []
     for asset_row in assets:
         asset_id, kind, value, asset_scope = asset_row["id"], asset_row["kind"], asset_row["value"], asset_row["scope"]
@@ -866,6 +901,15 @@ def run_org(
                 if isinstance(value, int) and not isinstance(value, bool)
                 and value > 0 and int(value) not in current_ids
             )
+
+        for dataset_key, results in (stats.get("source_asset_results") or {}).items():
+            if not isinstance(results, dict):
+                continue
+            source_asset_results.setdefault(str(dataset_key), {}).update({
+                str(asset_key): result
+                for asset_key, result in results.items()
+                if str(asset_key).isdecimal() and isinstance(result, dict)
+            })
 
         # Active network scans retain an explicit per-run work budget and, for
     # scheduled runs, are restricted to the exact selected IP asset IDs.
@@ -1721,9 +1765,11 @@ def run_org(
     # certify dataset completeness or authoritative absence for these adapters.
     if _source_enabled(enabled_sources, "dns") and evaluated_domain_asset_ids:
         source_asset_ids["dns"] = sorted(set(evaluated_domain_asset_ids))
+        source_asset_ids["dns_A_authority"] = sorted(set(evaluated_domain_asset_ids))
     if _source_enabled(enabled_sources, "crt.sh") and evaluated_domain_asset_ids:
         source_asset_ids["crt.sh"] = sorted(set(evaluated_domain_asset_ids))
     total_stats["source_asset_ids"] = source_asset_ids
+    total_stats["source_asset_results"] = source_asset_results
     return total_stats
 
 
