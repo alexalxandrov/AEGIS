@@ -120,6 +120,16 @@ def test_authority_requires_explicit_source_registry_opt_in():
         run_id = _run(
             connection, org_id, status="done", source="ordinary_feed"
         )
+        with pytest.raises(ValueError, match="was not selected"):
+            record_source_evaluation(
+                connection,
+                run_id=run_id,
+                source="trusted_dns",
+                dataset_key="dns_A",
+                asset_ids=[first_asset],
+                status="done",
+                coverage_complete=True,
+            )
         with pytest.raises(ValueError, match="does not declare authoritative absence"):
             record_source_evaluation(
                 connection,
