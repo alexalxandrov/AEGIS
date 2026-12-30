@@ -142,13 +142,14 @@ Roadmap v3 разбивает прежние 11 крупных фаз на 18 н
 Уже есть: diff/change events, findings, evidence-linked observation IDs, ручные finding states.
 
 Работы:
-- [ ] Формализовать правила преобразования change events в findings, включая suppression/deduplication.
-- [ ] Разделить факты, предупреждения, гипотезы и диагностические ошибки источника.
-- [ ] Определить finding identity, recurrence, reopen, stale и expiry.
+- [ ] Полностью формализовать правила преобразования всех change events в findings и taxonomy фактов/предупреждений/гипотез/ошибок источника.
+- [x] Добавить стабильную identity на основе asset + rule + optional discriminator; повтор одного evidence идемпотентен, отдельные порты/CVE получают отдельные identities.
+- [x] Определить recurrence для одной identity: новое evidence обновляет существующий finding; после resolved/baseline новое evidence переводит его в open и увеличивает occurrence_count; accepted/false_positive подавляют автоматическое переоткрытие.
+- [ ] Определить stale/expiry и source-authoritative resolution; отсутствие/ошибка источника не считается исчезновением проблемы.
 - [x] Добавить append-only finding event history для created/state_changed/reopened/evidence_updated/note_updated и read-only history API; legacy rows помечать только snapshot-ом на момент backfill.
-- [ ] Сделать каждое finding traceable к asset, observations, source и rule version.
-- [ ] Добавить тесты false positive, duplicate event, disappeared evidence и повторного возникновения условия.
-- [ ] Не превращать недоступность источника в finding о состоянии цели.
+- [x] Сделать finding traceable к asset, observation IDs, source/key через связанные observations и rule_version в finding/event history.
+- [x] Добавить тесты duplicate evidence, false_positive suppression, per-port identity, recurrence/reopen и ограниченной миграции legacy identities.
+- [ ] Добавить полную проверку disappeared evidence и доказуемого закрытия после authoritative negative result.
 
 **Приёмка:** одно и то же условие не создаёт бесконечные дубликаты; новое evidence меняет finding детерминированно; оператор может проследить причину до первичного observation.
 
