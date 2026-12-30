@@ -344,3 +344,17 @@ Branch `aegis/finding-lifecycle-history` extends the narrow DNS-A lifecycle to a
 - Tests cover independent runner scopes, IPv6 consensus classification, AAAA closure/reopen, cache/failed-result denial and stale negative replay. Full tests and CI passed on implementation/test head `aaa4ec711bad91ab47e47a13a2f8475c7b180529`.
 
 Still open: authoritative resolution contracts for MX/TXT/NS/SRV/CAA/PTR, CT, TLS/services, vulnerability sources and feeds.
+
+## 27. Manual passive revalidation for findings (2026-12-30)
+
+Branch `aegis/finding-lifecycle-history` adds an explicit revalidation request path from finding detail.
+
+- `POST /api/findings/{id}/revalidate` is available only for open/baseline findings on domain/IP assets that are not out of scope.
+- The request requires complete asset-scoped evidence references and derives sources only from an explicit passive-adapter allowlist. Unsupported and active-only sources are returned as unsupported; the endpoint never silently adds active web/TLS, crawler or port-scan sources.
+- The resulting scan carries the exact finding asset ID and a `revalidation_finding_id` marker. Queued/running requests for the same finding are reused; an immediate SQLite write transaction serializes the deduplication check and queue insert.
+- Finding detail UI exposes a passive-only revalidation action, shows the run ID and supported/unsupported sources, and refreshes finding/history/scan queries after queue success.
+- Tests cover exact asset scoping, source allowlisting, active-only rejection, duplicate queued-run reuse, closed/suppressed state rejection and foreign evidence rejection.
+
+The request does not directly change finding state. TTL expiry only makes evidence due for revalidation; it is never interpreted as disappearance. Automatic closure remains restricted to the existing exact, fresh, non-cached, per-asset DNS A/AAAA resolver-consensus proof contracts.
+
+Still open: generic stale scheduling/expiry, adapter TTL propagation beyond the sources already covered, authoritative negative/positive proof contracts for other datasets and their disappeared-evidence regression fixtures. No source outage or missing observation is used as a negative proof.
