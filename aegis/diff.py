@@ -1,5 +1,6 @@
 """Diff по истории наблюдений: что появилось/изменилось с момента since. Правила -> findings."""
 import json, time
+from .finding_identity import DEFAULT_RULE_VERSION, finding_identity_key
 from datetime import datetime, timezone
 
 def _j(v):
@@ -132,12 +133,13 @@ def compute(c, org_id, since):
     return ev + static_checks(c, org_id)
 
 def save(c, events):
-    """Persist evidence-backed findings only; uncorroborated events stay in the change feed."""
-    new = []
-    for e in events:
-        asset_id = int(e["asset_id"])
+    """Persist findings by stable rule identity and reopen on genuinely new evidence."""
+    persisted = []
+    for event in events:
+        asset_id = int(event["asset_id"])
+        kind = str(event.get("kind") or "legacy").strip().upper()
         evidence_ids = []
-        for candidate in e.get("obs") or []:
+        for candidate in event.get("obs") or []:
             if isinstance(candidate, bool):
                 continue
             if isinstance(candidate, int):
@@ -153,18 +155,130 @@ def save(c, events):
             if exists and observation_id not in evidence_ids:
                 evidence_ids.append(observation_id)
         if not evidence_ids:
-            # For example, NEW_ASSET is a change event, not a security finding.
+            # An uncorroborated change event is not a persistent security finding.
             continue
+
         evidence_ids.sort()
-        key = json.dumps(evidence_ids)
-        if c.execute("SELECT 1 FROM finding WHERE asset_id=? AND kind=? AND obs_ids=?", (asset_id, e["kind"], key)).fetchone():
-            continue
-        c.execute(
-            "INSERT INTO finding(asset_id,kind,severity,state,obs_ids,created,text) VALUES(?,?,?,?,?,?,?)",
-            (asset_id, e["kind"], e["severity"], "open", key, time.time(), e["text"]),
+        evidence_json = json.dumps(evidence_ids)
+        identity_key = finding_identity_key(
+            asset_id, kind, event.get("identity")
         )
-        new.append({**e, "obs": evidence_ids})
-    return new
+        rule_version = str(
+            event.get("rule_version") or DEFAULT_RULE_VERSION
+        ).strip()[:80] or DEFAULT_RULE_VERSION
+
+        existing = c.execute(
+            """SELECT id,state,obs_ids,severity,text,rule_version,
+                      occurrence_count,first_seen
+               FROM finding WHERE asset_id=? AND identity_key=?
+               LIMIT 1""",
+            (asset_id, identity_key),
+        ).fetchone()
+
+        # Adopt one compatible legacy row instead of creating a second active
+        # finding. Other historical duplicate rows remain untouched.
+        if existing is None and event.get("identity") is None:
+            legacy = c.execute(
+                """SELECT id FROM finding
+                   WHERE asset_id=? AND COALESCE(kind,type,'legacy')=?
+                     AND identity_key IS NULL
+                   ORDER BY CASE state
+                       WHEN 'open' THEN 0
+                       WHEN 'resolved' THEN 1
+                       WHEN 'baseline' THEN 2
+                       WHEN 'accepted' THEN 3
+                       WHEN 'false_positive' THEN 4
+                       ELSE 5 END,
+                       COALESCE(created,0) DESC,id DESC
+                   LIMIT 1""",
+                (asset_id, kind),
+            ).fetchone()
+            if legacy is not None:
+                c.execute(
+                    "UPDATE finding SET identity_key=? WHERE id=? AND identity_key IS NULL",
+                    (identity_key, legacy["id"]),
+                )
+                existing = c.execute(
+                    """SELECT id,state,obs_ids,severity,text,rule_version,
+                              occurrence_count,first_seen
+                       FROM finding WHERE id=?""",
+                    (legacy["id"],),
+                ).fetchone()
+
+        now_at = time.time()
+        if existing is None:
+            cursor = c.execute(
+                """INSERT INTO finding(
+                       asset_id,kind,type,severity,state,obs_ids,created,text,
+                       identity_key,rule_version,occurrence_count,first_seen,last_seen
+                   ) VALUES(?,?,?,?,?,?,?,?,?,?,1,?,?)""",
+                (
+                    asset_id, kind, kind, event["severity"], "open",
+                    evidence_json, now_at, event["text"], identity_key,
+                    rule_version, now_at, now_at,
+                ),
+            )
+            persisted.append({
+                **event,
+                "kind": kind,
+                "obs": evidence_ids,
+                "finding_id": int(cursor.lastrowid),
+                "reopened": False,
+                "occurrence_count": 1,
+            })
+            continue
+
+        current_state = str(existing["state"] or "open")
+        if current_state in {"accepted", "false_positive"}:
+            # These are explicit operator suppressions. A source poll alone
+            # must not override the operator's decision.
+            continue
+
+        try:
+            current_evidence = sorted({
+                int(value) for value in json.loads(existing["obs_ids"] or "[]")
+                if isinstance(value, int) and not isinstance(value, bool)
+            })
+        except (TypeError, ValueError, json.JSONDecodeError):
+            current_evidence = []
+
+        same_evidence = current_evidence == evidence_ids
+        reopening = current_state in {"resolved", "baseline"} and not same_evidence
+        metadata_changed = (
+            existing["severity"] != event["severity"]
+            or existing["text"] != event["text"]
+            or (existing["rule_version"] or DEFAULT_RULE_VERSION) != rule_version
+        )
+        if same_evidence and not metadata_changed:
+            continue
+        if current_state in {"resolved", "baseline"} and same_evidence:
+            # Repeated polling of the same evidence is not a recurrence.
+            continue
+
+        next_state = "open" if reopening else current_state
+        occurrence_count = int(existing["occurrence_count"] or 1)
+        if reopening:
+            occurrence_count += 1
+        c.execute(
+            """UPDATE finding
+               SET state=?,severity=?,obs_ids=?,text=?,description=?,
+                   rule_version=?,occurrence_count=?,last_seen=?
+               WHERE id=?""",
+            (
+                next_state, event["severity"], evidence_json,
+                event["text"], event["text"], rule_version,
+                occurrence_count, now_at, existing["id"],
+            ),
+        )
+        persisted.append({
+            **event,
+            "kind": kind,
+            "obs": evidence_ids,
+            "finding_id": int(existing["id"]),
+            "reopened": reopening,
+            "occurrence_count": occurrence_count,
+        })
+    return persisted
 
 def visible(c, events):
     """Скрывает события, уже принятые (accepted) или попавшие в baseline."""
