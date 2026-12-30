@@ -303,7 +303,7 @@ The global government-advisory collector remains intentionally unscoped: it is a
 
 - DNS A is the first source dataset with a per-asset resolver proof contract. All resolvers must agree on the same explicit negative result (`NXDOMAIN` or `NoAnswer`); a fresh cache miss is required for negative proof.
 - Positive answers, timeout, no response, mixed outcomes, disagreement, missing resolver rows and cached negative results never authorize absence.
-- The runner returns exact `domain_dns_A_rrset` results per domain asset with cache provenance. The jobs recorder persists them after both source task and global scan run have completed successfully, in the same SQLite transaction as the terminal run status.
+- The runner returns exact `domain_dns_A_rrset` results per domain asset with cache provenance. The jobs recorder persists them after both source task and global scan run have completed successfully, in the same SQLite transaction as the terminal run status. Cache-hit/fresh-query provenance is scoped to the worker thread; result maps must equal the exact asset scope with no missing or extra IDs.
 - The DNS registry opts in only for `domain_dns_A_rrset` and only proof classes `nxdomain_consensus` / `nodata_consensus`; other DNS datasets do not inherit that authority.
 - The source-evidence decision remains non-mutating: it identifies whether the exact asset/dataset has an eligible negative proof, but it does not resolve any finding.
 - Tests cover resolver consensus, negative proof classes, cache rejection, partial outcomes, registry dataset allowlisting, asset-level isolation and completed-run gating.
