@@ -288,3 +288,13 @@ This connects real collectors to the audit ledger but does not yet authorize an 
 - Regression tests verify the PTR scope, selected IP-only local enrichments, active domain source scope after the scope gate, and distinct ledger dataset keys/statuses.
 
 No new live scan was executed to implement this wiring. The changes are limited to code paths, controlled test fixtures and GitHub Actions.
+
+## 22. Selected-IP public-feed correlation ledger (2026-12-30)
+
+- The public-IP feed matcher receives only the exact IP inventory rows selected for the current scan (or all eligible IP inventory when no asset filter is supplied).
+- The runner returns those actual IP asset IDs under the `public_feeds` scope key; the scan worker records dataset `ip_public_feed_correlation` against the persisted `public_feeds` source-task status.
+- Feed snapshot metadata remains attached to the existing feed asset, while findings/intel matches remain attached to their IP assets. The ledger entry records the IPs that were actually checked against the local feed snapshot, not a claim that they are absent from every threat feed.
+- Entries remain execution-only with `coverage_complete=0` and `absence_authoritative=0`; local feed cache age/completeness is not yet represented as an authoritative negative-result contract.
+- Tests verify selected-IP scope, source-task identity, exact dataset key and asset isolation.
+
+The global government-advisory collector remains intentionally unscoped: it is an intelligence snapshot, not a target-specific evaluation.
