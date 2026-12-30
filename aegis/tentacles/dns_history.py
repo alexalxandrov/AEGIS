@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable
 
 import dns.exception
+import dns.rdatatype
 import dns.resolver
 
 from .. import config, db, store
