@@ -278,6 +278,42 @@ def test_graph_at_api_uses_asset_lifecycle_events_not_current_inventory():
                 assert [node["id"] for node in before.json()["nodes"]] == [asset_id]
                 assert after.json()["nodes"] == []
                 assert before.json()["history_precision"] == "event_timestamps"
+
+                first_page = client.get(
+                    f"/api/orgs/{org_id}/graph/diff",
+                    params={
+                        "from_at": created_at - 1,
+                        "to_at": created_at + 10,
+                        "limit": 1,
+                    },
+                )
+                assert first_page.status_code == 200
+                first_payload = first_page.json()
+                assert first_payload["has_more"] is True
+                assert first_payload["items"][0]["event_name"] == "created"
+                assert first_payload["items"][0]["asset_id"] == asset_id
+                assert first_payload["next_cursor"]
+
+                second_page = client.get(
+                    f"/api/orgs/{org_id}/graph/diff",
+                    params={
+                        "from_at": created_at - 1,
+                        "to_at": created_at + 10,
+                        "limit": 1,
+                        "cursor": first_payload["next_cursor"],
+                    },
+                )
+                assert second_page.status_code == 200
+                second_payload = second_page.json()
+                assert second_payload["has_more"] is False
+                assert second_payload["items"][0]["event_name"] == "disappeared"
+                assert second_payload["items"][0]["asset_id"] == asset_id
+
+                invalid_range = client.get(
+                    f"/api/orgs/{org_id}/graph/diff",
+                    params={"from_at": created_at + 10, "to_at": created_at},
+                )
+                assert invalid_range.status_code == 422
     finally:
         config.DB_PATH = old_db_path
         config.DATA_DIR = old_data_dir
