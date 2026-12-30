@@ -194,6 +194,35 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(reopened["state"], "open")
         self.assertEqual(reopened["occurrence_count"], 2)
 
+    def test_add_finding_supports_stable_per_instance_identity(self):
+        asset_id = self.engine.get_or_create_asset_id("multi-instance.example")
+        observation_id = self.engine.db.execute(
+            "INSERT INTO observation(asset_id,source,key,value) VALUES(?,?,?,?)",
+            (asset_id, "test", "service", "present"),
+        ).lastrowid
+        self.engine.db.commit()
+
+        first = self.engine.add_finding(
+            asset_id, "SERVICE_EXPOSURE", "Service exposure",
+            json.dumps([observation_id]), identity={"port": 443, "proto": "tcp"},
+        )
+        repeated = self.engine.add_finding(
+            asset_id, "SERVICE_EXPOSURE", "Service exposure",
+            json.dumps([observation_id]), identity={"proto": "tcp", "port": 443},
+        )
+        second = self.engine.add_finding(
+            asset_id, "SERVICE_EXPOSURE", "Service exposure",
+            json.dumps([observation_id]), identity={"port": 8443, "proto": "tcp"},
+        )
+        self.assertEqual(repeated, first)
+        self.assertNotEqual(second, first)
+        rows = self.engine.db.execute(
+            "SELECT id,identity_key FROM finding WHERE asset_id=? AND kind='SERVICE_EXPOSURE' ORDER BY id",
+            (asset_id,),
+        ).fetchall()
+        self.assertEqual([row["id"] for row in rows], [first, second])
+        self.assertNotEqual(rows[0]["identity_key"], rows[1]["identity_key"])
+
     def test_add_finding_requires_verified_same_asset_evidence(self):
         asset_id = self.engine.get_or_create_asset_id("no-evidence.example")
         with self.assertRaisesRegex(ValueError, "at least one valid observation"):
