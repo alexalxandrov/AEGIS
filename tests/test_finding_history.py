@@ -88,6 +88,16 @@ def test_finding_insert_state_reopen_evidence_and_note_changes_are_audited():
         assert json.loads(events[3]["obs_ids"]) == [observation_id, second_observation]
         assert events[4]["note"] == "Updated operator note"
         assert all(row["history_precision"] == "event_timestamps" for row in events)
+        with __import__("pytest").raises(__import__("sqlite3").IntegrityError, match="append-only"):
+            connection.execute(
+                "UPDATE finding_event SET note='tampered' WHERE finding_id=?",
+                (finding_id,),
+            )
+        with __import__("pytest").raises(__import__("sqlite3").IntegrityError, match="append-only"):
+            connection.execute(
+                "DELETE FROM finding_event WHERE finding_id=?",
+                (finding_id,),
+            )
         timestamps = connection.execute(
             "SELECT observed_at FROM finding_event WHERE finding_id=? ORDER BY id",
             (finding_id,),
