@@ -231,7 +231,7 @@ Still open: full fact/warning/hypothesis/diagnostic classification; stale/expiry
 
 - Observation store APIs now accept an explicit source-provided TTL in seconds. Non-finite and negative values are rejected; zero expires at observation time; missing TTL remains unknown.
 - Same-value refresh preserves an existing TTL if no replacement arrives; changed evidence does not inherit the previous value's TTL without a new TTL.
-- Finding list/detail APIs include per-evidence freshness, expires_at, and aggregate evidence_freshness. Unknown evidence is not presented as expired.
+- Finding list/detail APIs include per-evidence freshness, expires_at, and aggregate evidence_freshness. Unknown evidence is not presented as expired; mixed fresh/expired evidence is explicitly reported as mixed.
 - DNS history and ordinary passive DNS collectors pass source TTL into the primary observation row. Multi-resolver lookups use the minimum TTL only when all responding resolvers agree on the record set and provide TTL. Negative answers use RFC 2308 SOA negative-cache TTL (minimum of SOA RRset TTL and SOA.MINIMUM); missing SOA remains unknown. Changing TTL refreshes the same observation, while a timeout leaves TTL untouched.
 - No finding state is changed by freshness evaluation. A timeout, missing source result or unpopulated TTL never resolves a finding.
 - Tests cover optional TTL and freshness boundaries alongside finding API output, ordinary DNS A/AAAA TTL propagation, resolver agreement/minimum TTL, SOA negative-cache TTL calculation, missing-SOA unknown state and timeout non-mutation.
