@@ -1,8 +1,6 @@
 from __future__ import annotations
 
 import json
-import os
-import tempfile
 import time
 from pathlib import Path
 from unittest.mock import patch
@@ -10,13 +8,13 @@ from unittest.mock import patch
 import pytest
 from fastapi.testclient import TestClient
 
-from aegis import config, db, jobs
+from aegis import config, db, jobs, store
 
 
 def _client(tmp_path, monkeypatch):
     monkeypatch.setenv("AEGIS_DATA", str(tmp_path))
-    config.DATA_DIR = Path(tmp_path)
-    config.DB_PATH = Path(tmp_path) / "aegis.db"
+    monkeypatch.setattr(config, "DATA_DIR", Path(tmp_path))
+    monkeypatch.setattr(config, "DB_PATH", Path(tmp_path) / "aegis.db")
     monkeypatch.setattr(jobs, "start_scheduler", lambda *args, **kwargs: False)
     monkeypatch.setattr(jobs, "stop_scheduler", lambda *args, **kwargs: None)
     started = []
@@ -42,7 +40,7 @@ def _finding(client, *, sources=("dns_A", "web"), state="open", foreign=False):
     try:
         observation_ids = []
         if foreign:
-            foreign_asset, _ = __import__("aegis.store", fromlist=["upsert_asset"]).upsert_asset(
+            foreign_asset, _ = store.upsert_asset(
                 connection, org_id, "domain", "foreign.example"
             )
         for index, source in enumerate(sources):
