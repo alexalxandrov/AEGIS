@@ -56,12 +56,12 @@ def test_finding_insert_state_reopen_evidence_and_note_changes_are_audited():
             "SELECT identity_key,rule_version,occurrence_count FROM finding WHERE id=?",
             (finding_id,),
         ).fetchone()
-        self.assertTrue(current["identity_key"])
-        self.assertEqual(current["rule_version"], "1")
-        self.assertEqual(current["occurrence_count"], 1)
-        self.assertEqual(created[0]["identity_key"], current["identity_key"])
-        self.assertEqual(created[0]["rule_version"], "1")
-        self.assertEqual(created[0]["occurrence_count"], 1)
+        assert current["identity_key"]
+        assert current["rule_version"] == "1"
+        assert current["occurrence_count"] == 1
+        assert created[0]["identity_key"] == current["identity_key"]
+        assert created[0]["rule_version"] == "1"
+        assert created[0]["occurrence_count"] == 1
 
         connection.execute(
             "UPDATE finding SET state='accepted',note='Operator accepted' WHERE id=?",
