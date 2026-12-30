@@ -509,6 +509,7 @@ _SOURCE_EVALUATION_DATASETS = {
     "local_ip2asn": ("local_ip2asn", "ip_asn_metadata"),
     "local_rir_stats": ("local_rir_stats", "ip_rir_allocation"),
     "local_geoip": ("local_geoip", "ip_geolocation"),
+    "public_feeds": ("public_feeds", "ip_public_feed_correlation"),
     "network_scan_ip": ("network_scan", "ip_network_scan"),
     "network_scan_domain": ("network_scan", "domain_network_scan"),
     "http_tls": ("http_tls", "domain_http_tls"),
