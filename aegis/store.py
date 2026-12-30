@@ -99,26 +99,52 @@ def retire_asset(c, asset_id: int, *, reason: str, observed_at=None) -> bool:
         c, asset_id, "retired", reason=reason, observed_at=observed_at
     )
 
-def observe(c, asset_id, source, key, value, allow_empty=False):
-    """Возвращает True, если значение изменилось/новое (создана новая запись)."""
+def observe_with_id(c, asset_id, source, key, value, allow_empty=False):
+    """Record an observation and return (changed, stable observation ID)."""
     v = json.dumps(value, sort_keys=True, ensure_ascii=False)
-    prior = c.execute("SELECT 1 FROM observation WHERE asset_id=? AND source=? AND key=? LIMIT 1", (asset_id, source, key)).fetchone()
-    if not allow_empty and not prior and value in ([], {}, None, ""): return False  # пустое без истории — не пишем
+    prior = c.execute(
+        "SELECT 1 FROM observation WHERE asset_id=? AND source=? AND key=? LIMIT 1",
+        (asset_id, source, key),
+    ).fetchone()
+    if not allow_empty and not prior and value in ([], {}, None, ""):
+        return False, None
     h = hashlib.sha256(v.encode()).hexdigest()[:16]
     t = now()
-    last = c.execute("SELECT id,evidence_hash FROM observation WHERE asset_id=? AND source=? AND key=? ORDER BY id DESC LIMIT 1",
-                     (asset_id, source, key)).fetchone()
+    last = c.execute(
+        """SELECT id,evidence_hash FROM observation
+           WHERE asset_id=? AND source=? AND key=? ORDER BY id DESC LIMIT 1""",
+        (asset_id, source, key),
+    ).fetchone()
     if last and last["evidence_hash"] == h:
-        c.execute("UPDATE observation SET last_confirmed=? WHERE id=?", (t, last["id"])); return False
-    c.execute("INSERT INTO observation(asset_id,source,key,value,evidence_hash,first_seen,last_confirmed) VALUES(?,?,?,?,?,?,?)",
-              (asset_id, source, key, v, h, t, t))
-    return True
+        c.execute(
+            "UPDATE observation SET last_confirmed=? WHERE id=?",
+            (t, last["id"]),
+        )
+        return False, int(last["id"])
+    cur = c.execute(
+        """INSERT INTO observation(
+               asset_id,source,key,value,evidence_hash,first_seen,last_confirmed
+           ) VALUES(?,?,?,?,?,?,?)""",
+        (asset_id, source, key, v, h, t, t),
+    )
+    return True, int(cur.lastrowid)
 
-def edge(c, src, dst, rel, confidence=0.5, obs_ids=None, *, observed_at=None):
+
+def observe(c, asset_id, source, key, value, allow_empty=False):
+    """Backward-compatible boolean observation API."""
+    changed, _observation_id = observe_with_id(
+        c, asset_id, source, key, value, allow_empty=allow_empty
+    )
+    return changed
+
+def edge(
+    c, src, dst, rel, confidence=0.5, obs_ids=None, *,
+    observed_at=None, commit=True,
+):
     """Upsert the current edge and append a temporal graph sighting."""
     t = now() if observed_at is None else float(observed_at)
     from .graph import Graph
-    history = Graph(c)  # create/backfill history before inserting a new edge
+    history = Graph(c)
     c.execute(
         """INSERT INTO edge(src,dst,rel,first_seen,last_seen,confidence,obs_ids)
            VALUES(?,?,?,?,?,?,?)
@@ -128,4 +154,69 @@ def edge(c, src, dst, rel, confidence=0.5, obs_ids=None, *, observed_at=None):
              obs_ids=CASE WHEN excluded.obs_ids='[]' THEN edge.obs_ids ELSE excluded.obs_ids END""",
         (src, dst, rel, t, t, confidence, json.dumps(sorted(set(obs_ids or [])))),
     )
-    history.add_edge(src, dst, rel, confidence=confidence, obs_ids=obs_ids, observed_at=t)
+    history.add_edge(
+        src, dst, rel, confidence=confidence, obs_ids=obs_ids,
+        observed_at=t, commit=False,
+    )
+    if commit:
+        c.commit()
+
+
+def reconcile_edges(
+    c, src, rel, desired_dst_ids, *, obs_ids=None, observed_at=None,
+):
+    """Reconcile one source-authoritative relation using a completed snapshot.
+
+    The observation that defines desired_dst_ids must already be persisted and
+    passed in obs_ids. This function never infers completion or TTL by itself.
+    """
+    source = c.execute(
+        "SELECT id,org_id FROM asset WHERE id=?",
+        (int(src),),
+    ).fetchone()
+    if source is None:
+        raise ValueError("Unknown source asset")
+    desired = sorted({int(value) for value in (desired_dst_ids or [])})
+    if desired:
+        placeholders = ",".join("?" for _ in desired)
+        targets = c.execute(
+            f"SELECT id,org_id FROM asset WHERE id IN ({placeholders})",
+            desired,
+        ).fetchall()
+        if len(targets) != len(desired) or any(
+            row["org_id"] != source["org_id"] for row in targets
+        ):
+            raise ValueError("Reconciled edge targets must belong to the source organization")
+    current = {
+        int(row["dst"]) for row in c.execute(
+            "SELECT dst FROM edge WHERE src=? AND rel=?",
+            (int(src), str(rel)),
+        ).fetchall()
+    }
+    desired_set = set(desired)
+    evidence_ids = sorted({int(value) for value in (obs_ids or [])})
+    timestamp = now() if observed_at is None else float(observed_at)
+    from .graph import Graph
+    history = Graph(c)
+    added = sorted(desired_set - current)
+    retained = sorted(desired_set & current)
+    removed = sorted(current - desired_set)
+    try:
+        c.execute("SAVEPOINT reconcile_edges")
+        for dst in desired:
+            edge(
+                c, int(src), dst, str(rel), obs_ids=evidence_ids,
+                observed_at=timestamp, commit=False,
+            )
+        for dst in removed:
+            history.remove_edge(
+                int(src), dst, str(rel), observed_at=timestamp,
+                obs_ids=evidence_ids, commit=False,
+            )
+        c.execute("RELEASE SAVEPOINT reconcile_edges")
+    except Exception:
+        c.execute("ROLLBACK TO SAVEPOINT reconcile_edges")
+        c.execute("RELEASE SAVEPOINT reconcile_edges")
+        raise
+    c.commit()
+    return {"added": added, "retained": retained, "removed": removed}
