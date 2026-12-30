@@ -740,26 +740,37 @@ def create_app() -> FastAPI:
 
     @app.get("/api/findings/{finding_id}/history")
     def get_finding_history(
-        finding_id: int, connection=Depends(get_db)
+        finding_id: int,
+        after_id: int = Query(default=0, ge=0),
+        limit: int = Query(default=200, ge=1, le=1000),
+        connection=Depends(get_db),
     ):
-        """Return the append-only state/evidence timeline for one finding."""
+        """Return a keyset-paginated append-only finding timeline."""
         _finding_or_404(connection, finding_id)
         rows = connection.execute(
             """SELECT id,finding_id,observed_at,event_type,previous_state,
                       new_state,obs_ids,actor,note,history_precision
-               FROM finding_event WHERE finding_id=?
-               ORDER BY observed_at,id""",
-            (finding_id,),
+               FROM finding_event WHERE finding_id=? AND id>?
+               ORDER BY id ASC LIMIT ?""",
+            (finding_id, after_id, limit + 1),
         ).fetchall()
+        has_more = len(rows) > limit
         items = []
-        for row in rows:
+        for row in rows[:limit]:
             item = dict(row)
             try:
                 item["obs_ids"] = json.loads(item.get("obs_ids") or "[]")
             except (TypeError, ValueError, json.JSONDecodeError):
                 item["obs_ids"] = []
             items.append(item)
-        return {"finding_id": finding_id, "items": items}
+        next_after_id = items[-1]["id"] if has_more and items else None
+        return {
+            "finding_id": finding_id,
+            "items": items,
+            "limit": limit,
+            "has_more": has_more,
+            "next_after_id": next_after_id,
+        }
 
     @app.post("/api/findings/{finding_id}/state")
     def set_finding_state(
