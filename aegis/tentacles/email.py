@@ -1,5 +1,6 @@
 """Пассивная проверка почтовой защиты домена: SPF, DMARC, DKIM-селекторы (частые)."""
 from . import dns as dnsmod
+from ..dns_evidence import classify_dns_rrset_result
 from .. import config
 from ..tentacle import Tentacle
 
@@ -15,47 +16,78 @@ class Email(Tentacle):
 
     @staticmethod
     def check(name):
-        def policy_record(query_name, prefix):
+        def policy_record(query_name, prefix, policy_key):
             result = dnsmod.resolve(query_name, "TXT", config.DNS_RESOLVERS)
-            if result.get("agree") is not True:
-                # A record seen by only a subset of resolvers is not a stable
-                # policy fact. Keep it unknown instead of promoting a partial
-                # resolver answer into a finding or a fresh observation.
-                return {
+            resolution = classify_dns_rrset_result(
+                result, cache_info={"cache_hit": False}
+            )
+            matches = [
+                value.strip('"')
+                for value in result.get("values", [])
+                if value.strip('"').lower().startswith(prefix)
+            ]
+            policy_present = bool(matches)
+            if policy_present:
+                value = matches[0]
+            elif resolution["coverage_complete"]:
+                value = {"status": "missing"}
+            else:
+                value = {
                     "status": "unknown",
-                    "reason": "resolver_disagreement",
+                    "reason": resolution.get("reason") or "TXT resolver coverage is incomplete",
                     "errors": result.get("errors") or {},
-                }, None
-            values = result.get("values", [])
-            for value in values:
-                normalized = value.strip('"')
-                if normalized.lower().startswith(prefix):
-                    return normalized, result.get("ttl")
-            errors = result.get("errors") or {}
-            # A timeout, NXDOMAIN or resolver failure is not evidence that a
-            # policy is absent. Only an agreed complete TXT lookup can prove
-            # absence. When unrelated TXT records exist, their RRset TTL bounds
-            # the lifetime of the "policy missing" observation.
-            if any(error != "no_answer" for error in errors.values()):
-                return {"status": "unknown", "errors": errors}, None
-            return {"status": "missing"}, result.get("ttl") if values else None
+                }
 
-        spf, spf_ttl = policy_record(name, "v=spf1")
-        dmarc, dmarc_ttl = policy_record("_dmarc." + name, "v=dmarc1")
+            complete = resolution["coverage_complete"] is True
+            evaluation = {
+                "coverage_complete": complete,
+                # The evaluation is about the target finding: a policy present
+                # proves the absence of NO_SPF/NO_DMARC; a missing policy means
+                # the corresponding warning condition remains present.
+                "outcome": (
+                    "negative" if complete and policy_present
+                    else "positive" if complete
+                    else "unknown"
+                ),
+                "policy_present": policy_present if complete else None,
+                "negative_proof": (
+                    f"{policy_key}_policy_present_consensus"
+                    if complete and policy_present else None
+                ),
+                "resolver_count": resolution["resolver_count"],
+                "cache_hit": False,
+                "txt_rrset_outcome": resolution["outcome"],
+                "txt_rrset_proof": (
+                    resolution.get("positive_proof")
+                    or resolution.get("negative_proof")
+                ),
+                "records": sorted({
+                    str(item).strip() for item in result.get("values", [])
+                }),
+                "reason": resolution.get("reason"),
+            }
+            ttl = result.get("ttl") if complete else None
+            return value, ttl, evaluation
+
+        spf, spf_ttl, spf_evaluation = policy_record(
+            name, "v=spf1", "spf"
+        )
+        dmarc, dmarc_ttl, dmarc_evaluation = policy_record(
+            "_dmarc." + name, "v=dmarc1", "dmarc"
+        )
         dkim = []
         dkim_ttls = []
         for selector in DKIM_SELECTORS:
             result = dnsmod.resolve(
                 f"{selector}._domainkey.{name}", "TXT", config.DNS_RESOLVERS
             )
-            if result.get("agree") is True and result.get("values"):
+            if result.get("values"):
                 dkim.append(selector)
                 dkim_ttls.append(result.get("ttl"))
 
-        # These are real TXT RRset TTLs. If any positive selector answer lacks
-        # a trustworthy TTL, freshness for the aggregate DKIM observation is
-        # unknown rather than guessed. Negative lookups do not get a synthetic
-        # expiry because the resolver path has no SOA-derived negative TTL.
+        # The aggregate DKIM observation uses the minimum TTL only when each
+        # positive selector response supplies one. Negative selector lookups
+        # remain unknown because no SOA-derived negative TTL is available here.
         dkim_ttl = (
             min(dkim_ttls)
             if dkim_ttls and all(value is not None for value in dkim_ttls)
@@ -69,6 +101,10 @@ class Email(Tentacle):
                 "spf": spf_ttl,
                 "dmarc": dmarc_ttl,
                 "dkim": dkim_ttl,
+            },
+            "_evaluations": {
+                "spf": spf_evaluation,
+                "dmarc": dmarc_evaluation,
             },
         }
 
