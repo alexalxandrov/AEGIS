@@ -249,7 +249,7 @@ def test_positive_or_incomplete_per_asset_result_never_authorizes_absence():
             dataset_key="dns_A",
         )
         assert incomplete["authorized"] is False
-        assert incomplete["reason"] == "per-asset result did not certify complete coverage"
+        assert incomplete["reason"] == "source did not certify complete coverage"
     finally:
         connection.close()
 
