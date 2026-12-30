@@ -205,7 +205,7 @@ Remaining operational gaps:
 Branch `aegis/finding-lifecycle-history` adds an append-only timeline for finding mutations.
 
 - SQLite `finding_event` triggers capture finding creation, state changes, reopening, evidence reference changes, notes, severity/text changes and rule-version changes in the same transaction as the underlying row update.
-- `GET /api/findings/{finding_id}/history` exposes the ordered event history and observation IDs with bounded keyset pagination by event ID.
+- `GET /api/findings/{finding_id}/history` exposes the ordered event history and observation IDs with bounded keyset pagination by event ID. Raw event IDs are retained for audit; separate verified evidence refs are resolved only against the finding's asset.
 - Finding detail and organisation-list APIs expose validated evidence references with source/key metadata; IDs are checked against the finding's asset before being returned.
 - Existing findings are backfilled with one `legacy_snapshot` at migration time and marked `legacy_state_snapshot`; the previous transition history is not available and is not invented.
 - Event rows snapshot severity, text, identity key, rule version and occurrence count as well as evidence IDs; metadata-only updates create `details_updated` / `rule_updated` events. Finding list/detail APIs expose validated, asset-scoped evidence references with source/key metadata.
