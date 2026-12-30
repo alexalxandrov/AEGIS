@@ -40,6 +40,10 @@ class PassiveCollectorPipelineTests(unittest.TestCase):
         with patch("aegis.collectors.certificate_names", side_effect=ct_names), \
              patch("aegis.collectors.dns_records", side_effect=dns_records), \
              patch("aegis.runner.cached_dns", return_value={"values": ["192.0.2.10"]}), \
+             patch("aegis.runner._dns_cache_info", return_value={
+                 "cache_hit": False, "cache_age_seconds": 0.0,
+                 "observed_at": 100.0,
+             }), \
              patch("aegis.runner.email_tentacle.check", return_value={
                  "spf": "v=spf1 -all", "dmarc": "v=DMARC1; p=reject", "dkim": []
              }), \
@@ -213,10 +217,13 @@ class PassiveCollectorPipelineTests(unittest.TestCase):
         resolvers = ("1.1.1.1", "8.8.8.8")
         with patch("aegis.collectors.config.DNS_RESOLVERS", resolvers), patch(
             "aegis.collectors.dns_tentacle.resolve",
-            return_value={"values": ["192.0.2.20"], "errors": {}},
+            return_value={"values": ["192.0.2.20"], "ttl": 45, "errors": {}},
         ) as resolve:
-            collectors.dns_records("example.com")
+            records = collectors.dns_records("example.com")
         self.assertEqual(resolve.call_args_list[0].args, ("example.com", "A", resolvers))
+        a_records = [item for item in records if item["key"] == "dns_a"]
+        self.assertTrue(a_records)
+        self.assertTrue(all(item["ttl"] == 45 for item in a_records))
 
     def test_dns_records_distinguishes_no_answer_from_transport_failure(self):
         with patch("aegis.collectors.dns_tentacle.resolve", return_value={
@@ -463,7 +470,7 @@ class PassiveCollectorPipelineTests(unittest.TestCase):
 
     def test_aaaa_records_create_ipv6_assets_and_edges(self):
         with patch("aegis.collectors.dns_tentacle.resolve", return_value={
-            "values": ["2001:db8::10"]
+            "values": ["2001:db8::10"], "ttl": 75
         }):
             items = __import__("aegis.collectors", fromlist=["dns_records"]).dns_records("example.com")
         aaaa = [item for item in items if item.get("key") == "dns_aaaa"]
@@ -490,7 +497,257 @@ class PassiveCollectorPipelineTests(unittest.TestCase):
             "SELECT 1 FROM edge WHERE src=? AND dst=? AND rel='resolves_to'",
             (asset_id, ip["id"]),
         ).fetchone())
+        evidence = self.connection.execute(
+            """SELECT ttl FROM observation
+               WHERE asset_id=? AND source='dns_AAAA' AND key='2001:db8::10'""",
+            (asset_id,),
+        ).fetchone()
+        self.assertIsNotNone(evidence)
+        self.assertEqual(evidence["ttl"], 75)
 
+
+    def test_primary_dns_rrset_observation_ttl_and_cache_hit_freshness(self):
+        asset_id, _ = runner._insert_asset(
+            self.connection, 1, "domain", "ttl-primary.example",
+            scope=scope.CANDIDATE,
+        )
+        resolver_results = {
+            "A": {
+                "values": ["192.0.2.30"],
+                "ttl": 75,
+                "agree": True,
+                "per_resolver": {
+                    "192.0.2.53": ["192.0.2.30"],
+                    "192.0.2.54": ["192.0.2.30"],
+                },
+                "errors": {},
+            },
+            "AAAA": {
+                "values": ["2001:db8::30"],
+                "ttl": 45,
+                "agree": True,
+                "per_resolver": {
+                    "192.0.2.53": ["2001:db8::30"],
+                    "192.0.2.54": ["2001:db8::30"],
+                },
+                "errors": {},
+            },
+        }
+
+        def cached_result(_name, record_type, _resolvers):
+            return resolver_results[record_type]
+
+        fresh_info = {
+            "cache_hit": False, "cache_age_seconds": 0.0, "observed_at": 100.0,
+        }
+        with patch("aegis.runner.config.DNS_RESOLVERS", ("192.0.2.53", "192.0.2.54")), patch(
+            "aegis.runner.cached_dns", side_effect=cached_result
+        ), patch(
+            "aegis.runner._dns_cache_info",
+            side_effect=[fresh_info, fresh_info],
+        ):
+            runner._run_source_checks(
+                self.connection, asset_id, "ttl-primary.example",
+                None, None, None, None, None, None, None,
+                False, False, None, enabled_sources={"dns"},
+            )
+
+        rows = self.connection.execute(
+            """SELECT source,key,ttl,last_confirmed FROM observation
+               WHERE asset_id=? AND source IN ('dns_A','dns_AAAA')
+               ORDER BY source,key""",
+            (asset_id,),
+        ).fetchall()
+        self.assertEqual(
+            {(row["source"], row["key"], row["ttl"]) for row in rows},
+            {
+                ("dns_A", "192.0.2.30", 75.0),
+                ("dns_AAAA", "2001:db8::30", 45.0),
+            },
+        )
+        self.connection.execute(
+            """UPDATE observation SET last_confirmed=1000
+               WHERE asset_id=? AND source IN ('dns_A','dns_AAAA')""",
+            (asset_id,),
+        )
+        self.connection.commit()
+
+        cached_info = {
+            "cache_hit": True, "cache_age_seconds": 30.0, "observed_at": 100.0,
+        }
+        with patch("aegis.runner.config.DNS_RESOLVERS", ("192.0.2.53", "192.0.2.54")), patch(
+            "aegis.runner.cached_dns", side_effect=cached_result
+        ), patch(
+            "aegis.runner._dns_cache_info",
+            side_effect=[cached_info, cached_info],
+        ):
+            runner._run_source_checks(
+                self.connection, asset_id, "ttl-primary.example",
+                None, None, None, None, None, None, None,
+                False, False, None, enabled_sources={"dns"},
+            )
+
+        after = self.connection.execute(
+            """SELECT source,key,ttl,last_confirmed FROM observation
+               WHERE asset_id=? AND source IN ('dns_A','dns_AAAA')
+               ORDER BY source,key""",
+            (asset_id,),
+        ).fetchall()
+        self.assertEqual(
+            {(row["source"], row["key"], row["ttl"]) for row in after},
+            {
+                ("dns_A", "192.0.2.30", 75.0),
+                ("dns_AAAA", "2001:db8::30", 45.0),
+            },
+        )
+        self.assertTrue(all(float(row["last_confirmed"]) == 1000.0 for row in after))
+
+    def test_email_policy_execution_records_only_the_domain_asset_scope(self):
+        selected_asset, _ = runner._insert_asset(
+            self.connection, 1, "domain", "email-ledger.example",
+            scope=scope.CANDIDATE,
+        )
+        other_asset, _ = runner._insert_asset(
+            self.connection, 1, "domain", "other-email.example",
+            scope=scope.CANDIDATE,
+        )
+        self.connection.commit()
+
+        result = runner.run_org(
+            self.connection,
+            "Pipeline test",
+            email_fn=lambda name: {
+                "spf": "v=spf1 -all",
+                "dmarc": {"status": "missing"},
+                "_ttls": {"spf": 120, "dmarc": None},
+                "_evaluations": {
+                    "spf": {
+                        "coverage_complete": True,
+                        "outcome": "negative",
+                        "policy_present": True,
+                        "negative_proof": "spf_policy_present_consensus",
+                    },
+                    "dmarc": {
+                        "coverage_complete": True,
+                        "outcome": "positive",
+                        "policy_present": False,
+                        "negative_proof": None,
+                    },
+                },
+            },
+            enabled_sources={"email_policy"},
+            asset_ids=[selected_asset],
+        )
+        self.assertEqual(
+            result["source_asset_ids"]["email_policy"],
+            [selected_asset],
+        )
+        self.assertNotIn(other_asset, result["source_asset_ids"]["email_policy"])
+        policy_results = result["source_asset_results"]["domain_email_policy"][
+            str(selected_asset)
+        ]
+        self.assertEqual(
+            {key: value["outcome"] for key, value in policy_results.items()},
+            {"spf": "negative", "dmarc": "positive"},
+        )
+        rows = self.connection.execute(
+            """SELECT asset_id,source,key FROM observation
+               WHERE source='email' ORDER BY key"""
+        ).fetchall()
+        self.assertEqual(
+            {(row["asset_id"], row["source"], row["key"]) for row in rows},
+            {
+                (selected_asset, "email", "spf"),
+                (selected_asset, "email", "dmarc"),
+            },
+        )
+        ttl_rows = {
+            row["key"]: row["ttl"]
+            for row in self.connection.execute(
+                "SELECT key,ttl FROM observation WHERE source='email'"
+            )
+        }
+        self.assertEqual(ttl_rows, {"spf": 120.0, "dmarc": None})
+
+    def test_dns_cache_provenance_is_isolated_per_worker_thread(self):
+        from threading import Thread
+
+        runner._dns_cache.clear()
+        runner._dns_cache_metadata.clear()
+        resolvers = ("192.0.2.53",)
+        answer = {"values": ["192.0.2.10"], "errors": {}}
+        with patch("aegis.runner.dns.resolve", return_value=answer) as resolve:
+            original = runner.cached_dns("thread.example", "A", resolvers)
+            main_info = runner._dns_cache_info("thread.example", "A", resolvers)
+            results = []
+
+            def cached_worker():
+                cached = runner.cached_dns("thread.example", "A", resolvers)
+                results.append((
+                    cached is original,
+                    runner._dns_cache_info("thread.example", "A", resolvers),
+                ))
+
+            worker = Thread(target=cached_worker)
+            worker.start()
+            worker.join(timeout=5)
+
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(resolve.call_count, 1)
+        self.assertTrue(results[0][0])
+        self.assertTrue(results[0][1]["cache_hit"])
+        self.assertFalse(main_info["cache_hit"])
+        self.assertEqual(main_info["observed_at"], runner._dns_cache_info(
+            "thread.example", "A", resolvers
+        )["observed_at"])
+
+    def test_dns_a_result_is_classified_per_asset_with_cache_provenance(self):
+        resolvers = ("192.0.2.53", "192.0.2.54")
+        negative_result = {
+            "agree": True,
+            "values": [],
+            "per_resolver": {
+                resolver: [] for resolver in resolvers
+            },
+            "errors": {
+                resolver: "nxdomain" for resolver in resolvers
+            },
+        }
+        runner._dns_cache.clear()
+        runner._dns_cache_metadata.clear()
+        with patch("aegis.runner.config.DNS_RESOLVERS", resolvers), patch(
+            "aegis.runner.cached_dns", return_value=negative_result
+        ), patch(
+            "aegis.runner._dns_cache_info",
+            return_value={
+                "cache_hit": False,
+                "cache_age_seconds": 0.0,
+                "observed_at": 100.0,
+            },
+        ), patch("aegis.runner.email_tentacle.check", return_value={}), patch(
+            "aegis.runner.ti.query_domain", return_value=None
+        ), patch("aegis.runner.passive_dns.lookup", return_value=[]):
+            stats = runner.run_org(
+                self.connection,
+                "Pipeline test",
+                allow_active=False,
+                enabled_sources={"dns"},
+            )
+        seed = self.connection.execute(
+            "SELECT id FROM asset WHERE org_id=1 AND kind='domain' AND value='example.com'"
+        ).fetchone()
+        self.assertIsNotNone(seed)
+        asset_id = int(seed["id"])
+        self.assertEqual(
+            stats["source_asset_ids"]["dns_A_authority"],
+            [asset_id],
+        )
+        result = stats["source_asset_results"]["domain_dns_A_rrset"][str(asset_id)]
+        self.assertTrue(result["coverage_complete"])
+        self.assertEqual(result["outcome"], "negative")
+        self.assertEqual(result["negative_proof"], "nxdomain_consensus")
+        self.assertFalse(result["cache_hit"])
+        self.assertEqual(result["observed_at"], 100.0)
 
     def test_dns_brute_is_only_run_when_explicitly_selected(self):
         runner._dns_cache.clear()
