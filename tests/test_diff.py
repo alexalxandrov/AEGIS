@@ -311,4 +311,72 @@ class T(unittest.TestCase):
         )
         self.assertEqual(diff.visible(c, [changed]), [])
 
+
+    def test_same_evidence_updates_details_and_rule_version_in_place(self):
+        c = db.connect(":memory:")
+        c.execute("INSERT INTO organization(name) VALUES('o')")
+        asset_id, _ = store.upsert_asset(c, 1, "domain", "details.example")
+        observation_id = c.execute(
+            """INSERT INTO observation(asset_id,source,key,value,first_seen,last_confirmed)
+               VALUES(?,'test','marker','"stable"',1,1)""",
+            (asset_id,),
+        ).lastrowid
+        event = {
+            "asset_id": asset_id, "kind": "DETAIL_RULE",
+            "severity": "medium", "text": "Original detail",
+            "obs": [observation_id],
+        }
+        initial = diff.save(c, [event])
+        finding_id = initial[0]["finding_id"]
+
+        changed = diff.save(c, [{
+            **event, "severity": "critical", "text": "Updated detail",
+        }])
+        self.assertEqual(len(changed), 1)
+        self.assertEqual(changed[0]["finding_id"], finding_id)
+        self.assertFalse(changed[0]["reopened"])
+        row = c.execute(
+            "SELECT state,severity,text,rule_version,occurrence_count,obs_ids "
+            "FROM finding WHERE id=?",
+            (finding_id,),
+        ).fetchone()
+        self.assertEqual(row["state"], "open")
+        self.assertEqual(row["severity"], "critical")
+        self.assertEqual(row["text"], "Updated detail")
+        self.assertEqual(row["rule_version"], "1")
+        self.assertEqual(row["occurrence_count"], 1)
+        self.assertEqual(json.loads(row["obs_ids"]), [observation_id])
+        latest = c.execute(
+            "SELECT event_type,severity,text,rule_version FROM finding_event "
+            "WHERE finding_id=? ORDER BY id DESC LIMIT 1",
+            (finding_id,),
+        ).fetchone()
+        self.assertEqual(latest["event_type"], "details_updated")
+        self.assertEqual(latest["severity"], "critical")
+        self.assertEqual(latest["text"], "Updated detail")
+
+        revised_rule = diff.save(c, [{
+            **event, "severity": "critical", "text": "Updated detail",
+            "rule_version": "2",
+        }])
+        self.assertEqual(len(revised_rule), 1)
+        self.assertEqual(revised_rule[0]["finding_id"], finding_id)
+        self.assertEqual(
+            c.execute(
+                "SELECT rule_version FROM finding WHERE id=?", (finding_id,)
+            ).fetchone()["rule_version"],
+            "2",
+        )
+        latest = c.execute(
+            "SELECT event_type,severity,text,rule_version FROM finding_event "
+            "WHERE finding_id=? ORDER BY id DESC LIMIT 1",
+            (finding_id,),
+        ).fetchone()
+        self.assertEqual(latest["event_type"], "rule_updated")
+        self.assertEqual(latest["rule_version"], "2")
+        self.assertEqual(diff.save(c, [{
+            **event, "severity": "critical", "text": "Updated detail",
+            "rule_version": "2",
+        }]), [])
+
 if __name__ == "__main__": unittest.main()
