@@ -315,7 +315,7 @@ def _apply_result(
         )
         observation_value = {
             "qname": qname, "rrtype": rrtype, "records": sorted(new_values),
-            "ttl": ttl, "resolver": resolver, "outcome": outcome,
+            "resolver": resolver, "outcome": outcome,
         }
         changed = db.insert_observation(
             conn, source_id, "dns_history", rrtype, observation_value,
