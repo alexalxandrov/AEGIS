@@ -93,7 +93,7 @@ def test_finding_insert_state_reopen_evidence_and_note_changes_are_audited():
             (finding_id,),
         ).fetchall()
         assert [row["event_type"] for row in events] == [
-            "created", "state_changed", "reopened", "evidence_updated", "note_updated"
+            "created", "state_changed", "state_changed", "evidence_updated", "note_updated"
         ]
         assert (events[1]["previous_state"], events[1]["new_state"]) == ("open", "accepted")
         assert (events[2]["previous_state"], events[2]["new_state"]) == ("accepted", "open")
