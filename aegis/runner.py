@@ -886,9 +886,9 @@ def run_org(
                     except (TypeError, ValueError) as exc:
                         raise ValueError("Network scanner returned an invalid host or port") from exc
                     if parsed_host != ipaddress.ip_address(str(ip_row["value"])):
-                        continue
+                        raise ValueError("Network scanner returned a result for a different IP")
                     if protocol != "tcp":
-                        continue
+                        raise ValueError("Network scanner returned an unsupported protocol")
                     if not 1 <= port <= 65535:
                         raise ValueError("Network scanner returned an invalid TCP port")
                     service_host = f"[{parsed_host}]" if parsed_host.version == 6 else str(parsed_host)
