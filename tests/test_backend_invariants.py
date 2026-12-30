@@ -78,7 +78,10 @@ class SourceSelectionTests(unittest.TestCase):
         _, _ = store.upsert_asset(self.connection, 1, "ip", "192.0.2.10")
         with patch(
             "aegis.tentacles.network_scan.run_network_scan",
-            return_value=[{"host": "example.com", "port": "443"}],
+            side_effect=[
+                [],
+                [{"host": "192.0.2.10", "port": "443", "protocol": "tcp"}],
+            ],
         ) as scan:
             passive = runner.run_org(
                 self.connection, "Source selection",
