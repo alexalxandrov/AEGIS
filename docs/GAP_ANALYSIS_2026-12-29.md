@@ -226,7 +226,7 @@ Branch `aegis/finding-lifecycle-history` adds stable identity to findings and re
 - Legacy rows are preserved. A canonical identity is assigned to one preferred legacy row per asset/rule; older duplicate rows are not merged and assetless legacy findings are left unkeyed.
 - Test coverage includes duplicate-evidence idempotency, new-evidence update, recurrence, false-positive suppression, per-port separation, legacy identity backfill, v2→v3 history-table preservation and schema-v3 backup.
 
-Still open: full fact/warning/hypothesis/diagnostic classification; stale/expiry and evidence disappearance; source-authoritative negative-result closure; additional per-instance discriminators for other rule families; verification-before-resolved; full rule-version lifecycle governance. No source outage is treated as proof that a target condition has disappeared.
+Still open: exhaustive rule catalogue coverage for all source adapters; stale/expiry and evidence disappearance; source-authoritative negative-result closure; additional per-instance discriminators for other rule families; verification-before-resolved; full rule-version lifecycle governance. No source outage is treated as proof that a target condition has disappeared.
 ## 16. Observation TTL and conservative freshness update (2026-12-30)
 
 - Observation store APIs now accept an explicit source-provided TTL in seconds. Non-finite and negative values are rejected; zero expires at observation time; missing TTL remains unknown.
@@ -237,3 +237,12 @@ Still open: full fact/warning/hypothesis/diagnostic classification; stale/expiry
 - Tests cover optional TTL and freshness boundaries alongside finding API output, ordinary DNS A/AAAA TTL propagation, resolver agreement/minimum TTL, SOA negative-cache TTL calculation, missing-SOA unknown state and timeout non-mutation.
 
 Still open: propagate source TTLs from CT/intelligence and remaining adapters; source completeness/negative-evidence contracts; event-time snapshots of TTL metadata; automated stale/expiry and resolution policy. DNS history RR TTL is already connected to the primary observation store. This update deliberately does not claim automated finding closure.
+
+## 17. Finding classification and source diagnostics (2026-12-30)
+
+- `finding_rules.py` now classifies current catalogued rule kinds as `fact` or `warning`, with explicit proof metadata. Hypotheses require an explicit hypothesis flag/classification; unknown/legacy rules remain `unclassified`.
+- `diff.save()` applies this taxonomy on persistence and writes `classification`, `proof_class`, `rule_version` and `is_hypothesis` to the finding row. The append-only event trigger records taxonomy changes as `rule_updated`.
+- Source/collector failures remain diagnostics in source_errors, scan stats and scan_task; explicit source_diagnostic events are excluded from finding persistence. A source failure is not converted to evidence about target state.
+- Tests cover known fact/warning mappings, explicit hypotheses, unknown kinds, invalid taxonomy values and source-diagnostic rejection.
+
+Still open: exhaustive catalog coverage for all current and future finding producers, adapter-specific proof semantics, and validation of source completeness. Taxonomy metadata does not itself establish semantic entailment or authorize finding closure.
