@@ -502,11 +502,19 @@ def _task_status(c, run_id, source, status, message=""):
 
 
 _SOURCE_EVALUATION_DATASETS = {
-    "dns": "domain_dns_records",
-    "crt.sh": "ct_certificate_names",
-    "local_ip2asn": "ip_asn_metadata",
-    "local_rir_stats": "ip_rir_allocation",
-    "local_geoip": "ip_geolocation",
+    # scope-key: (persisted scan_task source, exact dataset)
+    "dns": ("dns", "domain_dns_records"),
+    "dns_ptr": ("dns", "ip_reverse_dns_records"),
+    "crt.sh": ("crt.sh", "ct_certificate_names"),
+    "local_ip2asn": ("local_ip2asn", "ip_asn_metadata"),
+    "local_rir_stats": ("local_rir_stats", "ip_rir_allocation"),
+    "local_geoip": ("local_geoip", "ip_geolocation"),
+    "network_scan_ip": ("network_scan", "ip_network_scan"),
+    "network_scan_domain": ("network_scan", "domain_network_scan"),
+    "http_tls": ("http_tls", "domain_http_tls"),
+    "crawler": ("crawler", "domain_crawl_metadata"),
+    "dns_brute": ("dns_brute", "domain_subdomain_brute"),
+    "dns_brute_via_dns": ("dns", "domain_subdomain_brute"),
 }
 
 
@@ -519,8 +527,8 @@ def _record_source_evaluations(c, run_id: int, source_asset_ids: dict) -> dict:
     """
     recorded = []
     errors = []
-    for source_name, dataset_key in _SOURCE_EVALUATION_DATASETS.items():
-        raw_ids = source_asset_ids.get(source_name) if isinstance(source_asset_ids, dict) else None
+    for scope_key, (source_name, dataset_key) in _SOURCE_EVALUATION_DATASETS.items():
+        raw_ids = source_asset_ids.get(scope_key) if isinstance(source_asset_ids, dict) else None
         if not isinstance(raw_ids, (list, tuple, set)) or not raw_ids:
             continue
         task = c.execute(
@@ -544,6 +552,7 @@ def _record_source_evaluations(c, run_id: int, source_asset_ids: dict) -> dict:
                 absence_authoritative=False,
                 details={
                     "collector": "aegis.runner.run_org",
+                    "scope_key": scope_key,
                     "evaluation_mode": "execution_only",
                     "coverage_certified": False,
                     "absence_authority": False,
@@ -556,6 +565,7 @@ def _record_source_evaluations(c, run_id: int, source_asset_ids: dict) -> dict:
             recorded.append({
                 "id": evaluation_id,
                 "source": source_name,
+                "scope_key": scope_key,
                 "dataset_key": dataset_key,
                 "status": task_status,
                 "asset_count": len(raw_ids),
