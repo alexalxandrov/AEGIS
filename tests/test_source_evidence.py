@@ -117,7 +117,9 @@ def test_only_complete_authoritative_asset_scoped_result_can_support_absence():
 def test_authority_requires_explicit_source_registry_opt_in():
     connection, org_id, first_asset, _ = _fixture()
     try:
-        run_id = _run(connection, org_id, status="done")
+        run_id = _run(
+            connection, org_id, status="done", source="ordinary_feed"
+        )
         with pytest.raises(ValueError, match="does not declare authoritative absence"):
             record_source_evaluation(
                 connection,
