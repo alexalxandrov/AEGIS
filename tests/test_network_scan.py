@@ -13,7 +13,7 @@ from aegis.tentacles.port_scan import PortScanTentacle
 
 def test_run_network_scan_single_ip_is_mocked():
     completed = subprocess.CompletedProcess(
-        args=["nmap"], returncode=0, stdout="<nmaprun></nmaprun>", stderr=""
+        args=["nmap"], returncode=0, stdout="<nmaprun><runstats><finished exit='success' /></runstats></nmaprun>", stderr=""
     )
     with patch(
         "aegis.tentacles.network_scan._which",
@@ -25,6 +25,11 @@ def test_run_network_scan_single_ip_is_mocked():
 def test_nmap_malformed_xml_is_not_reported_as_a_complete_empty_scan():
     with pytest.raises(ValueError, match="malformed XML"):
         network_scan._parse_nmap_xml("<nmaprun><host>")
+
+
+def test_nmap_xml_without_successful_completion_marker_is_rejected():
+    with pytest.raises(ValueError, match="completion marker"):
+        network_scan._parse_nmap_xml("<nmaprun><host /></nmaprun>")
 
 
 def test_naabu_malformed_json_is_not_reported_as_a_complete_empty_scan():
