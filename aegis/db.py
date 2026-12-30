@@ -353,7 +353,7 @@ def _ensure_finding_history(conn: sqlite3.Connection) -> None:
                    obs_ids,actor,note,history_precision
                ) VALUES(
                    NEW.id,
-                   CAST(strftime('%s','now') AS REAL),
+                   ((julianday('now') - 2440587.5) * 86400.0),
                    CASE
                        WHEN OLD.state IS NOT NEW.state AND NEW.state='open'
                            THEN 'reopened'
