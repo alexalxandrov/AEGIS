@@ -323,8 +323,9 @@ def test_finding_history_api_returns_state_timeline():
                         (other_asset_id,),
                     ).lastrowid
                     observation_id = connection.execute(
-                        """INSERT INTO observation(asset_id,source,key,value,first_seen,last_confirmed)
-                           VALUES(?,'test','marker','"api evidence"',1,1)""",
+                        """INSERT INTO observation(
+                               asset_id,source,key,value,first_seen,last_confirmed,ttl
+                           ) VALUES(?,'test','marker','"api evidence"',1,1,60)""",
                         (asset_id,),
                     ).lastrowid
                     finding_id = connection.execute(
@@ -355,7 +356,12 @@ def test_finding_history_api_returns_state_timeline():
                     "key": "marker",
                     "first_seen": 1.0,
                     "last_confirmed": 1.0,
+                    "ttl": 60.0,
+                    "expires_at": 61.0,
+                    "freshness": "expired",
                 }]
+                assert detail_item["evidence_freshness"] == "expired"
+                assert detail_item["evidence_freshness_checked_at"] >= 61
                 assert [item["id"] for item in detail_item["observations"]] == [observation_id]
                 assert detail_item["obs_ids"] == json.dumps([
                     observation_id, foreign_observation_id
