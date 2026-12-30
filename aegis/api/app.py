@@ -118,14 +118,18 @@ def _finding_dict(connection, row, include_observations=False):
     except (TypeError, ValueError, json.JSONDecodeError):
         raw_ids = []
     requested_ids = []
-    for candidate in raw_ids if isinstance(raw_ids, list) else []:
+    invalid_evidence_ids = 0
+    raw_evidence_ids = raw_ids if isinstance(raw_ids, list) else []
+    for candidate in raw_evidence_ids:
         if (
             isinstance(candidate, int)
             and not isinstance(candidate, bool)
             and candidate > 0
-            and candidate not in requested_ids
         ):
-            requested_ids.append(candidate)
+            if candidate not in requested_ids:
+                requested_ids.append(candidate)
+        else:
+            invalid_evidence_ids += 1
     evidence_ids_total = len(requested_ids)
     evidence_refs_truncated = evidence_ids_total > 250
     requested_ids = requested_ids[:250]
@@ -147,7 +151,14 @@ def _finding_dict(connection, row, include_observations=False):
     result["evidence_obs_ids"] = [int(item["id"]) for item in observations]
     result["evidence_ids_total"] = evidence_ids_total
     result["evidence_refs_truncated"] = evidence_refs_truncated
+    result["evidence_ids_invalid"] = invalid_evidence_ids
     result["evidence_count"] = len(observations)
+    evidence_refs_complete = (
+        not evidence_refs_truncated
+        and invalid_evidence_ids == 0
+        and len(observations) == len(requested_ids)
+    )
+    result["evidence_refs_complete"] = evidence_refs_complete
     result["evidence_sources"] = sorted({
         str(item["source"]) for item in observations if item.get("source")
     })
@@ -172,14 +183,28 @@ def _finding_dict(connection, row, include_observations=False):
         })
     result["evidence_refs"] = evidence_refs
     result["evidence_freshness_checked_at"] = freshness_checked_at
-    if not evidence_statuses or "unknown" in evidence_statuses:
+    if (
+        not evidence_refs_complete
+        or not evidence_statuses
+        or "unknown" in evidence_statuses
+    ):
         result["evidence_freshness"] = "unknown"
+        result["revalidation_status"] = "unknown"
     elif all(status == "expired" for status in evidence_statuses):
         result["evidence_freshness"] = "expired"
+        result["revalidation_status"] = "required"
+    elif "expired" in evidence_statuses:
+        result["evidence_freshness"] = "mixed"
+        result["revalidation_status"] = "partial"
     elif all(status == "fresh" for status in evidence_statuses):
         result["evidence_freshness"] = "fresh"
+        result["revalidation_status"] = "current"
     else:
-        result["evidence_freshness"] = "mixed"
+        result["evidence_freshness"] = "unknown"
+        result["revalidation_status"] = "unknown"
+    result["needs_revalidation"] = result["revalidation_status"] in {
+        "required", "partial"
+    }
     if include_observations:
         detail_items = []
         for observation in observations:
