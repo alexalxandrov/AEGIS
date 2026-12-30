@@ -771,6 +771,7 @@ def run_org(
                 [org_id, *selected_asset_ids],
             ).fetchall()
     total_stats: Dict[str, Any] = {"obs_new": 0, "assets_new": 0, "source_errors": []}
+    evaluated_domain_asset_ids: list[int] = []
     for asset_row in assets:
         asset_id, kind, value, asset_scope = asset_row["id"], asset_row["kind"], asset_row["value"], asset_row["scope"]
         if str(asset_scope or "CANDIDATE").upper() == scope.OUT_OF_SCOPE:
@@ -780,6 +781,7 @@ def run_org(
             continue
         if kind != "domain":
             continue
+        evaluated_domain_asset_ids.append(int(asset_id))
         active_allowed = False
         if allow_active:
             try:
@@ -1656,6 +1658,15 @@ def run_org(
         total_stats["certificates_checked"] = service_stats["certificates_checked"]
         total_stats["source_errors"].extend(service_stats.get("source_errors", []))
 
+    # Exact passive domain scopes actually traversed by this runner invocation.
+    # The downstream ledger records execution only; it deliberately does not
+    # certify dataset completeness or authoritative absence for these adapters.
+    source_asset_ids = {}
+    if _source_enabled(enabled_sources, "dns") and evaluated_domain_asset_ids:
+        source_asset_ids["dns"] = sorted(set(evaluated_domain_asset_ids))
+    if _source_enabled(enabled_sources, "crt.sh") and evaluated_domain_asset_ids:
+        source_asset_ids["crt.sh"] = sorted(set(evaluated_domain_asset_ids))
+    total_stats["source_asset_ids"] = source_asset_ids
     return total_stats
 
 
