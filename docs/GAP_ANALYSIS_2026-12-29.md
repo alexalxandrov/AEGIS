@@ -246,3 +246,13 @@ Still open: propagate source TTLs from CT/intelligence and remaining adapters; s
 - Tests cover known fact/warning mappings, explicit hypotheses, unknown kinds, invalid taxonomy values and source-diagnostic rejection.
 
 Still open: exhaustive catalog coverage for all current and future finding producers, adapter-specific proof semantics, and validation of source completeness. Taxonomy metadata does not itself establish semantic entailment or authorize finding closure.
+
+## 18. Source evaluation and authoritative-negative contract (2026-12-30)
+
+- SQLite schema v5 adds the append-only `source_evaluation` ledger with exact source/dataset/asset-set scope, scan run, source-task status, coverage-complete and absence-authoritative flags, persisted task timestamps and details.
+- Recording is allowed only for a source selected in the run, a matching persisted source task with the same terminal status and task timestamps, and asset IDs belonging to the run organisation.
+- Absence authority requires three explicit gates: source registry opt-in (`absence_authoritative: true`), a successful source task with complete coverage, and a globally completed scan run. The API/ledger rejects missing, partial, failed, skipped, mismatched or wildcard-scope claims.
+- The read-only decision helper checks the newest result covering an asset/dataset; a newer partial/failed result supersedes an older complete result. An evaluation for a different asset set does not supersede a result for the queried asset.
+- Source evaluation rows are immutable; scan detail includes parsed source_evaluations. The ledger does not modify findings.
+
+Still open: real adapters have not yet been wired to emit source_evaluation rows; no source currently receives automatic authority to assert absence. Source-specific completeness and negative-result semantics, freshness policy, disappeared-evidence fixtures and any future automatic stale/closure transition remain unimplemented. A source outage or incomplete run must never close a finding.
