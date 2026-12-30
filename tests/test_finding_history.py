@@ -478,12 +478,29 @@ def test_finding_history_api_returns_state_timeline():
                 assert second_page_response.status_code == 200
                 second_page = second_page_response.json()
                 assert [item["event_type"] for item in second_page["items"]] == [
+                    "evidence_updated"
+                ]
+                assert second_page["has_more"] is True
+                assert second_page["items"][0]["evidence_obs_ids"] == [
+                    observation_id, fresh_observation_id
+                ]
+
+                third_page_response = client.get(
+                    f"/api/findings/{finding_id}/history",
+                    params={
+                        "limit": 1,
+                        "after_id": second_page["next_after_id"],
+                    },
+                )
+                assert third_page_response.status_code == 200
+                third_page = third_page_response.json()
+                assert [item["event_type"] for item in third_page["items"]] == [
                     "state_changed"
                 ]
-                assert second_page["has_more"] is False
-                assert second_page["items"][0]["previous_state"] == "open"
-                assert second_page["items"][0]["new_state"] == "resolved"
-                assert second_page["items"][0]["note"] == "Verified by operator"
+                assert third_page["has_more"] is False
+                assert third_page["items"][0]["previous_state"] == "open"
+                assert third_page["items"][0]["new_state"] == "resolved"
+                assert third_page["items"][0]["note"] == "Verified by operator"
                 assert second_page["items"][0]["severity"] == "high"
                 assert second_page["items"][0]["text"] == "API timeline test"
 
