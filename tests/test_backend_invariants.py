@@ -104,6 +104,89 @@ class SourceSelectionTests(unittest.TestCase):
         self.assertEqual(active["source_errors"], [])
         self.assertEqual(passive["source_errors"], [])
 
+    def test_verified_ip_scan_reconciles_exposes_service_only_on_success(self):
+        domain_id, _ = store.upsert_asset(self.connection, 1, "domain", "example.com")
+        ip_id, _ = store.upsert_asset(self.connection, 1, "ip", "192.0.2.10")
+        scope.set_scope(self.connection, domain_id, scope.VERIFIED)
+        scope.set_scope(self.connection, ip_id, scope.VERIFIED)
+        self.connection.commit()
+
+        open_port = {"host": "192.0.2.10", "port": "443", "protocol": "tcp"}
+        with patch(
+            "aegis.tentacles.network_scan.run_network_scan",
+            side_effect=[[], [open_port]],
+        ):
+            first = runner.run_org(
+                self.connection, "Source selection",
+                allow_active=True, enabled_sources={"network_scan"},
+            )
+        self.assertEqual(first["service_edges_added"], 1)
+        service_id = self.connection.execute(
+            "SELECT id FROM asset WHERE kind='service' AND value='tcp://192.0.2.10:443'"
+        ).fetchone()["id"]
+        edge = self.connection.execute(
+            """SELECT obs_ids FROM edge
+               WHERE src=? AND dst=? AND rel='exposes_service'""",
+            (ip_id, service_id),
+        ).fetchone()
+        self.assertIsNotNone(edge)
+        first_evidence = self.connection.execute(
+            """SELECT id FROM observation
+               WHERE asset_id=? AND source='network_scan' AND key='ports'
+               ORDER BY id DESC LIMIT 1""",
+            (ip_id,),
+        ).fetchone()
+        self.assertIn(first_evidence["id"], __import__("json").loads(edge["obs_ids"]))
+
+        # A failed scan is not an authoritative empty snapshot: keep the edge.
+        with patch(
+            "aegis.tentacles.network_scan.run_network_scan",
+            side_effect=[[], RuntimeError("scanner timeout")],
+        ):
+            failed = runner.run_org(
+                self.connection, "Source selection",
+                allow_active=True, enabled_sources={"network_scan"},
+            )
+        self.assertTrue(any(
+            item.get("source") == "network_scan"
+            for item in failed["source_errors"]
+        ))
+        self.assertIsNotNone(self.connection.execute(
+            """SELECT 1 FROM edge
+               WHERE src=? AND dst=? AND rel='exposes_service'""",
+            (ip_id, service_id),
+        ).fetchone())
+
+        # A completed empty TCP snapshot is authoritative and closes the edge.
+        with patch(
+            "aegis.tentacles.network_scan.run_network_scan",
+            side_effect=[[], []],
+        ):
+            empty = runner.run_org(
+                self.connection, "Source selection",
+                allow_active=True, enabled_sources={"network_scan"},
+            )
+        self.assertEqual(empty["service_edges_removed"], 1)
+        self.assertIsNone(self.connection.execute(
+            """SELECT 1 FROM edge
+               WHERE src=? AND dst=? AND rel='exposes_service'""",
+            (ip_id, service_id),
+        ).fetchone())
+        empty_evidence = self.connection.execute(
+            """SELECT id FROM observation
+               WHERE asset_id=? AND source='network_scan' AND key='ports'
+               ORDER BY id DESC LIMIT 1""",
+            (ip_id,),
+        ).fetchone()
+        removal = self.connection.execute(
+            """SELECT obs_ids FROM graph_edge_event
+               WHERE src=? AND dst=? AND rel='exposes_service' AND active=0
+               ORDER BY observed_at DESC,id DESC LIMIT 1""",
+            (ip_id, service_id),
+        ).fetchone()
+        self.assertIsNotNone(removal)
+        self.assertIn(empty_evidence["id"], __import__("json").loads(removal["obs_ids"]))
+
 
 class ScopeIndependentRiskTests(unittest.TestCase):
     def setUp(self):
