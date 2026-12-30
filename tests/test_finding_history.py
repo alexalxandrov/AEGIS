@@ -388,7 +388,11 @@ def test_finding_history_api_returns_state_timeline():
                 assert first_page["finding_id"] == finding_id
                 assert [item["event_type"] for item in first_page["items"]] == ["created"]
                 assert first_page["has_more"] is True
-                assert first_page["items"][0]["obs_ids"] == [observation_id]
+                assert first_page["items"][0]["obs_ids"] == [
+                    observation_id, foreign_observation_id
+                ]
+                assert first_page["items"][0]["evidence_obs_ids"] == [observation_id]
+                assert first_page["items"][0]["evidence_refs"][0]["source"] == "test"
                 assert first_page["items"][0]["severity"] == "high"
                 assert first_page["items"][0]["text"] == "API timeline test"
 
