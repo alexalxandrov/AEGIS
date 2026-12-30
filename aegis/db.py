@@ -334,7 +334,7 @@ def _ensure_finding_history(conn: sqlite3.Connection) -> None:
                    obs_ids,actor,note,history_precision
                ) VALUES(
                    NEW.id,
-                   COALESCE(NEW.created,CAST(strftime('%s','now') AS REAL)),
+                   ((julianday('now') - 2440587.5) * 86400.0),
                    'created',NULL,COALESCE(NEW.state,'open'),
                    COALESCE(NEW.obs_ids,'[]'),'application',NEW.note,
                    'event_timestamps'
