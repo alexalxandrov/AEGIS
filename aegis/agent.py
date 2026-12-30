@@ -507,15 +507,15 @@ class UnifiedOllamaAgent:
         return name, arguments
 
     def _validated_final_report(self, question: str, raw_text: str) -> str:
-        """Fail closed unless every returned claim carries valid org-scoped evidence IDs."""
-        from . import ai_analyst
+        """Fail closed unless every claim has valid organisation-scoped evidence."""
+        from . import ai_analyst, claim_validation
 
         candidate = str(raw_text or "").strip()
-        if candidate.startswith("```"):
+        if candidate.startswith(chr(96) * 3):
             lines = candidate.splitlines()
-            if lines and lines[0].lstrip().startswith("```"):
+            if lines and lines[0].lstrip().startswith(chr(96) * 3):
                 lines = lines[1:]
-            if lines and lines[-1].strip().startswith("```"):
+            if lines and lines[-1].strip().startswith(chr(96) * 3):
                 lines = lines[:-1]
             candidate = "\n".join(lines).strip()
         try:
@@ -523,78 +523,14 @@ class UnifiedOllamaAgent:
         except (TypeError, ValueError, json.JSONDecodeError):
             payload = None
 
-        if not isinstance(payload, dict) or not isinstance(payload.get("claims"), list):
-            answer = (
-                "Итоговый ответ не прошёл проверку формата доказательств. "
-                "Фактические утверждения не опубликованы: модель должна вернуть "
-                "структуру claims с отдельными citation IDs для каждого утверждения."
-            )
-            ai_analyst._save_analysis(
-                self.engine.db, self.org_id, question, answer, [], config.MODEL
-            )
-            return answer
-
-        accepted: list[dict[str, Any]] = []
-        all_cites: list[str] = []
-        seen_cites: set[str] = set()
-        rejected_claims = 0
-        rejected_citations = 0
-        claims = payload["claims"]
-        for claim in claims[:100]:
-            if not isinstance(claim, dict):
-                rejected_claims += 1
-                continue
-            statement = str(claim.get("text") or "").strip()[:2000]
-            kind = claim.get("kind")
-            if not statement or kind not in {"fact", "hypothesis"}:
-                rejected_claims += 1
-                continue
-            raw_cites = claim.get("cites")
-            valid_cites = ai_analyst._validate_cites(
-                self.engine.db, self.org_id, raw_cites
-            )
-            raw_count = len(raw_cites) if isinstance(raw_cites, (list, tuple)) else 0
-            rejected_citations += max(0, raw_count - len(valid_cites))
-            if not valid_cites:
-                rejected_claims += 1
-                continue
-            accepted.append({
-                "text": statement,
-                "kind": kind,
-                "cites": valid_cites,
-            })
-            for cite in valid_cites:
-                if cite not in seen_cites:
-                    seen_cites.add(cite)
-                    all_cites.append(cite)
-
-        if len(claims) > 100:
-            rejected_claims += len(claims) - 100
-
-        if not accepted:
-            answer = (
-                "Недостаточно подтверждённых данных: ни одно утверждение не прошло "
-                "проверку citation IDs внутри текущей организации."
-            )
-        else:
-            lines = ["Тезисы с валидными ссылками на записи текущей организации:"]
-            for item in accepted:
-                label = "Факт" if item["kind"] == "fact" else "Гипотеза"
-                lines.append(
-                    f"- [классификация модели: {label}] {item['text']} "
-                    f"(валидные ссылки: {', '.join(item['cites'])})"
-                )
-            if payload.get("insufficient") is True:
-                lines.append("Дополнительно: имеющихся данных недостаточно для полного вывода.")
-            if rejected_claims or rejected_citations:
-                lines.append(
-                    "Неподтверждённые утверждения/ссылки исключены: "
-                    f"утверждений={rejected_claims}, ссылок={rejected_citations}."
-                )
-            answer = "\n".join(lines)
-
+        validation = claim_validation.validate_claims(
+            self.engine.db, self.org_id, payload,
+            citation_validator=ai_analyst._validate_cites,
+        )
+        answer = claim_validation.render_claims(validation)
         ai_analyst._save_analysis(
-            self.engine.db, self.org_id, question, answer, all_cites, config.MODEL
+            self.engine.db, self.org_id, question, answer,
+            validation["cites"], config.MODEL,
         )
         return answer[:12000]
 
