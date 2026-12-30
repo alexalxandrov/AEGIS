@@ -1,4 +1,5 @@
 """Diff по истории наблюдений: что появилось/изменилось с момента since. Правила -> findings."""
+import ipaddress
 import json, time
 from .finding_identity import DEFAULT_RULE_VERSION, finding_identity_key
 from .finding_rules import is_source_diagnostic, resolve_classification
@@ -111,6 +112,29 @@ def compute(c, org_id, since):
                          (o["asset_id"], o["source"], o["key"], o["id"])).fetchone()
         old_value = _j(prev["value"]) if prev else None
         new_value = _j(o["value"])
+
+        # A DNS A observation is a current-state assertion scoped to one
+        # domain/IP pair. The append-only history keeps the observation that
+        # first established it; only an authoritative per-domain DNS A
+        # negative proof may later resolve this narrow rule kind.
+        if str(o["source"] or "").lower() == "dns_a" and o["akind"] == "domain":
+            try:
+                address = ipaddress.ip_address(str(o["key"]).strip())
+            except ValueError:
+                address = None
+            if (
+                address is not None and address.version == 4
+                and str(new_value).strip() == str(address)
+            ):
+                ev.append({
+                    "asset_id": int(o["asset_id"]),
+                    "kind": "DNS_A_PRESENT",
+                    "severity": "info",
+                    "text": f"{o['aval']}: активная A-запись {address}",
+                    "obs": [int(o["id"])],
+                    "identity": {"rrtype": "A", "value": str(address)},
+                })
+            continue
 
         # One InternetDB snapshot can add/remove several ports and introduce
         # several CVEs at once. Keep every rule instance independently keyed.
