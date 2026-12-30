@@ -515,6 +515,7 @@ _SOURCE_EVALUATION_DATASETS = {
     "dns_A_authority": ("dns", "domain_dns_A_rrset"),
     "dns_AAAA_authority": ("dns", "domain_dns_AAAA_rrset"),
     "dns_ptr": ("dns", "ip_reverse_dns_records"),
+    "email_policy": ("email_policy", "domain_email_policy"),
     "crt.sh": ("crt.sh", "ct_certificate_names"),
     "local_ip2asn": ("local_ip2asn", "ip_asn_metadata"),
     "local_rir_stats": ("local_rir_stats", "ip_rir_allocation"),
