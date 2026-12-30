@@ -1273,6 +1273,7 @@ def run_org(
         if not ip_rows:
             total_stats.setdefault("source_skipped", []).append("public_feeds")
         else:
+            source_asset_ids["public_feeds"] = sorted(int(row["id"]) for row in ip_rows)
             feed_id, feed_created = _insert_asset(
                 conn, org_id, "intel_feed", "public-ip-reputation", scope="THIRD_PARTY"
             )
