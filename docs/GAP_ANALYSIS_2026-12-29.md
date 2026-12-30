@@ -227,3 +227,12 @@ Branch `aegis/finding-lifecycle-history` adds stable identity to findings and re
 - Test coverage includes duplicate-evidence idempotency, new-evidence update, recurrence, false-positive suppression, per-port separation, legacy identity backfill, v2→v3 history-table preservation and schema-v3 backup.
 
 Still open: full fact/warning/hypothesis/diagnostic classification; stale/expiry and evidence disappearance; source-authoritative negative-result closure; additional per-instance discriminators for other rule families; verification-before-resolved; full rule-version lifecycle governance. No source outage is treated as proof that a target condition has disappeared.
+## 16. Observation TTL and conservative freshness update (2026-12-30)
+
+- Observation store APIs now accept an explicit source-provided TTL in seconds. Non-finite and negative values are rejected; zero expires at observation time; missing TTL remains unknown.
+- Same-value refresh preserves an existing TTL if no replacement arrives; changed evidence does not inherit the previous value's TTL without a new TTL.
+- Finding list/detail APIs include per-evidence freshness, expires_at, and aggregate evidence_freshness. Unknown evidence is not presented as expired.
+- No finding state is changed by freshness evaluation. A timeout, missing source result or unpopulated TTL never resolves a finding.
+- Tests cover optional TTL and freshness boundaries alongside finding API output.
+
+Still open: wire actual TTL metadata from source adapters (DNS history currently stores RR TTL in its own table rather than the observation table); source completeness/negative-evidence contracts; event-time snapshots of TTL metadata; automated stale/expiry and resolution policy. This update deliberately does not claim automated finding closure.
