@@ -396,6 +396,11 @@ def save(c, events):
                 "metadata_updated": True,
             })
             continue
+        # NO_SPF/NO_DMARC recurrence requires a fresh, complete per-policy
+        # resolver evaluation and a registered source-evaluation proof. Do not
+        # reopen an automatically resolved row from diff evidence alone.
+        if current_state == "resolved" and kind in {"NO_SPF", "NO_DMARC"}:
+            continue
         reopening = current_state in {"resolved", "baseline"}
 
         next_state = "open" if reopening else current_state
