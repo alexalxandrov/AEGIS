@@ -324,6 +324,33 @@ class AssetLifecycleTests(unittest.TestCase):
             1,
         )
 
+    def test_as_of_asset_nodes_do_not_leak_future_scope_or_last_seen(self):
+        asset_id, _ = store.upsert_asset(
+            self.connection, 1, "domain", "scope-history.example",
+            observed_at=100,
+        )
+        with patch("aegis.scope.time.time", return_value=200):
+            scope.set_scope(
+                self.connection, asset_id, scope.VERIFIED,
+                method="operator", note="verified in temporal fixture",
+            )
+        store.upsert_asset(
+            self.connection, 1, "domain", "scope-history.example",
+            observed_at=300,
+        )
+
+        history = graph.Graph(self.connection)
+        before_scope_change = history.assets_at(150, org_id=1)[0]
+        after_scope_change = history.assets_at(250, org_id=1)[0]
+        after_positive_observation = history.assets_at(350, org_id=1)[0]
+
+        self.assertEqual(before_scope_change["scope"], scope.CANDIDATE)
+        self.assertEqual(before_scope_change["last_seen"], 100)
+        self.assertEqual(after_scope_change["scope"], scope.VERIFIED)
+        self.assertEqual(after_scope_change["last_seen"], 100)
+        self.assertEqual(after_positive_observation["scope"], scope.VERIFIED)
+        self.assertEqual(after_positive_observation["last_seen"], 300)
+
     def test_operator_retirement_is_distinct_from_disappearance(self):
         asset_id, _ = store.upsert_asset(
             self.connection, 1, "domain", "retired.example", observed_at=100
