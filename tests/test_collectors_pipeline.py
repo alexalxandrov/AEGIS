@@ -183,10 +183,13 @@ class PassiveCollectorPipelineTests(unittest.TestCase):
         resolvers = ("1.1.1.1", "8.8.8.8")
         with patch("aegis.collectors.config.DNS_RESOLVERS", resolvers), patch(
             "aegis.collectors.dns_tentacle.resolve",
-            return_value={"values": ["192.0.2.20"], "errors": {}},
+            return_value={"values": ["192.0.2.20"], "ttl": 45, "errors": {}},
         ) as resolve:
-            collectors.dns_records("example.com")
+            records = collectors.dns_records("example.com")
         self.assertEqual(resolve.call_args_list[0].args, ("example.com", "A", resolvers))
+        a_records = [item for item in records if item["key"] == "dns_a"]
+        self.assertTrue(a_records)
+        self.assertTrue(all(item["ttl"] == 45 for item in a_records))
 
     def test_dns_records_distinguishes_no_answer_from_transport_failure(self):
         with patch("aegis.collectors.dns_tentacle.resolve", return_value={
@@ -433,7 +436,7 @@ class PassiveCollectorPipelineTests(unittest.TestCase):
 
     def test_aaaa_records_create_ipv6_assets_and_edges(self):
         with patch("aegis.collectors.dns_tentacle.resolve", return_value={
-            "values": ["2001:db8::10"]
+            "values": ["2001:db8::10"], "ttl": 75
         }):
             items = __import__("aegis.collectors", fromlist=["dns_records"]).dns_records("example.com")
         aaaa = [item for item in items if item.get("key") == "dns_aaaa"]
@@ -460,6 +463,13 @@ class PassiveCollectorPipelineTests(unittest.TestCase):
             "SELECT 1 FROM edge WHERE src=? AND dst=? AND rel='resolves_to'",
             (asset_id, ip["id"]),
         ).fetchone())
+        evidence = self.connection.execute(
+            """SELECT ttl FROM observation
+               WHERE asset_id=? AND source='dns_AAAA' AND key='2001:db8::10'""",
+            (asset_id,),
+        ).fetchone()
+        self.assertIsNotNone(evidence)
+        self.assertEqual(evidence["ttl"], 75)
 
 
     def test_dns_brute_is_only_run_when_explicitly_selected(self):
