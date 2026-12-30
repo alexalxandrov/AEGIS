@@ -365,9 +365,17 @@ def _ensure_finding_history(conn: sqlite3.Connection) -> None:
             obs_ids TEXT NOT NULL DEFAULT '[]',
             actor TEXT,
             note TEXT,
-            history_precision TEXT NOT NULL DEFAULT 'event_timestamps'
+            history_precision TEXT NOT NULL DEFAULT 'event_timestamps',
+            identity_key TEXT,
+            rule_version TEXT NOT NULL DEFAULT '1',
+            occurrence_count INTEGER NOT NULL DEFAULT 1
         )"""
     )
+    _add_columns(conn, "finding_event", {
+        "identity_key": "TEXT",
+        "rule_version": "TEXT NOT NULL DEFAULT '1'",
+        "occurrence_count": "INTEGER NOT NULL DEFAULT 1",
+    })
     conn.execute(
         """CREATE INDEX IF NOT EXISTS ix_finding_event_timeline
            ON finding_event(finding_id,observed_at,id)"""
@@ -397,13 +405,16 @@ def _ensure_finding_history(conn: sqlite3.Connection) -> None:
            BEGIN
                INSERT INTO finding_event(
                    finding_id,observed_at,event_type,previous_state,new_state,
-                   obs_ids,actor,note,history_precision
+                   obs_ids,actor,note,history_precision,identity_key,
+                   rule_version,occurrence_count
                ) VALUES(
                    NEW.id,
                    ((julianday('now') - 2440587.5) * 86400.0),
                    'created',NULL,COALESCE(NEW.state,'open'),
                    COALESCE(NEW.obs_ids,'[]'),'application',NEW.note,
-                   'event_timestamps'
+                   'event_timestamps',NEW.identity_key,
+                   COALESCE(NEW.rule_version,'1'),
+                   COALESCE(NEW.occurrence_count,1)
                );
            END"""
     )
@@ -416,7 +427,8 @@ def _ensure_finding_history(conn: sqlite3.Connection) -> None:
            BEGIN
                INSERT INTO finding_event(
                    finding_id,observed_at,event_type,previous_state,new_state,
-                   obs_ids,actor,note,history_precision
+                   obs_ids,actor,note,history_precision,identity_key,
+                   rule_version,occurrence_count
                ) VALUES(
                    NEW.id,
                    ((julianday('now') - 2440587.5) * 86400.0),
@@ -430,7 +442,9 @@ def _ensure_finding_history(conn: sqlite3.Connection) -> None:
                        ELSE 'note_updated'
                    END,
                    OLD.state,NEW.state,COALESCE(NEW.obs_ids,'[]'),
-                   'application',NEW.note,'event_timestamps'
+                   'application',NEW.note,'event_timestamps',
+                   NEW.identity_key,COALESCE(NEW.rule_version,'1'),
+                   COALESCE(NEW.occurrence_count,1)
                );
            END"""
     )
