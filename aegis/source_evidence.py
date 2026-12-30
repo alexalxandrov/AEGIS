@@ -86,13 +86,30 @@ def record_source_evaluation(
         if not _source_declares_authoritative_absence(conn, source_name):
             raise ValueError("source registry does not declare authoritative absence")
     run = conn.execute(
-        "SELECT org_id,status,started,finished FROM scan_run WHERE id=?",
+        "SELECT org_id,status,started,finished,sources_json FROM scan_run WHERE id=?",
         (run_id,),
     ).fetchone()
     if run is None:
         raise ValueError("scan run does not exist")
     if absence_authoritative and run["status"] != "done":
         raise ValueError("authoritative absence requires a globally completed scan run")
+    try:
+        selected_sources = json.loads(run["sources_json"] or "[]")
+    except (TypeError, ValueError, json.JSONDecodeError):
+        selected_sources = []
+    if source_name not in {
+        str(value).strip().lower() for value in selected_sources
+        if isinstance(value, str)
+    }:
+        raise ValueError("source was not selected for this scan run")
+    source_task = conn.execute(
+        "SELECT status,started,finished FROM scan_task WHERE run_id=? AND source=?",
+        (run_id, source_name),
+    ).fetchone()
+    if source_task is None:
+        raise ValueError("source task does not exist for this scan run")
+    if str(source_task["status"] or "").lower() != status_value:
+        raise ValueError("source evaluation status must match the persisted scan_task status")
     placeholders = ",".join("?" for _ in ids)
     asset_count = conn.execute(
         f"SELECT COUNT(*) FROM asset WHERE org_id=? AND id IN ({placeholders})",
