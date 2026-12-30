@@ -636,3 +636,57 @@ def test_dns_ptr_and_network_scan_use_distinct_exact_evaluation_datasets():
         assert scan_entry["absence_authoritative"] == 0
     finally:
         connection.close()
+
+
+def test_active_domain_datasets_keep_source_task_identity_and_separate_keys():
+    connection, org_id, first_asset, _ = _fixture()
+    try:
+        source_names = ["network_scan", "http_tls", "crawler", "dns_brute"]
+        now = time.time()
+        run_id = int(connection.execute(
+            """INSERT INTO scan_run(
+                   org_id,mode,status,sources_json,created,started,finished
+               ) VALUES(?,'active','done',?,?,?,?)""",
+            (org_id, json.dumps(source_names), now - 30, now - 30, now),
+        ).lastrowid)
+        for source_name in source_names:
+            connection.execute(
+                """INSERT INTO scan_task(run_id,source,status,started,finished)
+                   VALUES(?,?,'done',?,?)""",
+                (run_id, source_name, now - 30, now),
+            )
+        connection.commit()
+
+        result = jobs._record_source_evaluations(
+            connection,
+            run_id,
+            {
+                "network_scan_domain": [first_asset],
+                "http_tls": [first_asset],
+                "crawler": [first_asset],
+                "dns_brute": [first_asset],
+            },
+        )
+        assert result["errors"] == []
+        assert len(result["recorded"]) == 4
+        rows = connection.execute(
+            """SELECT source,dataset_key,asset_ids_json,status,
+                      coverage_complete,absence_authoritative
+               FROM source_evaluation WHERE run_id=? ORDER BY dataset_key""",
+            (run_id,),
+        ).fetchall()
+        actual = {
+            (row["source"], row["dataset_key"], tuple(json.loads(row["asset_ids_json"])))
+            for row in rows
+        }
+        assert actual == {
+            ("network_scan", "domain_network_scan", (first_asset,)),
+            ("http_tls", "domain_http_tls", (first_asset,)),
+            ("crawler", "domain_crawl_metadata", (first_asset,)),
+            ("dns_brute", "domain_subdomain_brute", (first_asset,)),
+        }
+        assert all(row["status"] == "done" for row in rows)
+        assert all(row["coverage_complete"] == 0 for row in rows)
+        assert all(row["absence_authoritative"] == 0 for row in rows)
+    finally:
+        connection.close()
