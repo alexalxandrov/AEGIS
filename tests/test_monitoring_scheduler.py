@@ -7,13 +7,14 @@ import socket
 import ssl
 import tempfile
 import threading
+import time
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 from fastapi.testclient import TestClient
 
-from aegis import config, db, jobs, runner, scope
+from aegis import config, db, graph, jobs, runner, scope, store
 from aegis.api.app import create_app
 
 
@@ -222,6 +223,61 @@ def test_monitoring_schedule_api_enforces_scope_and_supports_crud():
                 assert client.get(
                     f"/api/orgs/{org_id}/monitoring-schedules"
                 ).json() == []
+    finally:
+        config.DB_PATH = old_db_path
+        config.DATA_DIR = old_data_dir
+
+
+def test_graph_at_api_uses_asset_lifecycle_events_not_current_inventory():
+    old_db_path, old_data_dir = config.DB_PATH, config.DATA_DIR
+    try:
+        with tempfile.TemporaryDirectory(prefix="aegis-graph-at-api-") as tmp, patch.dict(
+            os.environ, {"AEGIS_DATA": tmp}
+        ):
+            config.DATA_DIR = Path(tmp)
+            config.DB_PATH = Path(tmp) / "aegis.db"
+            with TestClient(create_app()) as client:
+                org = client.post("/api/orgs", json={"name": "Temporal graph API"})
+                assert org.status_code == 201
+                org_id = org.json()["id"]
+                seed = client.post(
+                    f"/api/orgs/{org_id}/seeds",
+                    json={"kind": "domain", "value": "temporal.example"},
+                )
+                assert seed.status_code == 201
+                asset_id = seed.json()["asset_id"]
+
+                connection = db.connect(config.DB_PATH)
+                try:
+                    asset = connection.execute(
+                        "SELECT first_seen FROM asset WHERE id=?", (asset_id,)
+                    ).fetchone()
+                    created_at = float(asset["first_seen"])
+                    assert graph.Graph(connection).assets_at(
+                        created_at + 1, org_id=org_id
+                    )
+                    assert store.mark_asset_disappeared(
+                        connection, asset_id,
+                        reason="authoritative fixture disappearance",
+                        observed_at=created_at + 10,
+                    )
+                    connection.commit()
+                finally:
+                    connection.close()
+
+                before = client.get(
+                    f"/api/orgs/{org_id}/graph/at",
+                    params={"at": created_at + 5},
+                )
+                after = client.get(
+                    f"/api/orgs/{org_id}/graph/at",
+                    params={"at": created_at + 10},
+                )
+                assert before.status_code == 200
+                assert after.status_code == 200
+                assert [node["id"] for node in before.json()["nodes"]] == [asset_id]
+                assert after.json()["nodes"] == []
+                assert before.json()["history_precision"] == "contains_legacy_backfill"
     finally:
         config.DB_PATH = old_db_path
         config.DATA_DIR = old_data_dir
