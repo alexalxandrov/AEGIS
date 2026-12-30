@@ -480,11 +480,13 @@ A SQLite append-only `finding_event` timeline records changes to finding records
 
 ### Remaining Stage 07 work
 
-- Finding identity, recurrence semantics, stale/expiry, and rule-versioned provenance are still not formalized.
-- The timeline now snapshots finding severity/text/rule version at each mutation. It does not yet enforce a transition state machine or verification-before-resolved policy.
-- False-positive/suppression policy and source-error classification remain separate open work. No source failure is turned into a target finding by this change.
+- The remaining stale/expiry model is deliberately split: TTL freshness is read-only; manual passive revalidation can be requested from a finding, but time passing never resolves it.
+- Generic source-authoritative resolution remains limited to the DNS A/AAAA RRset contracts. Other DNS RRsets, CT, TLS/services, vulnerability intelligence, feeds and other adapters still need exact per-asset positive/negative completeness contracts before they may close findings.
+- The revalidation endpoint starts passive sources only, scopes the scan to the finding's exact asset, rejects incomplete/foreign evidence references, reports unsupported/active-only sources, and deduplicates queued/running runs. Active probes remain an explicit operator scan workflow.
+- A general stale state transition, automated retry cadence and disappeared-evidence/authoritative-negative regression model for the remaining datasets are not implemented.
+- The API still permits manual `resolved`; verification-before-resolved policy is not enforced. Legacy audit snapshots do not reconstruct pre-migration transitions.
 
-This is an audit-history increment, not full Stage 07 acceptance.
+Stage 07 remains PARTIAL; the manual revalidation action is an operator-assisted refresh path, not generic automatic closure.
 
 ## Finding identity, recurrence and suppression (2026-12-30; branch `aegis/finding-lifecycle-history`)
 
@@ -613,3 +615,15 @@ The DNS source evaluates A and AAAA as separate exact per-domain RRsets.
 - Regression tests cover independent A/AAAA runner execution and scopes, IPv6 positive/negative resolver consensus, AAAA closure/reopen, cache/failed-result denial and stale evaluation replay.
 
 Only A and AAAA have authoritative DNS lifecycle policies. Other DNS RRsets and non-DNS sources remain non-authoritative until their per-dataset completeness/proof contracts are implemented.
+
+## Manual passive finding revalidation (2026-12-30; branch `aegis/finding-lifecycle-history`)
+
+- `POST /api/findings/{finding_id}/revalidate` creates a passive scan tied to one finding and one exact asset ID.
+- Only open/baseline findings with complete, valid observation references belonging to that asset are eligible. Foreign IDs, invalid refs, truncated/incomplete evidence and empty source sets are rejected.
+- Evidence source names are mapped through an explicit passive adapter allowlist. Domain/IP-incompatible adapters and unknown sources are reported as unsupported. The endpoint never promotes an unsupported source to active mode.
+- The scan payload carries `revalidation_finding_id`; queued/running requests for the same finding are reused. `BEGIN IMMEDIATE` serializes the deduplication check and queue insertion to avoid concurrent duplicate requests.
+- The finding detail UI exposes a “Queue passive revalidation” action for eligible workflow states when evidence is not fully current. It reports the run ID, selected passive sources and unsupported sources.
+- TTL expiry remains a freshness/revalidation signal only. The action does not mutate finding state; only a registered source-specific authoritative proof policy (currently exact DNS A/AAAA) may close a finding.
+- Tests cover exact asset scoping, passive-only source selection, active-only rejection, duplicate request reuse, closed/suppressed state rejection and foreign-evidence rejection.
+
+This adds an operator-assisted refresh path; it does not implement generic stale-state automation or broaden authoritative closure beyond the DNS A/AAAA contracts.
