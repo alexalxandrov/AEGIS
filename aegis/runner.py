@@ -25,6 +25,7 @@ import logging
 import os
 import re
 import sqlite3
+from threading import get_ident
 from typing import Callable, Dict, List, Tuple
 import json
 import time
@@ -56,7 +57,7 @@ logger = logging.getLogger("aegis.runner")
 # ``_email_cache`` remains a simple key/value map.
 # ---------------------------------------------------------------------------
 _dns_cache: Dict[Tuple[str, str, Tuple[str, ...]], Tuple[dict, float]] = {}
-_dns_cache_metadata: Dict[Tuple[str, str, Tuple[str, ...]], dict] = {}
+_dns_cache_metadata: Dict[Tuple[Tuple[str, str, Tuple[str, ...]], int], dict] = {}
 _email_cache: Dict[str, List[dict]] = {}
 
 # Global resolver instance that provides a TTL.  We pull the value from the
@@ -150,7 +151,7 @@ def cached_dns(name: str, rtype: str, resolvers: Tuple[str, ...]) -> dict:
         # Default TTL from config or 300 seconds if unavailable
         ttl = getattr(_dns_resolver, "ttl", 300)
         if now - ts < ttl:
-            _dns_cache_metadata[key] = {
+            _dns_cache_metadata[(key, get_ident())] = {
                 "cache_hit": True,
                 "cache_age_seconds": max(0.0, now - ts),
                 "observed_at": ts,
@@ -165,7 +166,7 @@ def cached_dns(name: str, rtype: str, resolvers: Tuple[str, ...]) -> dict:
         str(error).lower() not in {"no_answer", "nxdomain"}
         for error in (errors or {}).values()
     )
-    _dns_cache_metadata[key] = {
+    _dns_cache_metadata[(key, get_ident())] = {
         "cache_hit": False,
         "cache_age_seconds": 0.0,
         "observed_at": now,
@@ -182,7 +183,7 @@ def _dns_cache_info(name: str, rtype: str, resolvers: Tuple[str, ...]) -> dict:
     normalized_resolvers = tuple(resolvers or getattr(config, "DNS_RESOLVERS", ()))
     key = (name, rtype, normalized_resolvers)
     return dict(
-        _dns_cache_metadata.get(key)
+        _dns_cache_metadata.get((key, get_ident()))
         or {"cache_hit": True, "cache_age_seconds": None, "observed_at": None}
     )
 
