@@ -403,3 +403,13 @@ Remaining work is a trustworthy per-record completeness and negative-proof contr
 - Tests cover extraction, conservative unknown handling and end-to-end observation persistence.
 
 Email-policy source evaluation remains execution-only and non-authoritative. The configured DKIM selector list is bounded, so absence from that list is not complete proof that the domain has no DKIM policy; TTL metadata does not change that proof boundary.
+## 32. Email-policy consensus snapshots (2026-12-30)
+
+- SPF and DMARC policy checks now require complete agreement from the configured DNS resolvers before returning either a positive policy value or `status=missing`.
+- Any resolver disagreement, absent response, timeout or partial positive response is reported as `unknown`; one resolver seeing a policy is not enough to promote the policy to a verified result.
+- Resolver result metadata is preserved as per-asset SPF/DMARC evaluations in the exact `domain_email_policy` source-evaluation row, alongside the matching domain asset ID set.
+- This evaluation is audit-only: the overall source-evaluation remains `coverage_complete=false` and `absence_authoritative=false`. No `NO_SPF` or `NO_DMARC` finding is auto-resolved from these snapshots.
+- Positive SPF/DMARC/DKIM TTL values continue to use actual TXT RRset TTLs. No negative TTL is guessed. DKIM selector enumeration remains bounded and is not a completeness proof.
+- Tests cover resolver agreement/disagreement, missing-vs-unknown classification, TXT TTL extraction, per-asset runner propagation and durable source-evaluation detail preservation.
+
+Remaining: formalize an exact dataset and lifecycle contract for `NO_SPF`/`NO_DMARC` before any automatic resolution; build a complete DKIM selector/negative-proof strategy or keep DKIM non-authoritative. Current snapshots are evidence-quality diagnostics, not closure authority.
