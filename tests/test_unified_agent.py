@@ -178,7 +178,7 @@ def test_unified_agent_fails_closed_for_free_form_final_text():
         "Summarize assets", "The organization has no vulnerabilities."
     )
 
-    assert "не прошёл проверку формата доказательств" in answer
+    assert "ни одно утверждение не прошло" in answer
     saved = engine.db.execute("SELECT * FROM ai_analysis").fetchone()
     assert saved is not None
     assert json.loads(saved["cites_json"]) == []

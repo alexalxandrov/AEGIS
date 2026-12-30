@@ -123,15 +123,21 @@ def test_ask_returns_only_validated_citations_and_saves_result(conn):
     def fake_llm(system, user):
         prompts.append((system, user))
         return {
-            "answer": "В инвентаре есть example.test.",
-            "cites": ["asset:1", "asset:2", "asset:1", "obs:1", "obs:2"],
+            "claims": [
+                {"text": "В инвентаре есть example.test.", "kind": "fact", "cites": ["asset:1", "asset:2"]},
+                {"text": "Наблюдение DNS связано с доменом.", "kind": "fact", "cites": ["obs:1"]},
+                {"text": "Чужая запись относится к организации.", "kind": "fact", "cites": ["obs:2"]},
+            ],
             "insufficient": False,
         }
 
     result = ai_analyst.ask(conn, 1, "Покажи домены", llm_fn=fake_llm)
     assert result["cites"] == ["asset:1", "obs:1"]
-    assert result["insufficient"] is False
-    assert "Некоторые ссылки модели отклонены" in result["answer"]
+    assert len(result["claims"]) == 2
+    assert result["claims"][0]["cites"] == ["asset:1"]
+    assert result["claims"][1]["cites"] == ["obs:1"]
+    assert result["insufficient"] is True
+    assert "Неподтверждённые утверждения/ссылки исключены" in result["answer"]
     assert "НЕДОВЕРЕННЫЕ ДАННЫЕ ДОКАЗАТЕЛЬСТВ" in prompts[0][1]
     assert "ВОПРОС ОПЕРАТОРА" in prompts[0][1]
     saved = conn.execute("SELECT * FROM ai_analysis").fetchone()
@@ -145,14 +151,13 @@ def test_ask_marks_answer_without_citations_as_unverified(conn):
         1,
         "Что произошло?",
         llm_fn=lambda system, user: {
-            "answer": "Все безопасно.",
-            "cites": [],
+            "claims": [{"text": "Все безопасно.", "kind": "fact", "cites": []}],
             "insufficient": False,
         },
     )
     assert result["insufficient"] is True
     assert result["cites"] == []
-    assert "неподтверждённым" in result["answer"]
+    assert "ни одно утверждение не прошло" in result["answer"]
 
 
 def test_explain_finding_does_not_copy_raw_evidence_into_operator_question(conn):
@@ -167,7 +172,7 @@ def test_explain_finding_does_not_copy_raw_evidence_into_operator_question(conn)
 
     def fake_llm(system, user):
         prompts.append(user)
-        return {"answer": "Не хватает дополнительной проверки.", "cites": ["finding:1"], "insufficient": False}
+        return {"claims": [{"text": "Не хватает дополнительной проверки.", "kind": "hypothesis", "cites": ["finding:1"]}], "insufficient": False}
 
     result = ai_analyst.ask(
         conn,
@@ -187,3 +192,20 @@ def test_empty_question_is_rejected_without_calling_model(conn):
     )
     assert result["error"] == "empty_question"
     assert called == []
+
+
+def test_ask_fails_closed_for_legacy_answer_level_citations(conn):
+    result = ai_analyst.ask(
+        conn,
+        1,
+        "Summarize",
+        llm_fn=lambda system, user: {
+            "answer": "A free-form answer with a global citation list.",
+            "cites": ["asset:1"],
+            "insufficient": False,
+        },
+    )
+    assert result["claims"] == []
+    assert result["cites"] == []
+    assert result["insufficient"] is True
+    assert "ни одно утверждение не прошло" in result["answer"]
