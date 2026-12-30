@@ -71,13 +71,29 @@ def test_only_complete_authoritative_asset_scoped_result_can_support_absence():
             status="done",
             coverage_complete=True,
             absence_authoritative=True,
-            details={"answers": 0, "resolver_errors": []},
+            details={
+                "asset_results": {
+                    str(first_asset): {
+                        "outcome": "negative",
+                        "coverage_complete": True,
+                        "negative_proof": "nxdomain_consensus",
+                    }
+                },
+                "resolver_errors": [],
+            },
         )
         run_detail = jobs.get_run(connection, run_id)
         assert len(run_detail["source_evaluations"]) == 1
         assert run_detail["source_evaluations"][0]["asset_ids"] == [first_asset]
         assert run_detail["source_evaluations"][0]["details"] == {
-            "answers": 0, "resolver_errors": []
+            "asset_results": {
+                str(first_asset): {
+                    "outcome": "negative",
+                    "coverage_complete": True,
+                    "negative_proof": "nxdomain_consensus",
+                }
+            },
+            "resolver_errors": [],
         }
         assert run_detail["source_evaluations"][0]["absence_authoritative"] is True
         result = evaluate_absence_authority(
@@ -110,6 +126,127 @@ def test_only_complete_authoritative_asset_scoped_result_can_support_absence():
         )
         assert wrong_asset["authorized"] is False
         assert wrong_dataset["authorized"] is False
+    finally:
+        connection.close()
+
+
+def test_authority_does_not_follow_from_coverage_without_per_asset_negative_proof():
+    connection, org_id, first_asset, second_asset = _fixture()
+    try:
+        run_id = _run(connection, org_id, status="done")
+        with pytest.raises(ValueError, match="per-asset result details"):
+            record_source_evaluation(
+                connection,
+                run_id=run_id,
+                source="trusted_dns",
+                dataset_key="dns_A",
+                asset_ids=[first_asset],
+                status="done",
+                coverage_complete=True,
+                absence_authoritative=True,
+            )
+        with pytest.raises(ValueError, match="exactly the evaluated asset set"):
+            record_source_evaluation(
+                connection,
+                run_id=run_id,
+                source="trusted_dns",
+                dataset_key="dns_A",
+                asset_ids=[first_asset, second_asset],
+                status="done",
+                coverage_complete=True,
+                absence_authoritative=True,
+                details={
+                    "asset_results": {
+                        str(first_asset): {
+                            "outcome": "negative",
+                            "coverage_complete": True,
+                            "negative_proof": "nxdomain_consensus",
+                        }
+                    }
+                },
+            )
+        with pytest.raises(ValueError, match="negative_proof"):
+            record_source_evaluation(
+                connection,
+                run_id=run_id,
+                source="trusted_dns",
+                dataset_key="dns_A",
+                asset_ids=[first_asset],
+                status="done",
+                coverage_complete=True,
+                absence_authoritative=True,
+                details={
+                    "asset_results": {
+                        str(first_asset): {
+                            "outcome": "negative",
+                            "coverage_complete": True,
+                        }
+                    }
+                },
+            )
+    finally:
+        connection.close()
+
+
+def test_positive_or_incomplete_per_asset_result_never_authorizes_absence():
+    connection, org_id, first_asset, _ = _fixture()
+    try:
+        positive_run = _run(connection, org_id, status="done")
+        record_source_evaluation(
+            connection,
+            run_id=positive_run,
+            source="trusted_dns",
+            dataset_key="dns_A",
+            asset_ids=[first_asset],
+            status="done",
+            coverage_complete=True,
+            absence_authoritative=True,
+            details={
+                "asset_results": {
+                    str(first_asset): {
+                        "outcome": "positive",
+                        "coverage_complete": True,
+                    }
+                }
+            },
+        )
+        positive = evaluate_absence_authority(
+            connection,
+            asset_id=first_asset,
+            source="trusted_dns",
+            dataset_key="dns_A",
+        )
+        assert positive["authorized"] is False
+        assert positive["reason"].startswith("source returned a positive result")
+
+        later_run = _run(connection, org_id, status="done")
+        record_source_evaluation(
+            connection,
+            run_id=later_run,
+            source="trusted_dns",
+            dataset_key="dns_A",
+            asset_ids=[first_asset],
+            status="done",
+            coverage_complete=True,
+            absence_authoritative=True,
+            details={
+                "asset_results": {
+                    str(first_asset): {
+                        "outcome": "negative",
+                        "coverage_complete": False,
+                        "negative_proof": "nxdomain_consensus",
+                    }
+                }
+            },
+        )
+        incomplete = evaluate_absence_authority(
+            connection,
+            asset_id=first_asset,
+            source="trusted_dns",
+            dataset_key="dns_A",
+        )
+        assert incomplete["authorized"] is False
+        assert incomplete["reason"] == "per-asset result did not certify complete coverage"
     finally:
         connection.close()
 
@@ -235,6 +372,15 @@ def test_newer_incomplete_result_supersedes_older_authoritative_result():
             status="done",
             coverage_complete=True,
             absence_authoritative=True,
+            details={
+                "asset_results": {
+                    str(first_asset): {
+                        "outcome": "negative",
+                        "coverage_complete": True,
+                        "negative_proof": "nodata_consensus",
+                    }
+                }
+            },
         )
         assert source_result_authorizes_absence(
             connection,
