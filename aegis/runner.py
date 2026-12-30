@@ -115,11 +115,11 @@ def _insert_asset(
 
 def _observe(
     conn: sqlite3.Connection, asset_id: int, name: str, key: str,
-    value: str, allow_empty: bool = True,
+    value: str, allow_empty: bool = True, *, ttl: float | None = None,
 ) -> bool:
-    """Record a value only when it changes; identical polls refresh last_confirmed."""
+    """Record a value only when it changes; TTL is explicitly supplied in seconds."""
     changed = store.observe(
-        conn, asset_id, name, key, value, allow_empty=allow_empty
+        conn, asset_id, name, key, value, allow_empty=allow_empty, ttl=ttl
     )
     conn.commit()
     return changed
