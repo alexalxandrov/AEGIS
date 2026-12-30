@@ -1,0 +1,325 @@
+import json
+import sqlite3
+import time
+
+import pytest
+
+from aegis import db, store
+from aegis.source_evidence import (
+    evaluate_absence_authority,
+    record_source_evaluation,
+    source_result_authorizes_absence,
+)
+
+
+def _fixture():
+    connection = db.connect(":memory:")
+    connection.execute("INSERT INTO organization(name) VALUES('source-evidence')")
+    org_id = connection.execute(
+        "SELECT id FROM organization WHERE name='source-evidence'"
+    ).fetchone()["id"]
+    first_asset, _ = store.upsert_asset(
+        connection, org_id, "domain", "authoritative.example"
+    )
+    second_asset, _ = store.upsert_asset(
+        connection, org_id, "domain", "different.example"
+    )
+    connection.execute(
+        """INSERT INTO source_registry(name,meta_json)
+           VALUES('trusted_dns','{"absence_authoritative":true}')"""
+    )
+    connection.execute(
+        """INSERT INTO source_registry(name,meta_json)
+           VALUES('ordinary_feed','{"absence_authoritative":false}')"""
+    )
+    connection.commit()
+    return connection, org_id, first_asset, second_asset
+
+
+def _run(connection, org_id, status="done"):
+    now = time.time()
+    cursor = connection.execute(
+        """INSERT INTO scan_run(
+               org_id,mode,status,created,started,finished
+           ) VALUES(?,'passive',?,?,?,?)""",
+        (org_id, status, now - 30, now - 30, now),
+    )
+    return int(cursor.lastrowid)
+
+
+def test_only_complete_authoritative_asset_scoped_result_can_support_absence():
+    connection, org_id, first_asset, second_asset = _fixture()
+    try:
+        run_id = _run(connection, org_id, status="done")
+        evaluation_id = record_source_evaluation(
+            connection,
+            run_id=run_id,
+            source="trusted_dns",
+            dataset_key="dns_A",
+            asset_ids=[first_asset],
+            status="done",
+            coverage_complete=True,
+            absence_authoritative=True,
+            details={"answers": 0, "resolver_errors": []},
+        )
+        result = evaluate_absence_authority(
+            connection,
+            asset_id=first_asset,
+            source="trusted_dns",
+            dataset_key="dns_A",
+        )
+        assert result["authorized"] is True
+        assert result["evaluation_id"] == evaluation_id
+        assert result["run_id"] == run_id
+        assert source_result_authorizes_absence(
+            connection,
+            asset_id=first_asset,
+            source="trusted_dns",
+            dataset_key="dns_A",
+        )
+
+        wrong_asset = evaluate_absence_authority(
+            connection,
+            asset_id=second_asset,
+            source="trusted_dns",
+            dataset_key="dns_A",
+        )
+        wrong_dataset = evaluate_absence_authority(
+            connection,
+            asset_id=first_asset,
+            source="trusted_dns",
+            dataset_key="dns_AAAA",
+        )
+        assert wrong_asset["authorized"] is False
+        assert wrong_dataset["authorized"] is False
+    finally:
+        connection.close()
+
+
+def test_authority_requires_explicit_source_registry_opt_in():
+    connection, org_id, first_asset, _ = _fixture()
+    try:
+        run_id = _run(connection, org_id, status="done")
+        with pytest.raises(ValueError, match="does not declare authoritative absence"):
+            record_source_evaluation(
+                connection,
+                run_id=run_id,
+                source="ordinary_feed",
+                dataset_key="feed-vulnerability",
+                asset_ids=[first_asset],
+                status="done",
+                coverage_complete=True,
+                absence_authoritative=True,
+            )
+        evaluation_id = record_source_evaluation(
+            connection,
+            run_id=run_id,
+            source="ordinary_feed",
+            dataset_key="feed-vulnerability",
+            asset_ids=[first_asset],
+            status="done",
+            coverage_complete=True,
+            absence_authoritative=False,
+        )
+        result = evaluate_absence_authority(
+            connection,
+            asset_id=first_asset,
+            source="ordinary_feed",
+            dataset_key="feed-vulnerability",
+        )
+        assert result["evaluation_id"] == evaluation_id
+        assert result["authorized"] is False
+        assert result["reason"] == "source result is not marked authoritative"
+    finally:
+        connection.close()
+
+
+def test_partial_or_failed_source_and_partial_scan_never_authorize_absence():
+    connection, org_id, first_asset, _ = _fixture()
+    try:
+        partial_run = _run(connection, org_id, status="done")
+        record_source_evaluation(
+            connection,
+            run_id=partial_run,
+            source="trusted_dns",
+            dataset_key="dns_A",
+            asset_ids=[first_asset],
+            status="partial",
+            coverage_complete=False,
+            absence_authoritative=False,
+            details={"errors": ["resolver timeout"]},
+        )
+        partial_result = evaluate_absence_authority(
+            connection,
+            asset_id=first_asset,
+            source="trusted_dns",
+            dataset_key="dns_A",
+        )
+        assert partial_result["authorized"] is False
+        assert partial_result["reason"] == "source evaluation did not finish successfully"
+
+        failed_run = _run(connection, org_id, status="partial")
+        with pytest.raises(ValueError, match="globally completed scan run"):
+            record_source_evaluation(
+                connection,
+                run_id=failed_run,
+                source="trusted_dns",
+                dataset_key="dns_AAAA",
+                asset_ids=[first_asset],
+                status="done",
+                coverage_complete=True,
+                absence_authoritative=True,
+            )
+        record_source_evaluation(
+            connection,
+            run_id=failed_run,
+            source="trusted_dns",
+            dataset_key="dns_AAAA",
+            asset_ids=[first_asset],
+            status="done",
+            coverage_complete=True,
+            absence_authoritative=False,
+        )
+        global_partial = evaluate_absence_authority(
+            connection,
+            asset_id=first_asset,
+            source="trusted_dns",
+            dataset_key="dns_AAAA",
+        )
+        assert global_partial["authorized"] is False
+        assert global_partial["reason"] == "scan run is not globally complete"
+    finally:
+        connection.close()
+
+
+def test_newer_incomplete_result_supersedes_older_authoritative_result():
+    connection, org_id, first_asset, _ = _fixture()
+    try:
+        successful_run = _run(connection, org_id, status="done")
+        record_source_evaluation(
+            connection,
+            run_id=successful_run,
+            source="trusted_dns",
+            dataset_key="dns_MX",
+            asset_ids=[first_asset],
+            status="done",
+            coverage_complete=True,
+            absence_authoritative=True,
+        )
+        assert source_result_authorizes_absence(
+            connection,
+            asset_id=first_asset,
+            source="trusted_dns",
+            dataset_key="dns_MX",
+        )
+
+        later_run = _run(connection, org_id, status="done")
+        record_source_evaluation(
+            connection,
+            run_id=later_run,
+            source="trusted_dns",
+            dataset_key="dns_MX",
+            asset_ids=[first_asset],
+            status="failed",
+            coverage_complete=False,
+            absence_authoritative=False,
+            details={"error": "timeout"},
+        )
+        result = evaluate_absence_authority(
+            connection,
+            asset_id=first_asset,
+            source="trusted_dns",
+            dataset_key="dns_MX",
+        )
+        assert result["authorized"] is False
+        assert result["run_id"] == later_run
+        assert result["reason"] == "source evaluation did not finish successfully"
+    finally:
+        connection.close()
+
+
+def test_source_evaluation_scope_and_audit_are_append_only():
+    connection, org_id, first_asset, second_asset = _fixture()
+    try:
+        run_id = _run(connection, org_id, status="done")
+        with pytest.raises(ValueError, match="unique"):
+            record_source_evaluation(
+                connection,
+                run_id=run_id,
+                source="trusted_dns",
+                dataset_key="dns_A",
+                asset_ids=[first_asset, first_asset],
+                status="done",
+                coverage_complete=True,
+            )
+        with pytest.raises(ValueError, match="belong"):
+            record_source_evaluation(
+                connection,
+                run_id=run_id,
+                source="trusted_dns",
+                dataset_key="dns_A",
+                asset_ids=[first_asset, 999999],
+                status="done",
+                coverage_complete=True,
+            )
+        record_source_evaluation(
+            connection,
+            run_id=run_id,
+            source="trusted_dns",
+            dataset_key="dns_A",
+            asset_ids=[first_asset, second_asset],
+            status="done",
+            coverage_complete=True,
+        )
+        row = connection.execute(
+            "SELECT id FROM source_evaluation WHERE run_id=?",
+            (run_id,),
+        ).fetchone()
+        with pytest.raises(sqlite3.IntegrityError, match="append-only"):
+            connection.execute(
+                "UPDATE source_evaluation SET status='failed' WHERE id=?",
+                (row["id"],),
+            )
+        with pytest.raises(sqlite3.IntegrityError, match="append-only"):
+            connection.execute(
+                "DELETE FROM source_evaluation WHERE id=?",
+                (row["id"],),
+            )
+    finally:
+        connection.close()
+
+
+def test_source_evaluation_rejects_invalid_scope_and_nonterminal_status():
+    connection, org_id, first_asset, _ = _fixture()
+    try:
+        run_id = _run(connection, org_id, status="done")
+        with pytest.raises(ValueError, match="positive integers"):
+            record_source_evaluation(
+                connection,
+                run_id=run_id,
+                source="trusted_dns",
+                dataset_key="dns_A",
+                asset_ids=[True],
+                status="done",
+            )
+        with pytest.raises(ValueError, match="terminal"):
+            record_source_evaluation(
+                connection,
+                run_id=run_id,
+                source="trusted_dns",
+                dataset_key="dns_A",
+                asset_ids=[first_asset],
+                status="running",
+            )
+        with pytest.raises(ValueError, match="complete done result"):
+            record_source_evaluation(
+                connection,
+                run_id=run_id,
+                source="trusted_dns",
+                dataset_key="dns_A",
+                asset_ids=[first_asset],
+                status="partial",
+                coverage_complete=True,
+            )
+    finally:
+        connection.close()
