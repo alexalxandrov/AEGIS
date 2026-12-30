@@ -256,3 +256,10 @@ Still open: exhaustive catalog coverage for all current and future finding produ
 - Source evaluation rows are immutable; scan detail includes parsed source_evaluations. The ledger does not modify findings.
 
 Still open: real adapters have not yet been wired to emit source_evaluation rows; no source currently receives automatic authority to assert absence. Source-specific completeness and negative-result semantics, freshness policy, disappeared-evidence fixtures and any future automatic stale/closure transition remain unimplemented. A source outage or incomplete run must never close a finding.
+
+## 19. Findings UI audit/freshness surfacing (2026-12-30)
+
+- Findings list now surfaces classification, aggregate evidence freshness, occurrence count and verified evidence source names.
+- Finding detail surfaces proof class, rule version, first/last seen, recurrence, observation source/key plus TTL/freshness and newest audit events.
+- Finding history supports descending cursor pagination for efficient latest-event display. Existing ascending cursor behavior remains available.
+- UI presentation is metadata only: it does not change finding state based on evidence expiry and does not treat unknown classification as fact.
