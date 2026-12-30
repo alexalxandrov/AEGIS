@@ -386,6 +386,68 @@ class AssetLifecycleTests(unittest.TestCase):
         self.assertIn("Operator confirmed", event["reason"])
         self.assertEqual(history.edges_at(150), [])
 
+    def test_temporal_graph_diff_merges_asset_and_edge_events_with_keyset_paging(self):
+        domain_id, _ = store.upsert_asset(
+            self.connection, 1, "domain", "diff.example", observed_at=100
+        )
+        ip_id, _ = store.upsert_asset(
+            self.connection, 1, "ip", "192.0.2.99", observed_at=100
+        )
+        store.edge(
+            self.connection, domain_id, ip_id, "resolves_to",
+            obs_ids=[41], observed_at=120,
+        )
+        self.connection.execute(
+            "INSERT INTO organization(name,created) VALUES('Other graph org',1)"
+        )
+        store.upsert_asset(
+            self.connection, 2, "domain", "foreign.example", observed_at=130
+        )
+        self.assertTrue(store.mark_asset_disappeared(
+            self.connection, domain_id,
+            reason="authoritative temporal diff fixture",
+            observed_at=200,
+        ))
+
+        history = graph.Graph(self.connection)
+        first = history.events_between(1, 99, 200, limit=2)
+        self.assertEqual(len(first["items"]), 2)
+        self.assertTrue(first["has_more"])
+        self.assertTrue(first["next_cursor"])
+
+        pages = [first]
+        while pages[-1]["has_more"]:
+            pages.append(history.events_between(
+                1, 99, 200, limit=2, cursor=pages[-1]["next_cursor"]
+            ))
+        items = [item for page in pages for item in page["items"]]
+        self.assertEqual(
+            [item["event_name"] for item in items],
+            ["created", "created", "edge_added", "disappeared", "edge_removed"],
+        )
+        self.assertEqual(
+            [(item["observed_at"], item["entity_type"], item["event_id"]) for item in items],
+            sorted(
+                (item["observed_at"], item["entity_type"], item["event_id"])
+                for item in items
+            ),
+        )
+        self.assertEqual(
+            len({(item["entity_type"], item["event_id"]) for item in items}),
+            len(items),
+        )
+        edge_added = next(item for item in items if item["event_name"] == "edge_added")
+        self.assertEqual((edge_added["src"], edge_added["dst"]), (domain_id, ip_id))
+        self.assertEqual(edge_added["obs_ids"], [41])
+        self.assertNotIn("foreign.example", {
+            item.get("asset_value") for item in items
+        })
+
+        with self.assertRaises(ValueError):
+            history.events_between(1, 99, 200, cursor="not-a-valid-cursor")
+        with self.assertRaises(ValueError):
+            history.events_between(1, 200, 100)
+
     def test_legacy_asset_backfill_marks_unknown_timing_as_lower_precision(self):
         self.connection.execute(
             """INSERT INTO asset(
