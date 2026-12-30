@@ -667,3 +667,11 @@ No TTL is synthesized when resolvers disagree, the RRset TTL is missing, or the 
 - Regression tests cover positive SPF/DMARC/DKIM values, min-DKIM-TTL aggregation, missing/unknown TTL handling and persistence into the email observations.
 
 Email-policy source evaluation deliberately remains `coverage_complete=false` and `absence_authoritative=false`; TXT TTL freshness does not make absence authoritative, especially for the bounded DKIM selector list.
+## Email-policy resolver consensus and per-asset audit snapshots (2026-12-30; branch `aegis/finding-lifecycle-history`)
+
+- SPF and DMARC are now classified from the complete TXT RRset returned by the configured resolvers. A positive policy is accepted only when all resolvers agree; an explicit missing policy is emitted only for a complete, agreeing negative TXT answer.
+- A resolver timeout, missing resolver response, disagreement, or partial positive answer produces `status=unknown`, even when one resolver returned a matching SPF/DMARC string. The stable reason code `resolver_disagreement` is preserved for callers.
+- Per-asset SPF and DMARC evaluations are carried from the runner into the `domain_email_policy` source-evaluation details. The ledger records the exact domain asset set, resolver coverage, policy presence, proof marker and unknown state.
+- The source-evaluation remains deliberately non-authoritative: `coverage_complete=false`, `absence_authoritative=false`, and no finding lifecycle policy consumes these diagnostic snapshots. This prevents a successful batch with a bounded DKIM-selector list from being misrepresented as complete mail-policy coverage.
+- Existing source-provided positive TXT TTL values are still attached to their corresponding email observations; unknown/missing values receive no synthetic TTL.
+- Regression coverage includes complete positive/negative TXT consensus, partial/disagreeing resolver responses, stable error reason, TTL propagation and preservation of per-asset policy snapshots in the ledger.
