@@ -277,7 +277,7 @@ def test_graph_at_api_uses_asset_lifecycle_events_not_current_inventory():
                 assert after.status_code == 200
                 assert [node["id"] for node in before.json()["nodes"]] == [asset_id]
                 assert after.json()["nodes"] == []
-                assert before.json()["history_precision"] == "contains_legacy_backfill"
+                assert before.json()["history_precision"] == "event_timestamps"
     finally:
         config.DB_PATH = old_db_path
         config.DATA_DIR = old_data_dir
