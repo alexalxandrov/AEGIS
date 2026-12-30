@@ -206,8 +206,9 @@ Branch `aegis/finding-lifecycle-history` adds an append-only timeline for findin
 
 - SQLite `finding_event` triggers capture finding creation, state changes, reopening, evidence reference changes, notes, severity/text changes and rule-version changes in the same transaction as the underlying row update.
 - `GET /api/findings/{finding_id}/history` exposes the ordered event history and observation IDs with bounded keyset pagination by event ID.
+- Finding detail and organisation-list APIs expose validated evidence references with source/key metadata; IDs are checked against the finding's asset before being returned.
 - Existing findings are backfilled with one `legacy_snapshot` at migration time and marked `legacy_state_snapshot`; the previous transition history is not available and is not invented.
-- Event rows snapshot severity, text, identity key, rule version and occurrence count as well as evidence IDs; metadata-only updates create `details_updated` / `rule_updated` events.
+- Event rows snapshot severity, text, identity key, rule version and occurrence count as well as evidence IDs; metadata-only updates create `details_updated` / `rule_updated` events. Finding list/detail APIs expose validated, asset-scoped evidence references with source/key metadata.
 - SQLite schema v3 rebuilds the prior event table without losing event IDs or earlier event rows. Existing v2 DBs are backed up as `.pre-v3.bak` before migration.
 - Tests cover the event sequence, timestamp ordering, legacy backfill idempotency, v2 event-table rebuild and multi-page API history retrieval including historical severity/text.
 
