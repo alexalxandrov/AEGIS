@@ -513,6 +513,24 @@ def create_app() -> FastAPI:
             ),
         }
 
+    @app.get("/api/orgs/{org_id}/graph/diff")
+    def get_graph_diff(
+        org_id: int,
+        from_at: float = Query(..., gt=0),
+        to_at: float = Query(..., gt=0),
+        limit: int = Query(default=200, ge=1, le=1000),
+        cursor: str | None = Query(default=None, max_length=2048),
+        connection=Depends(get_db),
+    ):
+        """Return ordered asset/edge events in (from_at, to_at] with keyset pagination."""
+        _org_or_404(connection, org_id)
+        try:
+            return graph.Graph(connection).events_between(
+                org_id, from_at, to_at, limit=limit, cursor=cursor
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
     @app.post("/api/assets/{asset_id}/scope")
     def update_asset_scope(
         asset_id: int, payload: ScopeUpdate, connection=Depends(get_db)
