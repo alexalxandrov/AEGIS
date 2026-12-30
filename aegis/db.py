@@ -325,6 +325,22 @@ def _ensure_finding_history(conn: sqlite3.Connection) -> None:
     # Recreate triggers idempotently so upgrades keep the event contract current.
     conn.execute("DROP TRIGGER IF EXISTS trg_finding_event_insert")
     conn.execute("DROP TRIGGER IF EXISTS trg_finding_event_update")
+    conn.execute("DROP TRIGGER IF EXISTS trg_finding_event_immutable_update")
+    conn.execute("DROP TRIGGER IF EXISTS trg_finding_event_immutable_delete")
+    conn.execute(
+        """CREATE TRIGGER trg_finding_event_immutable_update
+           BEFORE UPDATE ON finding_event
+           BEGIN
+               SELECT RAISE(ABORT,'finding_event is append-only');
+           END"""
+    )
+    conn.execute(
+        """CREATE TRIGGER trg_finding_event_immutable_delete
+           BEFORE DELETE ON finding_event
+           BEGIN
+               SELECT RAISE(ABORT,'finding_event is append-only');
+           END"""
+    )
     conn.execute(
         """CREATE TRIGGER trg_finding_event_insert
            AFTER INSERT ON finding
