@@ -62,6 +62,8 @@ def test_finding_insert_state_reopen_evidence_and_note_changes_are_audited():
         assert created[0]["identity_key"] == current["identity_key"]
         assert created[0]["rule_version"] == "1"
         assert created[0]["occurrence_count"] == 1
+        assert created[0]["severity"] == "high"
+        assert created[0]["text"] == "Evidence-backed test finding"
 
         connection.execute(
             "UPDATE finding SET state='accepted',note='Operator accepted' WHERE id=?",
@@ -84,21 +86,38 @@ def test_finding_insert_state_reopen_evidence_and_note_changes_are_audited():
             "UPDATE finding SET note='Updated operator note' WHERE id=?",
             (finding_id,),
         )
+        connection.execute(
+            "UPDATE finding SET severity='critical',text='Critical detail snapshot' WHERE id=?",
+            (finding_id,),
+        )
+        connection.execute(
+            "UPDATE finding SET rule_version='2' WHERE id=?",
+            (finding_id,),
+        )
         connection.commit()
 
         events = connection.execute(
             """SELECT event_type,previous_state,new_state,obs_ids,note,
-                      history_precision
+                      history_precision,severity,text,rule_version
                FROM finding_event WHERE finding_id=? ORDER BY id""",
             (finding_id,),
         ).fetchall()
         assert [row["event_type"] for row in events] == [
-            "created", "state_changed", "state_changed", "evidence_updated", "note_updated"
+            "created", "state_changed", "state_changed", "evidence_updated",
+            "note_updated", "details_updated", "rule_updated"
         ]
         assert (events[1]["previous_state"], events[1]["new_state"]) == ("open", "accepted")
         assert (events[2]["previous_state"], events[2]["new_state"]) == ("accepted", "open")
         assert json.loads(events[3]["obs_ids"]) == [observation_id, second_observation]
         assert events[4]["note"] == "Updated operator note"
+        assert (events[5]["severity"], events[5]["text"]) == (
+            "critical", "Critical detail snapshot"
+        )
+        assert events[5]["rule_version"] == "1"
+        assert events[6]["rule_version"] == "2"
+        assert (events[6]["severity"], events[6]["text"]) == (
+            "critical", "Critical detail snapshot"
+        )
         assert all(row["history_precision"] == "event_timestamps" for row in events)
         with pytest.raises(sqlite3.IntegrityError, match="append-only"):
             connection.execute(
@@ -146,6 +165,11 @@ def test_legacy_findings_receive_one_limited_precision_snapshot_on_upgrade():
         assert event["history_precision"] == "legacy_state_snapshot"
         assert event["note"] == "legacy state"
         assert json.loads(event["obs_ids"]) == [observation_id]
+        current = connection.execute(
+            "SELECT severity,text FROM finding WHERE id=?", (finding_id,)
+        ).fetchone()
+        assert event["severity"] == current["severity"]
+        assert event["text"] == current["text"]
         assert event["identity_key"]
         assert event["rule_version"] == "1"
         assert event["occurrence_count"] == 1
@@ -160,27 +184,27 @@ def test_legacy_findings_receive_one_limited_precision_snapshot_on_upgrade():
 
 
 
-def test_schema_v1_database_is_backed_up_before_v2_migration(tmp_path):
-    database_path = tmp_path / "aegis-v1.sqlite3"
+def test_schema_v2_database_is_backed_up_before_v3_migration(tmp_path):
+    database_path = tmp_path / "aegis-v2.sqlite3"
     connection = db.connect(database_path)
     connection.close()
 
     raw = sqlite3.connect(database_path)
-    raw.execute("PRAGMA user_version=1")
+    raw.execute("PRAGMA user_version=2")
     raw.commit()
     raw.close()
 
     migrated = db.connect(database_path)
     try:
-        assert migrated.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert migrated.execute("PRAGMA user_version").fetchone()[0] == 3
     finally:
         migrated.close()
 
-    backup_path = tmp_path / "aegis-v1.sqlite3.pre-v2.bak"
+    backup_path = tmp_path / "aegis-v2.sqlite3.pre-v3.bak"
     assert backup_path.is_file()
     backup = sqlite3.connect(backup_path)
     try:
-        assert backup.execute("PRAGMA user_version").fetchone()[0] == 1
+        assert backup.execute("PRAGMA user_version").fetchone()[0] == 2
         assert backup.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='finding'"
         ).fetchone() is not None
