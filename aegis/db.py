@@ -615,8 +615,15 @@ def migrate(conn: sqlite3.Connection) -> None:
         "rule_version": "TEXT NOT NULL DEFAULT '1'",
         "occurrence_count": "INTEGER NOT NULL DEFAULT 1",
         "first_seen": "REAL", "last_seen": "REAL",
+        "classification": "TEXT NOT NULL DEFAULT 'unclassified'",
     })
     _ensure_finding_identity(conn)
+    conn.execute(
+        """UPDATE finding
+           SET classification='hypothesis',
+               proof_class=COALESCE(proof_class,'inferred')
+           WHERE is_hypothesis=1 AND classification='unclassified'"""
+    )
     conn.execute("UPDATE asset SET scope=UPPER(scope) WHERE scope IS NOT NULL")
     conn.execute("UPDATE asset SET scope='CANDIDATE' WHERE scope IS NULL OR scope=''")
     conn.execute("UPDATE finding SET kind=COALESCE(kind,type,'legacy'),type=COALESCE(type,kind,'legacy')")
