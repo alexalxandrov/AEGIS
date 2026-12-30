@@ -403,6 +403,7 @@ class Graph:
     def add_edge(
         self, src: int, dst: int, rel: str, *, confidence: float = 0.5,
         obs_ids: list[int] | None = None, observed_at: float | None = None,
+        commit: bool = True,
     ) -> None:
         """Record an edge sighting and update its latest-known timestamp."""
         timestamp = time.time() if observed_at is None else float(observed_at)
@@ -424,7 +425,8 @@ class Graph:
                ) VALUES(?,?,?,?,1,?,?)""",
             (src, dst, rel, timestamp, confidence, evidence),
         )
-        self.conn.commit()
+        if commit:
+            self.conn.commit()
 
     def remove_edge(
         self,
@@ -433,6 +435,7 @@ class Graph:
         rel: str,
         *,
         observed_at: float | None = None,
+        obs_ids: list[int] | None = None,
         commit: bool = True,
     ) -> bool:
         """Record that a previously observed relation is no longer present."""
@@ -449,10 +452,15 @@ class Graph:
         ).fetchone()
         if not current and (latest is None or not bool(latest["active"])):
             return False
+        evidence = json.dumps(
+            sorted({int(value) for value in (obs_ids or [])}),
+            separators=(",", ":"),
+        )
         self.conn.execute(
-            """INSERT INTO graph_edge_event(src,dst,rel,observed_at,active)
-               VALUES(?,?,?,?,0)""",
-            (src, dst, rel, timestamp),
+            """INSERT INTO graph_edge_event(
+                   src,dst,rel,observed_at,active,obs_ids
+               ) VALUES(?,?,?,?,0,?)""",
+            (src, dst, rel, timestamp, evidence),
         )
         self.conn.execute(
             "DELETE FROM edge WHERE src=? AND dst=? AND rel=?",
