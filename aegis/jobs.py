@@ -2,6 +2,7 @@
 from __future__ import annotations
 import json, logging, os, threading, time, traceback
 from . import db, runner, diff, sources, scope
+from .source_evidence import record_source_evaluation
 
 _lock = threading.Lock()
 _threads: dict[int, threading.Thread] = {}
@@ -500,11 +501,81 @@ def _task_status(c, run_id, source, status, message=""):
     c.commit()
 
 
+_SOURCE_EVALUATION_DATASETS = {
+    "dns": "domain_dns_records",
+    "crt.sh": "ct_certificate_names",
+}
+
+
+def _record_source_evaluations(c, run_id: int, source_asset_ids: dict) -> dict:
+    """Append execution-only evaluations for collectors with known asset scopes.
+
+    The current DNS and CT adapters do not expose a per-asset completeness
+    certificate. Their ledger rows therefore remain non-authoritative even
+    when the persisted source task completed successfully.
+    """
+    recorded = []
+    errors = []
+    for source_name, dataset_key in _SOURCE_EVALUATION_DATASETS.items():
+        raw_ids = source_asset_ids.get(source_name) if isinstance(source_asset_ids, dict) else None
+        if not isinstance(raw_ids, (list, tuple, set)) or not raw_ids:
+            continue
+        task = c.execute(
+            "SELECT status FROM scan_task WHERE run_id=? AND source=?",
+            (run_id, source_name),
+        ).fetchone()
+        if task is None:
+            continue
+        task_status = str(task["status"] or "").strip().lower()
+        if task_status not in {"done", "partial", "failed", "skipped", "cancelled"}:
+            continue
+        try:
+            evaluation_id = record_source_evaluation(
+                c,
+                run_id=int(run_id),
+                source=source_name,
+                dataset_key=dataset_key,
+                asset_ids=list(raw_ids),
+                status=task_status,
+                coverage_complete=False,
+                absence_authoritative=False,
+                details={
+                    "collector": "aegis.runner.run_org",
+                    "evaluation_mode": "execution_only",
+                    "coverage_certified": False,
+                    "absence_authority": False,
+                    "reason": (
+                        "The adapter does not yet provide a per-asset completeness "
+                        "certificate or authoritative negative-result proof."
+                    ),
+                },
+            )
+            recorded.append({
+                "id": evaluation_id,
+                "source": source_name,
+                "dataset_key": dataset_key,
+                "status": task_status,
+                "asset_count": len(raw_ids),
+            })
+        except Exception as exc:
+            log.exception(
+                "Could not record source evaluation for run %s source %s",
+                run_id, source_name,
+            )
+            errors.append({
+                "source": source_name,
+                "error": type(exc).__name__,
+                "message": str(exc)[:240],
+            })
+    return {"recorded": recorded, "errors": errors}
+
+
 def execute_run(run_id: int):
     """Claim and execute one queued scan exactly once per run."""
     c = _conn()
     payload_row = None
     stats = {"partial": False, "errors": [], "runner": {}, "probe": {}, "findings_new": 0}
+    source_asset_scopes: dict[str, list[int]] = {}
     try:
         # A conditional run transition plus an exact task lease prevents two
         # API workers (or two processes) from executing the same queued run.
@@ -598,6 +669,15 @@ def execute_run(run_id: int):
                         enabled_sources=set(srcs),
                         asset_ids=asset_ids,
                     )
+                    source_asset_scopes.update({
+                        str(name): sorted({
+                            int(value) for value in ids
+                            if isinstance(value, int) and not isinstance(value, bool) and value > 0
+                        })
+                        for name, ids in (st.get("source_asset_ids") or {}).items()
+                        if isinstance(ids, (list, tuple, set))
+                    })
+                    st.pop("source_asset_ids", None)
                     stats["runner"] = st
                     source_errors = st.get("source_errors", [])
                     failed_sources = {
@@ -649,6 +729,19 @@ def execute_run(run_id: int):
                         enabled_sources=set(active_sources),
                         asset_ids=asset_ids,
                     )
+                    for name, ids in (st.get("source_asset_ids") or {}).items():
+                        if not isinstance(ids, (list, tuple, set)):
+                            continue
+                        source_asset_scopes[name] = sorted(
+                            set(source_asset_scopes.get(name, []))
+                            | {
+                                int(value) for value in ids
+                                if isinstance(value, int)
+                                and not isinstance(value, bool)
+                                and value > 0
+                            }
+                        )
+                    st.pop("source_asset_ids", None)
                     stats["probe"] = st
                     active_errors = st.get("source_errors", [])
                     errors_by_source = {}
@@ -685,6 +778,18 @@ def execute_run(run_id: int):
                         real_sources=True,
                         enabled_sources={"sslbl_cert"},
                     )
+                    for name, ids in (sslbl_stats.get("source_asset_ids") or {}).items():
+                        if isinstance(ids, (list, tuple, set)):
+                            source_asset_scopes[name] = sorted(
+                                set(source_asset_scopes.get(name, []))
+                                | {
+                                    int(value) for value in ids
+                                    if isinstance(value, int)
+                                    and not isinstance(value, bool)
+                                    and value > 0
+                                }
+                            )
+                    sslbl_stats.pop("source_asset_ids", None)
                     stats["sslbl_cert"] = sslbl_stats
                     sslbl_errors = [
                         item for item in sslbl_stats.get("source_errors", [])
@@ -755,6 +860,12 @@ def execute_run(run_id: int):
                     "completed with source errors" if stats["partial"] else "ok", run_id,
                 ),
             )
+            evaluation_result = _record_source_evaluations(
+                c, int(run_id), source_asset_scopes
+            )
+            stats["source_evaluations_recorded"] = evaluation_result["recorded"]
+            if evaluation_result["errors"]:
+                stats["source_evaluation_errors"] = evaluation_result["errors"]
             db.finish(c, payload_row["id"])
             c.commit()
         except InterruptedError:
