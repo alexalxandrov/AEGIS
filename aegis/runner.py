@@ -554,6 +554,7 @@ def _run_source_checks(
     if _source_enabled(enabled_sources, "email_policy") and email_fn is None:
         email_fn = email_tentacle.check
     if email_fn and _source_enabled(enabled_sources, "email_policy"):
+        record_source_scope("email_policy")
         try:
             email_res = email_fn(value)
             for k, v in email_res.items():
