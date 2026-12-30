@@ -152,7 +152,7 @@ class Graph:
         active = states[event_type]
         timestamp = time.time() if observed_at is None else float(observed_at)
         latest = self.conn.execute(
-            """SELECT active FROM graph_asset_event
+            """SELECT active,event_type,observed_at FROM graph_asset_event
                WHERE asset_id=? ORDER BY observed_at DESC,id DESC LIMIT 1""",
             (int(asset_id),),
         ).fetchone()
