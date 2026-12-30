@@ -309,3 +309,12 @@ The global government-advisory collector remains intentionally unscoped: it is a
 - Tests cover resolver consensus, negative proof classes, cache rejection, partial outcomes, registry dataset allowlisting, asset-level isolation and completed-run gating.
 
 Still open: per-rule closure semantics and actual stale/resolved transitions, as well as completeness contracts for other DNS RR types and other source adapters. A DNS A negative cannot be reused to close findings that depend on AAAA, MX, TXT, PTR, CT, TLS, services or vulnerability intelligence.
+
+## 24. Read-only finding revalidation status (2026-12-30)
+
+- Finding list/detail APIs now emit `revalidation_status`: `current` when all complete supporting evidence is fresh, `partial` when fresh and expired evidence are mixed, `required` when every complete supporting observation is expired, and `unknown` when freshness cannot be established.
+- An evidence set with invalid IDs, foreign-asset references, truncation, missing/unknown TTL or incomplete resolution is never treated as current or fully expired. The API exposes completeness and invalid-ID counts so consumers can explain the decision.
+- Findings UI shows the revalidation state and explains that expired evidence requires a fresh check, not an automatic resolution. The finding's persisted state and risk score are deliberately unchanged.
+- Regression tests cover incomplete evidence, a mixture of expired/fresh observations and all-expired evidence, along with API/UI production build.
+
+Still open: a stale state machine, scheduling/performing targeted revalidation, and source-authoritative resolution tied to exact finding identities. This is a read-only decision hint, not automated closure.
