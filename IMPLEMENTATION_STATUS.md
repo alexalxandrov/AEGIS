@@ -559,3 +559,10 @@ This is the base classification contract, not completion of every future finding
 - Implement stale/resolved policy only after real adapter contracts and disappeared-evidence/partial-coverage regression fixtures are in place.
 
 This is a source-completeness foundation, not an automated finding closure implementation.
+
+## Findings UI: classification, freshness and history (2026-12-30)
+
+- Findings list displays the rule classification, aggregate evidence freshness, recurrence count and verified evidence source names.
+- Finding detail displays proof class, rule version, first/last seen, occurrence count, verified evidence references with per-observation TTL/freshness and the latest audit events.
+- The history endpoint supports newest-first cursor pagination (order=desc, before_id) as well as the existing oldest-first (after_id) flow. The UI requests the latest 20 events.
+- The UI does not equate fact with semantic proof: it shows the rule taxonomy/proof metadata and keeps unclassified explicit. Expired/unknown evidence does not trigger a state change.
