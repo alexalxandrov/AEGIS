@@ -4,7 +4,13 @@ import { useQuery } from "@tanstack/react-query";
 import { api } from "../api/client";
 import { useRequireOrg } from "../context/OrgContext";
 import { Badge, EmptyState, ErrorState, Skeleton } from "../components/ui/StateViews";
-import { FINDING_STATES, SEVERITIES, severityColor } from "../lib/utils";
+import {
+  FINDING_STATES,
+  SEVERITIES,
+  classificationColor,
+  freshnessColor,
+  severityColor,
+} from "../lib/utils";
 import { FindingDetailPanel } from "./FindingDetailPanel";
 
 export function FindingsPage() {
@@ -69,6 +75,25 @@ export function FindingsPage() {
                 <p className="text-xs text-[var(--text-muted)] font-mono mt-1">
                   {f.asset_value} · {f.state}
                 </p>
+                <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                  <Badge className={classificationColor(f.classification ?? "unclassified")}>
+                    {f.classification ?? "unclassified"}
+                  </Badge>
+                  <Badge className={freshnessColor(f.evidence_freshness)}>
+                    evidence {f.evidence_freshness ?? "unknown"}
+                  </Badge>
+                  {typeof f.occurrence_count === "number" && f.occurrence_count > 1 && (
+                    <Badge>occurrences: {f.occurrence_count}</Badge>
+                  )}
+                  {f.evidence_sources?.slice(0, 3).map((source) => (
+                    <Badge key={source}>{source}</Badge>
+                  ))}
+                  {f.evidence_sources && f.evidence_sources.length > 3 && (
+                    <span className="text-xs text-[var(--text-muted)]">
+                      +{f.evidence_sources.length - 3} sources
+                    </span>
+                  )}
+                </div>
               </div>
             </Link>
           ))}
