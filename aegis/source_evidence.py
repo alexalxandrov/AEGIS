@@ -33,7 +33,7 @@ def _asset_id_list(asset_ids: Any) -> list[int]:
 
 def _source_declares_authoritative_absence(conn, source: str) -> bool:
     row = conn.execute(
-        "SELECT meta_json FROM source_registry WHERE name=?",
+        "SELECT meta_json FROM source_registry WHERE LOWER(name)=?",
         (source,),
     ).fetchone()
     if row is None:
@@ -106,6 +106,8 @@ def record_source_evaluation(
     finish_at = float(finished if finished is not None else now)
     if finish_at < start_at:
         raise ValueError("finished cannot precede started")
+    if details is not None and not isinstance(details, dict):
+        raise ValueError("details must be a JSON object")
     details_json = json.dumps(
         details or {}, sort_keys=True, ensure_ascii=False, default=str
     )
