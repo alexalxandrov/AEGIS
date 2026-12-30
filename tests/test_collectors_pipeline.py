@@ -589,6 +589,7 @@ class PassiveCollectorPipelineTests(unittest.TestCase):
             email_fn=lambda name: {
                 "spf": "v=spf1 -all",
                 "dmarc": {"status": "missing"},
+                "_ttls": {"spf": 120, "dmarc": None},
             },
             enabled_sources={"email_policy"},
             asset_ids=[selected_asset],
@@ -609,6 +610,13 @@ class PassiveCollectorPipelineTests(unittest.TestCase):
                 (selected_asset, "email", "dmarc"),
             },
         )
+        ttl_rows = {
+            row["key"]: row["ttl"]
+            for row in self.connection.execute(
+                "SELECT key,ttl FROM observation WHERE source='email'"
+            )
+        }
+        self.assertEqual(ttl_rows, {"spf": 120.0, "dmarc": None})
 
     def test_dns_cache_provenance_is_isolated_per_worker_thread(self):
         from threading import Thread
