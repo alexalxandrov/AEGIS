@@ -1,6 +1,41 @@
-import unittest, json, time
+import unittest, json, time, ast, inspect
 from aegis.finding_rules import get_rule, is_source_diagnostic, resolve_classification, registered_rule_kinds
 from aegis import db, store, diff
+def _literal_event_kinds(*functions):
+    """Extract statically declared finding kinds from current diff producers."""
+    kinds = set()
+    for function in functions:
+        tree = ast.parse(inspect.getsource(function))
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Return)
+                and isinstance(node.value, ast.Tuple)
+                and node.value.elts
+                and isinstance(node.value.elts[0], ast.Constant)
+                and isinstance(node.value.elts[0].value, str)
+            ):
+                kinds.add(node.value.elts[0].value)
+            if isinstance(node, ast.Dict):
+                for key, value in zip(node.keys, node.values):
+                    if (
+                        isinstance(key, ast.Constant)
+                        and key.value == "kind"
+                        and isinstance(value, ast.Constant)
+                        and isinstance(value.value, str)
+                    ):
+                        kinds.add(value.value)
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == "add"
+                and node.args
+                and isinstance(node.args[0], ast.Constant)
+                and isinstance(node.args[0].value, str)
+            ):
+                kinds.add(node.args[0].value)
+    return kinds
+
+
 class T(unittest.TestCase):
     def test_diff(self):
         c = db.connect(":memory:"); c.execute("INSERT INTO organization(name) VALUES('o')")
@@ -683,6 +718,23 @@ class T(unittest.TestCase):
         }
         self.assertEqual(set(diff.PRODUCER_RULE_KINDS), expected)
         self.assertEqual(set(diff.PRODUCER_RULE_KINDS), set(registered_rule_kinds()))
+
+    def test_rule_catalog_covers_static_event_producers_by_ast(self):
+        literal_kinds = _literal_event_kinds(
+            diff.classify, diff.static_checks, diff.compute
+        )
+        self.assertTrue(
+            literal_kinds <= set(diff.PRODUCER_RULE_KINDS),
+            f"Unregistered static finding producers: {sorted(literal_kinds - set(diff.PRODUCER_RULE_KINDS))}",
+        )
+        self.assertEqual(
+            set(diff.PRODUCER_RULE_KINDS), set(registered_rule_kinds())
+        )
+        # These two producers deliberately construct their kind from a
+        # validated RR type rather than a literal event dictionary.
+        self.assertTrue({
+            "DNS_A_PRESENT", "DNS_AAAA_PRESENT"
+        } <= set(diff.PRODUCER_RULE_KINDS))
 
     def test_diff_save_rejects_unregistered_rule_self_promotion(self):
         c = db.connect(":memory:")
