@@ -72,6 +72,28 @@ def get_run(c, run_id):
     d = _run_dict(r)
     tasks = c.execute("SELECT * FROM scan_task WHERE run_id=? ORDER BY id", (run_id,)).fetchall()
     d["tasks"] = [db.row_to_dict(t) for t in tasks]
+    source_rows = c.execute(
+        """SELECT id,run_id,org_id,source,dataset_key,asset_ids_json,status,
+                  coverage_complete,absence_authoritative,started,finished,
+                  details_json,created
+           FROM source_evaluation WHERE run_id=? ORDER BY id""",
+        (run_id,),
+    ).fetchall()
+    source_evaluations = []
+    for source_row in source_rows:
+        item = db.row_to_dict(source_row)
+        try:
+            item["asset_ids"] = json.loads(item.pop("asset_ids_json") or "[]")
+        except (TypeError, ValueError, json.JSONDecodeError):
+            item["asset_ids"] = []
+        try:
+            item["details"] = json.loads(item.pop("details_json") or "{}")
+        except (TypeError, ValueError, json.JSONDecodeError):
+            item["details"] = {}
+        item["coverage_complete"] = bool(item["coverage_complete"])
+        item["absence_authoritative"] = bool(item["absence_authoritative"])
+        source_evaluations.append(item)
+    d["source_evaluations"] = source_evaluations
     return d
 
 
