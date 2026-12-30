@@ -2,7 +2,7 @@
 from __future__ import annotations
 import json, logging, os, threading, time, traceback
 from . import db, runner, diff, sources, scope
-from .source_evidence import apply_dns_a_lifecycle_policy, record_source_evaluation
+from .source_evidence import apply_dns_a_lifecycle_policy, apply_dns_aaaa_lifecycle_policy, record_source_evaluation
 
 _lock = threading.Lock()
 _threads: dict[int, threading.Thread] = {}
@@ -505,6 +505,7 @@ _SOURCE_EVALUATION_DATASETS = {
     # scope-key: (persisted scan_task source, exact dataset)
     "dns": ("dns", "domain_dns_records"),
     "dns_A_authority": ("dns", "domain_dns_A_rrset"),
+    "dns_AAAA_authority": ("dns", "domain_dns_AAAA_rrset"),
     "dns_ptr": ("dns", "ip_reverse_dns_records"),
     "crt.sh": ("crt.sh", "ct_certificate_names"),
     "local_ip2asn": ("local_ip2asn", "ip_asn_metadata"),
@@ -569,7 +570,7 @@ def _record_source_evaluations(
         }
         coverage_complete = False
         absence_authoritative = False
-        if scope_key == "dns_A_authority":
+        if scope_key in {"dns_A_authority", "dns_AAAA_authority"}:
             raw_results = source_asset_results.get(dataset_key)
             expected = {str(value) for value in asset_ids}
             if isinstance(raw_results, dict) and set(raw_results) == expected:
@@ -951,16 +952,23 @@ def execute_run(run_id: int):
             lifecycle_results = []
             lifecycle_errors = []
             for evaluation in evaluation_result["recorded"]:
-                if evaluation.get("dataset_key") != "domain_dns_A_rrset":
+                dataset_key = evaluation.get("dataset_key")
+                if dataset_key == "domain_dns_A_rrset":
+                    lifecycle_policy = apply_dns_a_lifecycle_policy
+                    lifecycle_label = "DNS A"
+                elif dataset_key == "domain_dns_AAAA_rrset":
+                    lifecycle_policy = apply_dns_aaaa_lifecycle_policy
+                    lifecycle_label = "DNS AAAA"
+                else:
                     continue
                 try:
                     lifecycle_results.append(
-                        apply_dns_a_lifecycle_policy(c, int(evaluation["id"]))
+                        lifecycle_policy(c, int(evaluation["id"]))
                     )
                 except Exception as lifecycle_error:
                     log.exception(
-                        "Could not apply DNS A finding lifecycle for evaluation %s",
-                        evaluation.get("id"),
+                        "Could not apply %s finding lifecycle for evaluation %s",
+                        lifecycle_label, evaluation.get("id"),
                     )
                     lifecycle_errors.append({
                         "evaluation_id": evaluation.get("id"),
