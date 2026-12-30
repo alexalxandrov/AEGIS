@@ -296,3 +296,88 @@ def test_service_probe_ledger_scope_contains_only_verified_selected_endpoints():
         assert other_service_id not in stats["source_asset_ids"]["service_probe_endpoint"]
     finally:
         connection.close()
+
+
+def test_domain_dns_a_and_aaaa_rrsets_are_evaluated_and_scoped_independently():
+    connection = db.connect(":memory:")
+    try:
+        connection.execute(
+            "INSERT INTO organization(id,name,created) VALUES(1,'DNS A/AAAA source scope',1)"
+        )
+        domain_id, _ = db.insert_asset(
+            connection, 1, "domain", "dualstack.example", scope.CANDIDATE
+        )
+        connection.commit()
+
+        answers = {
+            "A": {
+                "agree": True,
+                "values": ["192.0.2.20"],
+                "per_resolver": {
+                    "192.0.2.53": ["192.0.2.20"],
+                    "192.0.2.54": ["192.0.2.20"],
+                },
+                "errors": {},
+            },
+            "AAAA": {
+                "agree": True,
+                "values": ["2001:db8::20"],
+                "per_resolver": {
+                    "192.0.2.53": ["2001:db8::20"],
+                    "192.0.2.54": ["2001:db8::20"],
+                },
+                "errors": {},
+            },
+        }
+
+        with (
+            patch(
+                "aegis.runner.cached_dns",
+                side_effect=lambda _name, rrtype, _resolvers: answers[rrtype],
+            ) as resolver,
+            patch(
+                "aegis.runner._dns_cache_info",
+                return_value={
+                    "cache_hit": False,
+                    "observed_at": 200.0,
+                    "cache_age_seconds": 0.0,
+                },
+            ),
+        ):
+            stats = runner.run_org(
+                connection,
+                "DNS A/AAAA source scope",
+                real_sources=True,
+                enabled_sources={"dns"},
+                asset_ids=[domain_id],
+            )
+
+        assert resolver.call_count == 2
+        assert {call.args[1] for call in resolver.call_args_list} == {"A", "AAAA"}
+        assert stats["source_asset_ids"]["dns_A_authority"] == [domain_id]
+        assert stats["source_asset_ids"]["dns_AAAA_authority"] == [domain_id]
+        assert stats["source_asset_results"]["domain_dns_A_rrset"][str(domain_id)]["outcome"] == "positive"
+        assert stats["source_asset_results"]["domain_dns_AAAA_rrset"][str(domain_id)]["outcome"] == "positive"
+
+        assets = {
+            (row["kind"], row["value"])
+            for row in connection.execute(
+                "SELECT kind,value FROM asset WHERE org_id=1"
+            )
+        }
+        assert ("ip", "192.0.2.20") in assets
+        assert ("ip", "2001:db8::20") in assets
+        observations = {
+            row["source"]: row["key"]
+            for row in connection.execute(
+                """SELECT source,key FROM observation
+                   WHERE asset_id=? AND source IN ('dns_A','dns_AAAA')""",
+                (domain_id,),
+            )
+        }
+        assert observations == {
+            "dns_A": "192.0.2.20",
+            "dns_AAAA": "2001:db8::20",
+        }
+    finally:
+        connection.close()
