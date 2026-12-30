@@ -118,11 +118,11 @@ def _insert_asset(
 
 def _observe_with_id(
     conn: sqlite3.Connection, asset_id: int, name: str, key: str,
-    value: str, allow_empty: bool = True,
+    value: str, allow_empty: bool = True, *, ttl: float | None = None,
 ) -> tuple[bool, int | None]:
     """Record a value and return its stable evidence ID for graph relations."""
     changed, observation_id = store.observe_with_id(
-        conn, asset_id, name, key, value, allow_empty=allow_empty
+        conn, asset_id, name, key, value, allow_empty=allow_empty, ttl=ttl
     )
     conn.commit()
     return changed, observation_id
@@ -130,11 +130,11 @@ def _observe_with_id(
 
 def _observe(
     conn: sqlite3.Connection, asset_id: int, name: str, key: str,
-    value: str, allow_empty: bool = True,
+    value: str, allow_empty: bool = True, *, ttl: float | None = None,
 ) -> bool:
     """Backward-compatible boolean observation API."""
     changed, _observation_id = _observe_with_id(
-        conn, asset_id, name, key, value, allow_empty=allow_empty
+        conn, asset_id, name, key, value, allow_empty=allow_empty, ttl=ttl
     )
     return changed
 
@@ -671,29 +671,103 @@ def _run_source_checks(
         except Exception as e:
             source_failed("crawler", e, f"Metadata-only crawler failed for {value}")
     # DNS A lookup is passive inventory enrichment, not a port/service probe.
-    # It runs for every domain seed even when no custom DNS callback is supplied.
+    # A/AAAA are evaluated independently, and cached answers never refresh
+    # evidence freshness or authorize absence-based finding closure.
     if _source_enabled(enabled_sources, "dns"):
         try:
-            dns_result = cached_dns(
-                value, "A", tuple(getattr(config, "DNS_RESOLVERS", ()))
+            resolvers = tuple(getattr(config, "DNS_RESOLVERS", ()))
+            dns_result = cached_dns(value, "A", resolvers)
+            record_source_scope("dns_A_authority")
+            dns_cache_info = _dns_cache_info(value, "A", resolvers)
+            dns_evaluation = classify_dns_rrset_result(
+                dns_result, cache_info=dns_cache_info
             )
-            for ip in dns_result.get("values", []):
+            dns_is_fresh = dns_cache_info.get("cache_hit") is False
+            dns_a_values = []
+            for candidate in dns_result.get("values", []):
+                try:
+                    address = ipaddress.ip_address(str(candidate).strip())
+                except ValueError:
+                    continue
+                if address.version == 4:
+                    dns_a_values.append(str(address))
+            stats["source_asset_results"].setdefault(
+                "domain_dns_A_rrset", {}
+            )[str(int(asset_id))] = {
+                **dns_evaluation,
+                "values": sorted(set(dns_a_values)),
+                "observed_at": dns_cache_info.get("observed_at"),
+                "cache_age_seconds": dns_cache_info.get("cache_age_seconds"),
+                "ttl": dns_result.get("ttl"),
+            }
+            for ip in sorted(set(dns_a_values)):
                 ip_asset_id, is_new = _insert_asset(
                     conn, org_id, "ip", ip, scope="THIRD_PARTY"
                 )
                 if is_new:
                     stats["assets_new"] += 1
-                changed, evidence_id = _observe_with_id(
-                    conn, asset_id, "dns_A", ip, ip, allow_empty=True
-                )
-                if changed:
-                    stats["obs_new"] += 1
+                evidence_id = None
+                if dns_is_fresh:
+                    changed, evidence_id = _observe_with_id(
+                        conn, asset_id, "dns_A", ip, ip,
+                        allow_empty=True, ttl=dns_result.get("ttl"),
+                    )
+                    if changed:
+                        stats["obs_new"] += 1
                 store.edge(
                     conn, asset_id, ip_asset_id, "resolves_to",
                     obs_ids=[evidence_id] if evidence_id is not None else [],
                 )
-        except Exception:
-            source_failed("dns", RuntimeError("DNS resolver failure"), f"Passive DNS resolution failed for {value}")
+        except Exception as exc:
+            source_failed("dns", exc, f"Passive DNS A resolution failed for {value}")
+
+    if _source_enabled(enabled_sources, "dns"):
+        try:
+            resolvers = tuple(getattr(config, "DNS_RESOLVERS", ()))
+            dns_result = cached_dns(value, "AAAA", resolvers)
+            record_source_scope("dns_AAAA_authority")
+            dns_cache_info = _dns_cache_info(value, "AAAA", resolvers)
+            dns_evaluation = classify_dns_rrset_result(
+                dns_result, cache_info=dns_cache_info
+            )
+            dns_is_fresh = dns_cache_info.get("cache_hit") is False
+            dns_aaaa_values = []
+            for candidate in dns_result.get("values", []):
+                try:
+                    address = ipaddress.ip_address(str(candidate).strip())
+                except ValueError:
+                    continue
+                if address.version == 6:
+                    dns_aaaa_values.append(str(address))
+            stats["source_asset_results"].setdefault(
+                "domain_dns_AAAA_rrset", {}
+            )[str(int(asset_id))] = {
+                **dns_evaluation,
+                "values": sorted(set(dns_aaaa_values)),
+                "observed_at": dns_cache_info.get("observed_at"),
+                "cache_age_seconds": dns_cache_info.get("cache_age_seconds"),
+                "ttl": dns_result.get("ttl"),
+            }
+            for ip in sorted(set(dns_aaaa_values)):
+                ip_asset_id, is_new = _insert_asset(
+                    conn, org_id, "ip", ip, scope="THIRD_PARTY"
+                )
+                if is_new:
+                    stats["assets_new"] += 1
+                evidence_id = None
+                if dns_is_fresh:
+                    changed, evidence_id = _observe_with_id(
+                        conn, asset_id, "dns_AAAA", ip, ip,
+                        allow_empty=True, ttl=dns_result.get("ttl"),
+                    )
+                    if changed:
+                        stats["obs_new"] += 1
+                store.edge(
+                    conn, asset_id, ip_asset_id, "resolves_to",
+                    obs_ids=[evidence_id] if evidence_id is not None else [],
+                )
+        except Exception as exc:
+            source_failed("dns", exc, f"Passive DNS AAAA resolution failed for {value}")
 
     # Optional passive DNS record collection. A/AAAA values become IP assets;
     # all other record types remain observations on the queried domain.
@@ -725,7 +799,7 @@ def _run_source_checks(
                             stats["assets_new"] += 1
                         changed, evidence_id = _observe_with_id(
                             conn, asset_id, record_key, normalized_ip,
-                            normalized_ip, allow_empty=True,
+                            normalized_ip, allow_empty=True, ttl=item.get("ttl"),
                         )
                         if changed:
                             stats["obs_new"] += 1
@@ -734,7 +808,9 @@ def _run_source_checks(
                             obs_ids=[evidence_id] if evidence_id is not None else [],
                         )
                 elif value_data not in (None, [], {}, ""):
-                    if _observe(conn, asset_id, "dns", key, value_data):
+                    if _observe(
+                        conn, asset_id, "dns", key, value_data, ttl=item.get("ttl")
+                    ):
                         stats["obs_new"] += 1
         except Exception as e:
             source_failed("dns", e, f"Passive DNS record collection failed for {value}")
