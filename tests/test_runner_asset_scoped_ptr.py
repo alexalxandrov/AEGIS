@@ -44,3 +44,41 @@ def test_asset_scoped_dns_scan_only_performs_ptr_for_linked_or_selected_ips():
         assert stats["source_asset_ids"] == {"dns": [domain_id]}
     finally:
         connection.close()
+
+
+def test_local_ip_collectors_return_only_the_exact_selected_ip_scope():
+    connection = db.connect(":memory:")
+    try:
+        connection.execute(
+            "INSERT INTO organization(id,name,created) VALUES(1,'Local IP scope test',1)"
+        )
+        selected_ip_id, _ = db.insert_asset(
+            connection, 1, "ip", "8.8.8.8", scope.CANDIDATE
+        )
+        db.insert_asset(
+            connection, 1, "ip", "1.1.1.1", scope.CANDIDATE
+        )
+        connection.commit()
+
+        with (
+            patch("aegis.runner.collectors.local_ip_asn_mappings", return_value=[]),
+            patch("aegis.runner.collectors.local_rir_stats_mappings", return_value=[]),
+            patch("aegis.runner.collectors.local_geoip_mappings", return_value=[]),
+        ):
+            stats = runner.run_org(
+                connection,
+                "Local IP scope test",
+                real_sources=True,
+                enabled_sources={
+                    "local_ip2asn", "local_rir_stats", "local_geoip"
+                },
+                asset_ids=[selected_ip_id],
+            )
+
+        assert stats["source_asset_ids"] == {
+            "local_ip2asn": [selected_ip_id],
+            "local_rir_stats": [selected_ip_id],
+            "local_geoip": [selected_ip_id],
+        }
+    finally:
+        connection.close()
