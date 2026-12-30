@@ -8,6 +8,7 @@ import {
   classificationColor,
   formatTs,
   freshnessColor,
+  revalidationColor,
   severityColor,
 } from "../lib/utils";
 
@@ -39,6 +40,7 @@ export function FindingDetailPanel({ findingId }: { findingId: number }) {
   const classification = data.classification ?? "unclassified";
   const proofClass = data.proof_class ?? "unclassified";
   const freshness = data.evidence_freshness ?? "unknown";
+  const revalidation = data.revalidation_status ?? "unknown";
   const historyItems = history.data?.items ?? [];
 
   return (
@@ -54,6 +56,9 @@ export function FindingDetailPanel({ findingId }: { findingId: number }) {
               <Badge>{data.kind}</Badge>
               <Badge className={classificationColor(classification)}>{classification}</Badge>
               <Badge className={freshnessColor(freshness)}>evidence {freshness}</Badge>
+              <Badge className={revalidationColor(revalidation)}>
+                revalidation {revalidation}
+              </Badge>
             </div>
           </div>
           <button
@@ -113,6 +118,9 @@ export function FindingDetailPanel({ findingId }: { findingId: number }) {
           )}
           <p className="text-xs text-[var(--text-muted)]">
             Evidence freshness is metadata only. An expired or unavailable observation does not automatically resolve this finding.
+            {revalidation === "required" && " All supporting evidence has expired; revalidate this condition before treating it as current."}
+            {revalidation === "partial" && " Some supporting evidence has expired; refresh the expired sources before relying on the full assessment."}
+            {revalidation === "unknown" && " Evidence coverage is incomplete or freshness is unknown; do not infer that the finding is current or cleared."}
           </p>
         </section>
 
