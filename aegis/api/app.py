@@ -18,7 +18,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from .. import ai_advanced, ai_analyst, config, db, diff, exclusions, graph, jobs, risk_engine, scope, sources
+from .. import ai_advanced, ai_analyst, config, db, diff, exclusions, graph, jobs, risk_engine, scope, sources, store
 
 
 class OrganizationCreate(BaseModel):
@@ -113,24 +113,106 @@ def _row(row):
 
 def _finding_dict(connection, row, include_observations=False):
     result = dict(row)
+    try:
+        raw_ids = json.loads(result.get("obs_ids") or "[]")
+    except (TypeError, ValueError, json.JSONDecodeError):
+        raw_ids = []
+    requested_ids = []
+    invalid_evidence_ids = 0
+    raw_evidence_ids = raw_ids if isinstance(raw_ids, list) else []
+    for candidate in raw_evidence_ids:
+        if (
+            isinstance(candidate, int)
+            and not isinstance(candidate, bool)
+            and candidate > 0
+        ):
+            if candidate not in requested_ids:
+                requested_ids.append(candidate)
+        else:
+            invalid_evidence_ids += 1
+    evidence_ids_total = len(requested_ids)
+    evidence_refs_truncated = evidence_ids_total > 250
+    requested_ids = requested_ids[:250]
+    observations = []
+    if requested_ids and result.get("asset_id") is not None:
+        placeholders = ",".join("?" for _ in requested_ids)
+        rows = connection.execute(
+            f"""SELECT id,asset_id,source,key,value,evidence_hash,
+                       first_seen,last_confirmed,ttl
+                FROM observation
+                WHERE asset_id=? AND id IN ({placeholders})
+                ORDER BY id""",
+            [result["asset_id"], *requested_ids],
+        ).fetchall()
+        observations = [dict(item) for item in rows]
+
+    # Always expose a compact, verified evidence map, even in paginated finding
+    # lists. Full payload values are reserved for the detail endpoint.
+    result["evidence_obs_ids"] = [int(item["id"]) for item in observations]
+    result["evidence_ids_total"] = evidence_ids_total
+    result["evidence_refs_truncated"] = evidence_refs_truncated
+    result["evidence_ids_invalid"] = invalid_evidence_ids
+    result["evidence_count"] = len(observations)
+    evidence_refs_complete = (
+        not evidence_refs_truncated
+        and invalid_evidence_ids == 0
+        and len(observations) == len(requested_ids)
+    )
+    result["evidence_refs_complete"] = evidence_refs_complete
+    result["evidence_sources"] = sorted({
+        str(item["source"]) for item in observations if item.get("source")
+    })
+    evidence_refs = []
+    evidence_statuses = []
+    freshness_checked_at = time.time()
+    for item in observations:
+        freshness = store.freshness_status(
+            item.get("last_confirmed"), item.get("ttl"),
+            as_of=freshness_checked_at,
+        )
+        evidence_statuses.append(freshness["status"])
+        evidence_refs.append({
+            "id": int(item["id"]),
+            "source": item["source"],
+            "key": item["key"],
+            "first_seen": item["first_seen"],
+            "last_confirmed": item["last_confirmed"],
+            "ttl": freshness["ttl"],
+            "expires_at": freshness["expires_at"],
+            "freshness": freshness["status"],
+        })
+    result["evidence_refs"] = evidence_refs
+    result["evidence_freshness_checked_at"] = freshness_checked_at
+    if (
+        not evidence_refs_complete
+        or not evidence_statuses
+        or "unknown" in evidence_statuses
+    ):
+        result["evidence_freshness"] = "unknown"
+        result["revalidation_status"] = "unknown"
+    elif all(status == "expired" for status in evidence_statuses):
+        result["evidence_freshness"] = "expired"
+        result["revalidation_status"] = "required"
+    elif "expired" in evidence_statuses:
+        result["evidence_freshness"] = "mixed"
+        result["revalidation_status"] = "partial"
+    elif all(status == "fresh" for status in evidence_statuses):
+        result["evidence_freshness"] = "fresh"
+        result["revalidation_status"] = "current"
+    else:
+        result["evidence_freshness"] = "unknown"
+        result["revalidation_status"] = "unknown"
+    result["needs_revalidation"] = result["revalidation_status"] in {
+        "required", "partial"
+    }
     if include_observations:
-        try:
-            ids = json.loads(result.get("obs_ids") or "[]")
-        except (TypeError, json.JSONDecodeError):
-            ids = []
-        observations = []
-        for observation_id in ids[:100]:
-            observation = connection.execute(
-                """SELECT id,asset_id,source,key,value,evidence_hash,first_seen,last_confirmed
-                   FROM observation WHERE id=? AND asset_id=?""",
-                (observation_id, result["asset_id"]),
-            ).fetchone()
-            if observation:
-                item = dict(observation)
-                item["payload_json"] = item.pop("value")
-                item["created"] = item.get("first_seen") or item.get("last_confirmed")
-                observations.append(item)
-        result["observations"] = observations
+        detail_items = []
+        for observation in observations:
+            item = dict(observation)
+            item["payload_json"] = item.pop("value")
+            item["created"] = item.get("first_seen") or item.get("last_confirmed")
+            detail_items.append(item)
+        result["observations"] = detail_items
     return result
 
 
@@ -767,6 +849,266 @@ def create_app() -> FastAPI:
         row = _finding_or_404(connection, finding_id)
         return _finding_dict(connection, row, include_observations=True)
 
+    @app.get("/api/findings/{finding_id}/history")
+    def get_finding_history(
+        finding_id: int,
+        after_id: int = Query(default=0, ge=0),
+        before_id: int = Query(default=0, ge=0),
+        order: str = Query(default="asc", pattern="^(asc|desc)$"),
+        limit: int = Query(default=200, ge=1, le=1000),
+        connection=Depends(get_db),
+    ):
+        """Return a keyset-paginated append-only finding timeline."""
+        finding_row = _finding_or_404(connection, finding_id)
+        asset_id = finding_row["asset_id"]
+        if order == "desc":
+            if after_id:
+                raise HTTPException(status_code=422, detail="after_id cannot be combined with descending order")
+            cursor_clause = " AND id<?" if before_id else ""
+            params = (finding_id, before_id, limit + 1) if before_id else (finding_id, limit + 1)
+            rows = connection.execute(
+                f"""SELECT id,finding_id,observed_at,event_type,previous_state,
+                           new_state,obs_ids,actor,note,history_precision,
+                           severity,text,identity_key,rule_version,occurrence_count,
+                           classification,proof_class,source_evaluation_id,
+                           resolution_proof
+                    FROM finding_event WHERE finding_id=?{cursor_clause}
+                    ORDER BY id DESC LIMIT ?""",
+                params,
+            ).fetchall()
+        else:
+            if before_id:
+                raise HTTPException(status_code=422, detail="before_id requires descending order")
+            rows = connection.execute(
+                """SELECT id,finding_id,observed_at,event_type,previous_state,
+                          new_state,obs_ids,actor,note,history_precision,
+                          severity,text,identity_key,rule_version,occurrence_count,
+                          classification,proof_class,source_evaluation_id,
+                          resolution_proof
+                   FROM finding_event WHERE finding_id=? AND id>?
+                   ORDER BY id ASC LIMIT ?""",
+                (finding_id, after_id, limit + 1),
+            ).fetchall()
+        has_more = len(rows) > limit
+        items = []
+        for row in rows[:limit]:
+            item = dict(row)
+            try:
+                raw_obs_ids = json.loads(item.get("obs_ids") or "[]")
+            except (TypeError, ValueError, json.JSONDecodeError):
+                raw_obs_ids = []
+            # Keep the immutable event payload intact, but separately expose
+            # only references that still resolve to this finding's asset.
+            item["obs_ids"] = raw_obs_ids
+            candidates = []
+            for value in raw_obs_ids if isinstance(raw_obs_ids, list) else []:
+                if (
+                    isinstance(value, int) and not isinstance(value, bool)
+                    and value > 0 and value not in candidates
+                ):
+                    candidates.append(value)
+            evidence_ids_total = len(candidates)
+            evidence_refs_truncated = evidence_ids_total > 250
+            candidates = candidates[:250]
+            refs = []
+            if candidates and asset_id is not None:
+                placeholders = ",".join("?" for _ in candidates)
+                valid_rows = connection.execute(
+                    f"""SELECT id,source,key,first_seen,last_confirmed
+                        FROM observation
+                        WHERE asset_id=? AND id IN ({placeholders})
+                        ORDER BY id""",
+                    [asset_id, *candidates],
+                ).fetchall()
+                refs = [dict(value) for value in valid_rows]
+            item["evidence_obs_ids"] = [int(value["id"]) for value in refs]
+            item["evidence_refs"] = refs
+            item["evidence_ids_total"] = evidence_ids_total
+            item["evidence_refs_truncated"] = evidence_refs_truncated
+            items.append(item)
+        next_after_id = (
+            items[-1]["id"] if order == "asc" and has_more and items else None
+        )
+        next_before_id = (
+            items[-1]["id"] if order == "desc" and has_more and items else None
+        )
+        return {
+            "finding_id": finding_id,
+            "items": items,
+            "limit": limit,
+            "order": order,
+            "has_more": has_more,
+            "next_after_id": next_after_id,
+            "next_before_id": next_before_id,
+        }
+
+    @app.post("/api/findings/{finding_id}/revalidate", status_code=202)
+    def revalidate_finding(
+        finding_id: int, connection=Depends(get_db)
+    ):
+        """Queue a passive, exact-asset revalidation for a finding's verified sources.
+
+        Unsupported/active-only evidence sources are reported, never silently
+        promoted to active scans. This request does not itself mutate finding
+        state; only a registered source-specific lifecycle proof may resolve it.
+        """
+        finding = _finding_or_404(connection, finding_id)
+        if finding["state"] not in {"open", "baseline"}:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "message": "Only open or baseline findings can be revalidated automatically.",
+                    "state": finding["state"],
+                },
+            )
+        asset_id = int(finding["asset_id"])
+        asset_kind = str(finding["asset_kind"] or "").strip().lower()
+        asset_scope = str(finding["asset_scope"] or "CANDIDATE").strip().upper()
+        if asset_kind not in {"domain", "ip"}:
+            raise HTTPException(
+                status_code=409,
+                detail={"message": "Only domain and IP findings support passive revalidation."},
+            )
+        if asset_scope == scope.OUT_OF_SCOPE:
+            raise HTTPException(
+                status_code=409,
+                detail={"message": "Out-of-scope assets cannot be revalidated."},
+            )
+
+        finding_detail = _finding_dict(connection, finding, include_observations=False)
+        if not finding_detail.get("evidence_refs_complete"):
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "message": "Evidence references are incomplete or invalid; review the finding before revalidation.",
+                    "evidence_ids_total": finding_detail.get("evidence_ids_total", 0),
+                    "evidence_count": finding_detail.get("evidence_count", 0),
+                    "evidence_ids_invalid": finding_detail.get("evidence_ids_invalid", 0),
+                },
+            )
+        evidence_refs = finding_detail.get("evidence_refs") or []
+        if not evidence_refs:
+            raise HTTPException(
+                status_code=409,
+                detail={"message": "The finding has no verified observation sources to revalidate."},
+            )
+
+        source_aliases = {
+            "dns_a": "dns",
+            "dns_aaaa": "dns",
+            "email": "email_policy",
+            "ct": "crt.sh",
+        }
+        # Keep this allowlist aligned with the execute_run() dispatch profile.
+        # Tentacles that exist in runner.py but are not dispatched by scan jobs
+        # must remain unsupported here rather than producing empty "successes".
+        passive_sources = set(jobs.default_sources("passive"))
+        domain_only_sources = {
+            "email_policy", "crt.sh", "threat_intel", "sslbl_cert",
+            "passive_dns",
+        }
+        ip_only_sources = {
+            "local_ip2asn", "local_rir_stats", "local_geoip", "public_feeds",
+        }
+        selected_sources = set()
+        unsupported_sources = set()
+        for reference in evidence_refs:
+            source_name = str(reference.get("source") or "").strip().lower()
+            mapped = source_aliases.get(source_name, source_name)
+            compatible_kind = (
+                mapped not in domain_only_sources | ip_only_sources
+                or (mapped in domain_only_sources and asset_kind == "domain")
+                or (mapped in ip_only_sources and asset_kind == "ip")
+            )
+            if mapped in passive_sources and compatible_kind:
+                selected_sources.add(mapped)
+            else:
+                unsupported_sources.add(source_name or "(unknown)")
+        if not selected_sources:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "message": "This finding only references active-only or unsupported sources. Use the explicit scan workflow to revalidate them.",
+                    "unsupported_sources": sorted(unsupported_sources),
+                    "active_scans_started": False,
+                },
+            )
+
+        requested_sources = sorted(selected_sources)
+        # Serialize deduplication and queue insertion so concurrent button
+        # presses cannot create two revalidation runs for the same finding.
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            pending = connection.execute(
+                """SELECT r.id,r.sources_json,t.payload
+                   FROM scan_run r
+                   JOIN task t ON t.run_id=r.id AND t.kind='scan'
+                   WHERE r.org_id=? AND r.status IN ('queued','running')
+                     AND t.status IN ('queued','running')
+                   ORDER BY r.id DESC LIMIT 100""",
+                (int(finding["org_id"]),),
+            ).fetchall()
+            for row in pending:
+                try:
+                    payload = json.loads(row["payload"] or "{}")
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    payload = {}
+                if (
+                    isinstance(payload, dict)
+                    and payload.get("revalidation_finding_id") == finding_id
+                ):
+                    try:
+                        existing_sources = json.loads(row["sources_json"] or "[]")
+                    except (TypeError, ValueError, json.JSONDecodeError):
+                        existing_sources = requested_sources
+                    connection.commit()
+                    return {
+                        "finding_id": finding_id,
+                        "run_id": int(row["id"]),
+                        "asset_id": asset_id,
+                        "status": "queued_or_running",
+                        "mode": "passive",
+                        "sources": existing_sources,
+                        "unsupported_sources": sorted(unsupported_sources),
+                        "already_queued": True,
+                        "active_scans_started": False,
+                    }
+
+            run_id = jobs.create_run(
+                connection,
+                int(finding["org_id"]),
+                mode="passive",
+                source_names=requested_sources,
+                limit=1,
+                hours=48,
+                asset_ids=[asset_id],
+                revalidation_finding_id=finding_id,
+                commit=False,
+            )
+            connection.commit()
+        except ValueError as exc:
+            connection.rollback()
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except Exception:
+            connection.rollback()
+            raise
+        jobs.start_run_async(run_id)
+        return {
+            "finding_id": finding_id,
+            "run_id": int(run_id),
+            "asset_id": asset_id,
+            "status": "queued",
+            "mode": "passive",
+            "sources": requested_sources,
+            "unsupported_sources": sorted(unsupported_sources),
+            "already_queued": False,
+            "active_scans_started": False,
+            "lifecycle_note": (
+                "TTL expiry only requests revalidation. Finding state changes "
+                "only when an applicable source-specific proof policy succeeds."
+            ),
+        }
+
     @app.post("/api/findings/{finding_id}/state")
     def set_finding_state(
         finding_id: int, payload: FindingStateUpdate, connection=Depends(get_db)
@@ -776,7 +1118,10 @@ def create_app() -> FastAPI:
         if payload.state not in allowed:
             raise HTTPException(status_code=422, detail="Invalid finding state")
         connection.execute(
-            "UPDATE finding SET state=?,note=? WHERE id=?",
+            """UPDATE finding
+               SET state=?,note=?,resolution_source_evaluation_id=NULL,
+                   resolution_proof=NULL
+               WHERE id=?""",
             (payload.state, payload.note.strip(), finding_id),
         )
         connection.commit()

@@ -7,6 +7,8 @@ import type {
   DiffResult,
   Exclusion,
   Finding,
+  FindingHistoryPage,
+  FindingRevalidationResult,
   GraphData,
   Org,
   Overview,
@@ -107,10 +109,17 @@ export const api = {
     return request<Paginated<Finding>>(`/api/orgs/${orgId}/findings?${q}`);
   },
   getFinding: (id: number) => request<Finding>(`/api/findings/${id}`),
+  getFindingHistory: (id: number) =>
+    request<FindingHistoryPage>(`/api/findings/${id}/history?order=desc&limit=20`),
   setFindingState: (id: number, state: string, note = "") =>
     request<{ ok: boolean }>(`/api/findings/${id}/state`, {
       method: "POST",
       body: JSON.stringify({ state, note }),
+    }),
+
+  revalidateFinding: (id: number) =>
+    request<FindingRevalidationResult>(`/api/findings/${id}/revalidate`, {
+      method: "POST",
     }),
 
   orgRisk: (orgId: number) => request<RiskOverview>(`/api/orgs/${orgId}/risk`),

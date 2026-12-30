@@ -75,7 +75,7 @@ class DnsCacheFailureTests(unittest.TestCase):
         runner._dns_cache.clear()
         with patch(
             "aegis.runner.dns.resolve",
-            return_value={"values": [], "errors": {"system": "timeout"}},
+            return_value={"values": [], "agree": False, "per_resolver": {"system": []}, "errors": {"system": "timeout"}},
         ) as resolve:
             first = runner.cached_dns("example.com", "A", tuple())
             second = runner.cached_dns("example.com", "A", tuple())
@@ -96,7 +96,7 @@ class EmailPolicyEvidenceTests(unittest.TestCase):
     def test_completed_empty_txt_queries_prove_missing_policy(self):
         with patch(
             "aegis.tentacles.email.dnsmod.resolve",
-            return_value={"values": [], "errors": {"system": "no_answer"}},
+            return_value={"values": [], "agree": True, "per_resolver": {"system": []}, "errors": {"system": "no_answer"}},
         ):
             result = email.Email.check("example.com")
         self.assertEqual(result["spf"], {"status": "missing"})

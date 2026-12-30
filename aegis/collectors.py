@@ -104,14 +104,20 @@ def dns_records(domain: str) -> CollectorItems:
             if not isinstance(response, dict):
                 raise ValueError("DNS resolver returned a non-object response")
             values = response.get("values", [])
+            answer_ttl = response.get("ttl")
             if values:
-                result.append({"key": "dns_" + record_type.lower(), "value": values})
+                result.append({
+                    "key": "dns_" + record_type.lower(),
+                    "value": values,
+                    "ttl": answer_ttl,
+                })
                 if record_type in {"A", "AAAA"}:
                     for address in values:
                         result.append({
                             "key": "dns_" + record_type.lower(),
                             "value": address,
                             "asset_value": address,
+                            "ttl": answer_ttl,
                         })
             for resolver_name, error in (response.get("errors") or {}).items():
                 error_name = str(error).lower()

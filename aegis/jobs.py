@@ -2,6 +2,10 @@
 from __future__ import annotations
 import json, logging, os, random, sqlite3, threading, time, traceback
 from . import db, runner, diff, sources, scope
+from .source_evidence import (
+    apply_dns_a_lifecycle_policy, apply_dns_aaaa_lifecycle_policy,
+    apply_email_policy_lifecycle_policy, record_source_evaluation,
+)
 
 _lock = threading.Lock()
 _threads: dict[int, threading.Thread] = {}
@@ -346,6 +350,28 @@ def get_run(c, run_id):
     d = _run_dict(r)
     tasks = c.execute("SELECT * FROM scan_task WHERE run_id=? ORDER BY id", (run_id,)).fetchall()
     d["tasks"] = [db.row_to_dict(t) for t in tasks]
+    source_rows = c.execute(
+        """SELECT id,run_id,org_id,source,dataset_key,asset_ids_json,status,
+                  coverage_complete,absence_authoritative,started,finished,
+                  details_json,created
+           FROM source_evaluation WHERE run_id=? ORDER BY id""",
+        (run_id,),
+    ).fetchall()
+    source_evaluations = []
+    for source_row in source_rows:
+        item = db.row_to_dict(source_row)
+        try:
+            item["asset_ids"] = json.loads(item.pop("asset_ids_json") or "[]")
+        except (TypeError, ValueError, json.JSONDecodeError):
+            item["asset_ids"] = []
+        try:
+            item["details"] = json.loads(item.pop("details_json") or "{}")
+        except (TypeError, ValueError, json.JSONDecodeError):
+            item["details"] = {}
+        item["coverage_complete"] = bool(item["coverage_complete"])
+        item["absence_authoritative"] = bool(item["absence_authoritative"])
+        source_evaluations.append(item)
+    d["source_evaluations"] = source_evaluations
     return d
 
 
@@ -362,7 +388,7 @@ def _run_dict(r):
 def create_run(
     c, org_id, mode="passive", source_names=None, limit=300,
     brute=False, wayback=False, hours=48, asset_ids=None,
-    monitoring_schedule_id=None, commit=True,
+    monitoring_schedule_id=None, commit=True, revalidation_finding_id=None,
 ):
     if mode not in ("passive", "active", "full"):
         raise ValueError("mode must be passive|active|full")
@@ -399,6 +425,14 @@ def create_run(
         })
     if monitoring_schedule_id is not None:
         payload["monitoring_schedule_id"] = int(monitoring_schedule_id)
+    if revalidation_finding_id is not None:
+        if (
+            isinstance(revalidation_finding_id, bool)
+            or not isinstance(revalidation_finding_id, int)
+            or revalidation_finding_id <= 0
+        ):
+            raise ValueError("revalidation_finding_id must be a positive integer")
+        payload["revalidation_finding_id"] = int(revalidation_finding_id)
     db.enqueue(c, "scan", payload, run_id=run_id, commit=False)
     if commit:
         c.commit()
@@ -907,6 +941,260 @@ def _task_status(c, run_id, source, status, message=""):
     c.commit()
 
 
+_SOURCE_EVALUATION_DATASETS = {
+    # scope-key: (persisted scan_task source, exact dataset)
+    "dns": ("dns", "domain_dns_records"),
+    "dns_A_authority": ("dns", "domain_dns_A_rrset"),
+    "dns_AAAA_authority": ("dns", "domain_dns_AAAA_rrset"),
+    "dns_ptr": ("dns", "ip_reverse_dns_records"),
+    "email_policy": ("email_policy", "domain_email_policy"),
+    "email_policy_spf": ("email_policy", "domain_email_spf"),
+    "email_policy_dmarc": ("email_policy", "domain_email_dmarc"),
+    "crt.sh": ("crt.sh", "ct_certificate_names"),
+    "local_ip2asn": ("local_ip2asn", "ip_asn_metadata"),
+    "local_rir_stats": ("local_rir_stats", "ip_rir_allocation"),
+    "local_geoip": ("local_geoip", "ip_geolocation"),
+    "public_feeds": ("public_feeds", "ip_public_feed_correlation"),
+    "nvd": ("nvd", "cpe_nvd_vulnerability_lookup"),
+    "vuln_intel": ("vuln_intel", "cve_enrichment_lookup"),
+    "osv_packages": ("osv_packages", "package_osv_vulnerability_lookup"),
+    "sslbl_cert": ("sslbl_cert", "domain_sslbl_certificate_correlation"),
+    "service_probe_endpoint": ("service_probe", "service_endpoint_tls_probe"),
+    "service_probe_certificate": ("service_probe", "certificate_endpoint_tls_validation"),
+    "network_scan_ip": ("network_scan", "ip_network_scan"),
+    "network_scan_domain": ("network_scan", "domain_network_scan"),
+    "http_tls": ("http_tls", "domain_http_tls"),
+    "crawler": ("crawler", "domain_crawl_metadata"),
+    "dns_brute": ("dns_brute", "domain_subdomain_brute"),
+    "dns_brute_via_dns": ("dns", "domain_subdomain_brute"),
+}
+
+
+def _record_source_evaluations(
+    c, run_id: int, source_asset_ids: dict,
+    source_asset_results: dict | None = None,
+) -> dict:
+    """Append exact source scopes; only certified DNS A snapshots may authorize absence."""
+    recorded = []
+    errors = []
+    source_asset_results = source_asset_results if isinstance(source_asset_results, dict) else {}
+    run_row = c.execute("SELECT status FROM scan_run WHERE id=?", (int(run_id),)).fetchone()
+    globally_done = bool(run_row and str(run_row["status"] or "").lower() == "done")
+    for scope_key, (source_name, dataset_key) in _SOURCE_EVALUATION_DATASETS.items():
+        raw_ids = source_asset_ids.get(scope_key) if isinstance(source_asset_ids, dict) else None
+        if not isinstance(raw_ids, (list, tuple, set)) or not raw_ids:
+            continue
+        asset_ids = sorted({
+            int(value) for value in raw_ids
+            if isinstance(value, int) and not isinstance(value, bool) and value > 0
+        })
+        if not asset_ids:
+            continue
+        task = c.execute(
+            "SELECT status FROM scan_task WHERE run_id=? AND source=?",
+            (run_id, source_name),
+        ).fetchone()
+        if task is None:
+            continue
+        task_status = str(task["status"] or "").strip().lower()
+        if task_status not in {"done", "partial", "failed", "skipped", "cancelled"}:
+            continue
+
+        details = {
+            "collector": "aegis.runner.run_org",
+            "scope_key": scope_key,
+            "evaluation_mode": "execution_only",
+            "coverage_certified": False,
+            "absence_authority": False,
+            "reason": (
+                "The adapter does not provide a complete per-asset result and "
+                "registered negative-proof contract."
+            ),
+        }
+        coverage_complete = False
+        absence_authoritative = False
+        if scope_key in {"dns_A_authority", "dns_AAAA_authority"}:
+            raw_results = source_asset_results.get(dataset_key)
+            expected = {str(value) for value in asset_ids}
+            if isinstance(raw_results, dict) and set(raw_results) == expected:
+                complete_results = {
+                    str(asset_id): raw_results[str(asset_id)]
+                    for asset_id in asset_ids
+                    if isinstance(raw_results.get(str(asset_id)), dict)
+                    and raw_results[str(asset_id)].get("coverage_complete") is True
+                    and raw_results[str(asset_id)].get("outcome") in {"positive", "negative"}
+                }
+                coverage_complete = (
+                    globally_done
+                    and task_status == "done"
+                    and set(raw_results) == expected
+                    and set(complete_results) == expected
+                )
+                absence_authoritative = coverage_complete
+                details = {
+                    "collector": "aegis.runner.run_org",
+                    "scope_key": scope_key,
+                    "evaluation_mode": "per_asset_resolver_consensus",
+                    "coverage_certified": coverage_complete,
+                    "absence_authority": absence_authoritative,
+                    "asset_results": complete_results,
+                    "reason": (
+                        "Every evaluated domain has a complete resolver-consensus result."
+                        if coverage_complete else
+                        "At least one domain lacks a complete resolver-consensus result."
+                    ),
+                }
+            else:
+                details = {
+                    **details,
+                    "evaluation_mode": "per_asset_resolver_consensus",
+                    "reason": "The exact source scope has no matching per-asset DNS A results.",
+                }
+        elif scope_key in {"email_policy_spf", "email_policy_dmarc"}:
+            policy_key = "spf" if scope_key.endswith("_spf") else "dmarc"
+            expected_proof = f"{policy_key}_policy_present_consensus"
+            raw_results = source_asset_results.get(dataset_key)
+            expected = {str(value) for value in asset_ids}
+            per_asset_results = {}
+            if isinstance(raw_results, dict) and set(raw_results) == expected:
+                for asset_id in asset_ids:
+                    result = raw_results.get(str(asset_id))
+                    if not isinstance(result, dict):
+                        continue
+                    if (
+                        result.get("coverage_complete") is not True
+                        or result.get("outcome") not in {"positive", "negative"}
+                        or isinstance(result.get("resolver_count"), bool)
+                        or not isinstance(result.get("resolver_count"), int)
+                        or result.get("resolver_count") < 2
+                        or result.get("cache_hit") is not False
+                    ):
+                        continue
+                    policy_present = result.get("policy_present")
+                    if result["outcome"] == "negative":
+                        if policy_present is not True or result.get("negative_proof") != expected_proof:
+                            continue
+                    elif policy_present is not False or result.get("negative_proof") is not None:
+                        continue
+                    per_asset_results[str(asset_id)] = {
+                        **result,
+                        "coverage_complete": True,
+                        "outcome": result["outcome"],
+                        "negative_proof": (
+                            expected_proof if result["outcome"] == "negative" else None
+                        ),
+                    }
+            coverage_complete = (
+                globally_done
+                and task_status == "done"
+                and set(per_asset_results) == expected
+            )
+            absence_authoritative = coverage_complete
+            details = {
+                "collector": "aegis.runner.run_org",
+                "scope_key": scope_key,
+                "policy_key": policy_key,
+                "evaluation_mode": "per_asset_policy_resolver_consensus",
+                "coverage_certified": coverage_complete,
+                "absence_authority": absence_authoritative,
+                "asset_results": per_asset_results,
+                "reason": (
+                    f"Every scoped asset has a complete {policy_key.upper()} resolver-consensus result."
+                    if coverage_complete
+                    else f"At least one scoped asset lacks a complete {policy_key.upper()} resolver-consensus result."
+                ),
+            }
+        elif scope_key == "email_policy":
+            raw_results = source_asset_results.get(dataset_key)
+            expected = {str(value) for value in asset_ids}
+            if isinstance(raw_results, dict) and set(raw_results) == expected:
+                per_asset_policy_results = {
+                    str(asset_id): {
+                        policy: raw_results[str(asset_id)][policy]
+                        for policy in ("spf", "dmarc")
+                    }
+                    for asset_id in asset_ids
+                    if isinstance(raw_results.get(str(asset_id)), dict)
+                    and all(
+                        isinstance(raw_results[str(asset_id)].get(policy), dict)
+                        and isinstance(
+                            raw_results[str(asset_id)][policy].get("coverage_complete"),
+                            bool,
+                        )
+                        and raw_results[str(asset_id)][policy].get("outcome")
+                            in {"positive", "negative", "unknown"}
+                        for policy in ("spf", "dmarc")
+                    )
+                }
+                if set(per_asset_policy_results) == expected:
+                    details = {
+                        "collector": "aegis.runner.run_org",
+                        "scope_key": scope_key,
+                        "evaluation_mode": "per_asset_policy_resolver_consensus",
+                        # This is retained for audit only. Email-policy closure
+                        # remains disabled until an exact registry proof contract
+                        # and a lifecycle policy exist for each rule identity.
+                        "coverage_certified": False,
+                        "absence_authority": False,
+                        "policy_results": per_asset_policy_results,
+                        "reason": (
+                            "Per-policy SPF/DMARC resolver evaluations are retained "
+                            "for audit; automatic absence authority is not enabled."
+                        ),
+                    }
+                else:
+                    details = {
+                        **details,
+                        "evaluation_mode": "per_asset_policy_resolver_consensus",
+                        "reason": (
+                            "The email-policy result map is missing SPF/DMARC "
+                            "evaluation metadata for one or more scoped assets."
+                        ),
+                    }
+            else:
+                details = {
+                    **details,
+                    "evaluation_mode": "per_asset_policy_resolver_consensus",
+                    "reason": (
+                        "The exact source scope has no matching per-asset "
+                        "email-policy results."
+                    ),
+                }
+        try:
+            evaluation_id = record_source_evaluation(
+                c,
+                run_id=int(run_id),
+                source=source_name,
+                dataset_key=dataset_key,
+                asset_ids=asset_ids,
+                status=task_status,
+                coverage_complete=coverage_complete,
+                absence_authoritative=absence_authoritative,
+                details=details,
+            )
+            recorded.append({
+                "id": evaluation_id,
+                "source": source_name,
+                "scope_key": scope_key,
+                "dataset_key": dataset_key,
+                "status": task_status,
+                "asset_count": len(asset_ids),
+                "coverage_complete": coverage_complete,
+                "absence_authoritative": absence_authoritative,
+            })
+        except Exception as exc:
+            log.exception(
+                "Could not record source evaluation for run %s source %s",
+                run_id, source_name,
+            )
+            errors.append({
+                "source": source_name,
+                "error": type(exc).__name__,
+                "message": str(exc)[:240],
+            })
+    return {"recorded": recorded, "errors": errors}
+
+
 def execute_run(run_id: int):
     """Claim and execute one queued scan with a renewable, fenced worker lease."""
     c = _conn()
@@ -916,6 +1204,8 @@ def execute_run(run_id: int):
     lease_lost = threading.Event()
     lease_thread = None
     stats = {"partial": False, "errors": [], "runner": {}, "probe": {}, "findings_new": 0}
+    source_asset_scopes: dict[str, list[int]] = {}
+    source_asset_results: dict[str, dict[str, dict]] = {}
     try:
         # A conditional run transition plus an exact task lease prevents two
         # API workers (or two processes) from executing the same queued run.
@@ -950,6 +1240,13 @@ def execute_run(run_id: int):
         payload = json.loads(payload_row.get("payload") or "{}")
         if not isinstance(payload, dict):
             raise ValueError("scan task payload must be a JSON object")
+        revalidation_finding_id = payload.get("revalidation_finding_id")
+        if (
+            isinstance(revalidation_finding_id, int)
+            and not isinstance(revalidation_finding_id, bool)
+            and revalidation_finding_id > 0
+        ):
+            stats["revalidation_finding_id"] = int(revalidation_finding_id)
         srcs = json.loads(run["sources_json"] or "[]")
         if not isinstance(srcs, list):
             raise ValueError("scan sources must be a JSON array")
@@ -1033,6 +1330,25 @@ def execute_run(run_id: int):
                         asset_ids=asset_ids,
                     )
                     _assert_worker_lease(c, int(payload_row["id"]), lease_token, lease_lost)
+                    for name, ids in (st.get("source_asset_ids") or {}).items():
+                        if not isinstance(ids, (list, tuple, set)):
+                            continue
+                        source_asset_scopes[str(name)] = sorted(
+                            set(source_asset_scopes.get(str(name), []))
+                            | {
+                                int(value) for value in ids
+                                if isinstance(value, int) and not isinstance(value, bool) and value > 0
+                            }
+                        )
+                    for dataset_key, results in (st.get("source_asset_results") or {}).items():
+                        if isinstance(results, dict):
+                            source_asset_results.setdefault(str(dataset_key), {}).update({
+                                str(asset_key): result
+                                for asset_key, result in results.items()
+                                if str(asset_key).isdecimal() and isinstance(result, dict)
+                            })
+                    st.pop("source_asset_ids", None)
+                    st.pop("source_asset_results", None)
                     stats["runner"] = st
                     source_errors = st.get("source_errors", [])
                     failed_sources = {
@@ -1086,6 +1402,17 @@ def execute_run(run_id: int):
                         asset_ids=asset_ids,
                     )
                     _assert_worker_lease(c, int(payload_row["id"]), lease_token, lease_lost)
+                    for name, ids in (st.get("source_asset_ids") or {}).items():
+                        if not isinstance(ids, (list, tuple, set)):
+                            continue
+                        source_asset_scopes[str(name)] = sorted(
+                            set(source_asset_scopes.get(str(name), []))
+                            | {
+                                int(value) for value in ids
+                                if isinstance(value, int) and not isinstance(value, bool) and value > 0
+                            }
+                        )
+                    st.pop("source_asset_ids", None)
                     stats["probe"] = st
                     active_errors = st.get("source_errors", [])
                     errors_by_source = {}
@@ -1121,7 +1448,18 @@ def execute_run(run_id: int):
                         limit=limit,
                         real_sources=True,
                         enabled_sources={"sslbl_cert"},
+                        asset_ids=asset_ids,
                     )
+                    for name, ids in (sslbl_stats.get("source_asset_ids") or {}).items():
+                        if isinstance(ids, (list, tuple, set)):
+                            source_asset_scopes[str(name)] = sorted(
+                                set(source_asset_scopes.get(str(name), []))
+                                | {
+                                    int(value) for value in ids
+                                    if isinstance(value, int) and not isinstance(value, bool) and value > 0
+                                }
+                            )
+                    sslbl_stats.pop("source_asset_ids", None)
                     stats["sslbl_cert"] = sslbl_stats
                     sslbl_errors = [
                         item for item in sslbl_stats.get("source_errors", [])
@@ -1193,6 +1531,42 @@ def execute_run(run_id: int):
                     "completed with source errors" if stats["partial"] else "ok", run_id,
                 ),
             )
+            # Absence closure is allowed only when the entire run and exact source
+            # evaluation are complete; partial/failed runs remain diagnostic-only.
+            evaluation_result = _record_source_evaluations(
+                c, int(run_id), source_asset_scopes, source_asset_results
+            )
+            stats["source_evaluations_recorded"] = evaluation_result["recorded"]
+            if evaluation_result["errors"]:
+                stats["source_evaluation_errors"] = evaluation_result["errors"]
+            lifecycle_results = []
+            lifecycle_errors = []
+            for evaluation in evaluation_result["recorded"]:
+                dataset_key = evaluation.get("dataset_key")
+                if dataset_key == "domain_dns_A_rrset":
+                    lifecycle_policy = apply_dns_a_lifecycle_policy
+                elif dataset_key == "domain_dns_AAAA_rrset":
+                    lifecycle_policy = apply_dns_aaaa_lifecycle_policy
+                elif dataset_key in {"domain_email_spf", "domain_email_dmarc"}:
+                    lifecycle_policy = apply_email_policy_lifecycle_policy
+                else:
+                    continue
+                try:
+                    lifecycle_results.append(lifecycle_policy(c, int(evaluation["id"])))
+                except Exception as lifecycle_error:
+                    log.exception(
+                        "Could not apply finding lifecycle for evaluation %s",
+                        evaluation.get("id"),
+                    )
+                    lifecycle_errors.append({
+                        "evaluation_id": evaluation.get("id"),
+                        "error": type(lifecycle_error).__name__,
+                    })
+            if lifecycle_results:
+                stats["finding_lifecycle_updates"] = lifecycle_results
+            if lifecycle_errors:
+                stats["finding_lifecycle_errors"] = lifecycle_errors
+            c.execute("UPDATE scan_run SET stats_json=? WHERE id=?", (json.dumps(stats), run_id))
             if not db.finish(c, payload_row["id"], lease_token=lease_token):
                 c.rollback()
                 return
