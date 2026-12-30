@@ -358,3 +358,15 @@ Branch `aegis/finding-lifecycle-history` adds an explicit revalidation request p
 The request does not directly change finding state. TTL expiry only makes evidence due for revalidation; it is never interpreted as disappearance. Automatic closure remains restricted to the existing exact, fresh, non-cached, per-asset DNS A/AAAA resolver-consensus proof contracts.
 
 Still open: generic stale scheduling/expiry, adapter TTL propagation beyond the sources already covered, authoritative negative/positive proof contracts for other datasets and their disappeared-evidence regression fixtures. No source outage or missing observation is used as a negative proof.
+
+## 28. Canonical finding writer and static producer inventory (2026-12-30)
+
+The last direct production finding writer outside `diff.save()` was `AEGISEngine.add_finding()`. It previously wrote rows directly and could bypass stable rule identity, recurrence, canonical evidence handling and lifecycle history.
+
+- Engine findings now use the shared `diff.save()` implementation and therefore receive the same identity, classification, recurrence and append-only `finding_event` semantics as scan-generated findings.
+- The engine checks that the asset belongs to its own organization and requires at least one valid observation reference belonging to that exact asset. Arbitrary, foreign, malformed and missing citations cannot be attached.
+- An optional identity discriminator supports multiple instances of one rule on one asset; deterministic dictionary key ordering preserves identity across equivalent input objects. Existing positional arguments remain compatible and confidence is retained.
+- Tests exercise idempotency, evidence replacement, resolved-to-open recurrence, per-instance identity, missing-evidence rejection and cross-organization asset rejection.
+- A new AST-based regression extracts literal kind strings from the current `classify()`, `compute()` and `static_checks()` implementations, then requires each to be present in both the explicit producer inventory and canonical rule catalogue. The generated DNS A/AAAA kinds are explicitly covered separately.
+
+This closes one bypass and hardens the current static producer inventory. It does not mean every future adapter has an authoritative proof contract: dynamic/legacy rule kinds stay unclassified until registered, and remaining source/dataset proof contracts plus semantic rule reviews remain open.
