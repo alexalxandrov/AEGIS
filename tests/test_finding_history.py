@@ -328,13 +328,21 @@ def test_finding_history_api_returns_state_timeline():
                            ) VALUES(?,'test','marker','"api evidence"',1,1,60)""",
                         (asset_id,),
                     ).lastrowid
+                    fresh_observation_id = connection.execute(
+                        """INSERT INTO observation(
+                               asset_id,source,key,value,first_seen,last_confirmed,ttl
+                           ) VALUES(?,'test','fresh','"fresh evidence"',?,?,3600)""",
+                        (asset_id, time.time(), time.time()),
+                    ).lastrowid
                     finding_id = connection.execute(
                         """INSERT INTO finding(
                                asset_id,kind,severity,state,text,obs_ids,created
                            ) VALUES(?,'API_TEST','high','open','API timeline test',?,?)""",
                         (
                             asset_id,
-                            json.dumps([observation_id, foreign_observation_id]),
+                            json.dumps([
+                                observation_id, fresh_observation_id, foreign_observation_id
+                            ]),
                             time.time(),
                         ),
                     ).lastrowid
@@ -345,12 +353,17 @@ def test_finding_history_api_returns_state_timeline():
                 detail = client.get(f"/api/findings/{finding_id}")
                 assert detail.status_code == 200
                 detail_item = detail.json()
-                assert detail_item["evidence_obs_ids"] == [observation_id]
-                assert detail_item["evidence_ids_total"] == 2
-                assert detail_item["evidence_count"] == 1
+                assert detail_item["evidence_obs_ids"] == [
+                    observation_id, fresh_observation_id
+                ]
+                assert detail_item["evidence_ids_total"] == 3
+                assert detail_item["evidence_count"] == 2
                 assert detail_item["evidence_refs_truncated"] is False
                 assert detail_item["evidence_sources"] == ["test"]
-                assert detail_item["evidence_refs"] == [{
+                refs_by_id = {
+                    item["id"]: item for item in detail_item["evidence_refs"]
+                }
+                assert refs_by_id[observation_id] == {
                     "id": observation_id,
                     "source": "test",
                     "key": "marker",
@@ -359,12 +372,17 @@ def test_finding_history_api_returns_state_timeline():
                     "ttl": 60.0,
                     "expires_at": 61.0,
                     "freshness": "expired",
-                }]
-                assert detail_item["evidence_freshness"] == "expired"
+                }
+                assert refs_by_id[fresh_observation_id]["freshness"] == "fresh"
+                assert refs_by_id[fresh_observation_id]["ttl"] == 3600.0
+                assert refs_by_id[fresh_observation_id]["expires_at"] > time.time()
+                assert detail_item["evidence_freshness"] == "mixed"
                 assert detail_item["evidence_freshness_checked_at"] >= 61
-                assert [item["id"] for item in detail_item["observations"]] == [observation_id]
+                assert [
+                    item["id"] for item in detail_item["observations"]
+                ] == [observation_id, fresh_observation_id]
                 assert detail_item["obs_ids"] == json.dumps([
-                    observation_id, foreign_observation_id
+                    observation_id, fresh_observation_id, foreign_observation_id
                 ])
 
                 listing = client.get(
@@ -376,7 +394,10 @@ def test_finding_history_api_returns_state_timeline():
                     item for item in listing.json()["items"]
                     if item["id"] == finding_id
                 )
-                assert listing_item["evidence_obs_ids"] == [observation_id]
+                assert listing_item["evidence_obs_ids"] == [
+                    observation_id, fresh_observation_id
+                ]
+                assert listing_item["evidence_freshness"] == "mixed"
                 assert listing_item["evidence_refs"][0]["source"] == "test"
 
                 changed = client.post(
@@ -395,9 +416,12 @@ def test_finding_history_api_returns_state_timeline():
                 assert [item["event_type"] for item in first_page["items"]] == ["created"]
                 assert first_page["has_more"] is True
                 assert first_page["items"][0]["obs_ids"] == [
-                    observation_id, foreign_observation_id
+                    observation_id, fresh_observation_id, foreign_observation_id
                 ]
-                assert first_page["items"][0]["evidence_obs_ids"] == [observation_id]
+                assert first_page["items"][0]["evidence_obs_ids"] == [
+                    observation_id, fresh_observation_id
+                ]
+                assert len(first_page["items"][0]["evidence_refs"]) == 2
                 assert first_page["items"][0]["evidence_refs"][0]["source"] == "test"
                 assert first_page["items"][0]["severity"] == "high"
                 assert first_page["items"][0]["text"] == "API timeline test"
