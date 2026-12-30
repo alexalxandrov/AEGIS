@@ -504,6 +504,7 @@ def _task_status(c, run_id, source, status, message=""):
 _SOURCE_EVALUATION_DATASETS = {
     # scope-key: (persisted scan_task source, exact dataset)
     "dns": ("dns", "domain_dns_records"),
+    "dns_A_authority": ("dns", "domain_dns_A_rrset"),
     "dns_ptr": ("dns", "ip_reverse_dns_records"),
     "crt.sh": ("crt.sh", "ct_certificate_names"),
     "local_ip2asn": ("local_ip2asn", "ip_asn_metadata"),
@@ -525,18 +526,23 @@ _SOURCE_EVALUATION_DATASETS = {
 }
 
 
-def _record_source_evaluations(c, run_id: int, source_asset_ids: dict) -> dict:
-    """Append execution-only evaluations for collectors with known asset scopes.
-
-    The current DNS and CT adapters do not expose a per-asset completeness
-    certificate. Their ledger rows therefore remain non-authoritative even
-    when the persisted source task completed successfully.
-    """
+def _record_source_evaluations(
+    c, run_id: int, source_asset_ids: dict,
+    source_asset_results: dict | None = None,
+) -> dict:
+    """Append exact source scopes; only certified DNS A snapshots may authorize absence."""
     recorded = []
     errors = []
+    source_asset_results = source_asset_results if isinstance(source_asset_results, dict) else {}
     for scope_key, (source_name, dataset_key) in _SOURCE_EVALUATION_DATASETS.items():
         raw_ids = source_asset_ids.get(scope_key) if isinstance(source_asset_ids, dict) else None
         if not isinstance(raw_ids, (list, tuple, set)) or not raw_ids:
+            continue
+        asset_ids = sorted({
+            int(value) for value in raw_ids
+            if isinstance(value, int) and not isinstance(value, bool) and value > 0
+        })
+        if not asset_ids:
             continue
         task = c.execute(
             "SELECT status FROM scan_task WHERE run_id=? AND source=?",
@@ -547,27 +553,66 @@ def _record_source_evaluations(c, run_id: int, source_asset_ids: dict) -> dict:
         task_status = str(task["status"] or "").strip().lower()
         if task_status not in {"done", "partial", "failed", "skipped", "cancelled"}:
             continue
+
+        details = {
+            "collector": "aegis.runner.run_org",
+            "scope_key": scope_key,
+            "evaluation_mode": "execution_only",
+            "coverage_certified": False,
+            "absence_authority": False,
+            "reason": (
+                "The adapter does not provide a complete per-asset result and "
+                "registered negative-proof contract."
+            ),
+        }
+        coverage_complete = False
+        absence_authoritative = False
+        if scope_key == "dns_A_authority":
+            raw_results = source_asset_results.get(dataset_key)
+            expected = {str(value) for value in asset_ids}
+            if isinstance(raw_results, dict) and set(raw_results) == expected:
+                complete_results = {
+                    str(asset_id): raw_results[str(asset_id)]
+                    for asset_id in asset_ids
+                    if isinstance(raw_results.get(str(asset_id)), dict)
+                    and raw_results[str(asset_id)].get("coverage_complete") is True
+                    and raw_results[str(asset_id)].get("outcome") in {"positive", "negative"}
+                }
+                coverage_complete = (
+                    task_status == "done"
+                    and len(complete_results) == len(asset_ids)
+                )
+                absence_authoritative = coverage_complete
+                details = {
+                    "collector": "aegis.runner.run_org",
+                    "scope_key": scope_key,
+                    "evaluation_mode": "per_asset_resolver_consensus",
+                    "coverage_certified": coverage_complete,
+                    "absence_authority": absence_authoritative,
+                    "asset_results": complete_results,
+                    "reason": (
+                        "Every evaluated domain has a complete resolver-consensus result."
+                        if coverage_complete else
+                        "At least one domain lacks a complete resolver-consensus result."
+                    ),
+                }
+            else:
+                details = {
+                    **details,
+                    "evaluation_mode": "per_asset_resolver_consensus",
+                    "reason": "The exact source scope has no matching per-asset DNS A results.",
+                }
         try:
             evaluation_id = record_source_evaluation(
                 c,
                 run_id=int(run_id),
                 source=source_name,
                 dataset_key=dataset_key,
-                asset_ids=list(raw_ids),
+                asset_ids=asset_ids,
                 status=task_status,
-                coverage_complete=False,
-                absence_authoritative=False,
-                details={
-                    "collector": "aegis.runner.run_org",
-                    "scope_key": scope_key,
-                    "evaluation_mode": "execution_only",
-                    "coverage_certified": False,
-                    "absence_authority": False,
-                    "reason": (
-                        "The adapter does not yet provide a per-asset completeness "
-                        "certificate or authoritative negative-result proof."
-                    ),
-                },
+                coverage_complete=coverage_complete,
+                absence_authoritative=absence_authoritative,
+                details=details,
             )
             recorded.append({
                 "id": evaluation_id,
@@ -575,7 +620,9 @@ def _record_source_evaluations(c, run_id: int, source_asset_ids: dict) -> dict:
                 "scope_key": scope_key,
                 "dataset_key": dataset_key,
                 "status": task_status,
-                "asset_count": len(raw_ids),
+                "asset_count": len(asset_ids),
+                "coverage_complete": coverage_complete,
+                "absence_authoritative": absence_authoritative,
             })
         except Exception as exc:
             log.exception(
@@ -596,6 +643,7 @@ def execute_run(run_id: int):
     payload_row = None
     stats = {"partial": False, "errors": [], "runner": {}, "probe": {}, "findings_new": 0}
     source_asset_scopes: dict[str, list[int]] = {}
+    source_asset_results: dict[str, dict[str, dict]] = {}
     try:
         # A conditional run transition plus an exact task lease prevents two
         # API workers (or two processes) from executing the same queued run.
@@ -697,7 +745,15 @@ def execute_run(run_id: int):
                         for name, ids in (st.get("source_asset_ids") or {}).items()
                         if isinstance(ids, (list, tuple, set))
                     })
+                    for dataset_key, results in (st.get("source_asset_results") or {}).items():
+                        if isinstance(results, dict):
+                            source_asset_results.setdefault(str(dataset_key), {}).update({
+                                str(asset_key): result
+                                for asset_key, result in results.items()
+                                if str(asset_key).isdecimal() and isinstance(result, dict)
+                            })
                     st.pop("source_asset_ids", None)
+                    st.pop("source_asset_results", None)
                     stats["runner"] = st
                     source_errors = st.get("source_errors", [])
                     failed_sources = {
@@ -872,7 +928,7 @@ def execute_run(run_id: int):
                     ),
                 )
             evaluation_result = _record_source_evaluations(
-                c, int(run_id), source_asset_scopes
+                c, int(run_id), source_asset_scopes, source_asset_results
             )
             stats["source_evaluations_recorded"] = evaluation_result["recorded"]
             if evaluation_result["errors"]:
