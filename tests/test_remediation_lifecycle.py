@@ -173,17 +173,12 @@ def _verification_fixture(tmp_path, *, resolution_run_matches=True, authoritativ
         """INSERT INTO source_evaluation(
                run_id,org_id,source,dataset_key,asset_ids_json,status,
                coverage_complete,absence_authoritative,started,finished,details_json,created
-           ) VALUES(1,1,'dns','domain_dns_A_rrset',?,'done',1,?,?,?, '{}',?)""",
+           ) VALUES(?,1,'dns','domain_dns_A_rrset',?,'done',1,?,?,?, '{}',?)""",
         (
-            json.dumps([asset_id]), int(authoritative), now, now, now,
+            int(source_run_id), json.dumps([asset_id]), int(authoritative),
+            now, now, now,
         ),
     ).lastrowid
-    # Move the evaluation to a different run when checking exact-run binding.
-    if not resolution_run_matches:
-        connection.execute(
-            "UPDATE source_evaluation SET run_id=? WHERE id=?",
-            (source_run_id, evaluation_id),
-        )
     finding_id = connection.execute(
         """INSERT INTO finding(
                asset_id,kind,type,severity,state,text,obs_ids,created,
