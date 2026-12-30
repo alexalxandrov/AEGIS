@@ -79,8 +79,10 @@ export interface FindingHistoryPage {
   finding_id: number;
   items: FindingHistoryEvent[];
   limit: number;
+  order?: "asc" | "desc";
   has_more: boolean;
   next_after_id?: number | null;
+  next_before_id?: number | null;
 }
 
 export interface Finding {
