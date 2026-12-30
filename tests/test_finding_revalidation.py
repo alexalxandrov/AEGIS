@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
@@ -123,6 +124,41 @@ def test_revalidation_refuses_active_only_or_unsupported_evidence(tmp_path, monk
         assert detail["active_scans_started"] is False
         assert started == []
 
+
+
+def test_concurrent_revalidation_requests_share_one_queued_run(tmp_path, monkeypatch):
+    client, started = _client(tmp_path, monkeypatch)
+    with client:
+        _org_id, asset_id, finding_id, _ids = _finding(
+            client, sources=("dns_A",)
+        )
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            responses = list(executor.map(
+                lambda _: client.post(
+                    f"/api/findings/{finding_id}/revalidate"
+                ),
+                range(2),
+            ))
+        assert [response.status_code for response in responses] == [202, 202]
+        results = [response.json() for response in responses]
+        assert results[0]["run_id"] == results[1]["run_id"]
+        assert sorted(result["already_queued"] for result in results) == [False, True]
+        assert all(result["asset_id"] == asset_id for result in results)
+        assert started == [results[0]["run_id"]]
+
+        connection = db.connect()
+        try:
+            assert connection.execute(
+                "SELECT COUNT(*) FROM scan_run WHERE org_id=?",
+                (_org_id,),
+            ).fetchone()[0] == 1
+            assert connection.execute(
+                """SELECT COUNT(*) FROM task
+                   WHERE kind='scan' AND json_extract(payload,'$.revalidation_finding_id')=?""",
+                (finding_id,),
+            ).fetchone()[0] == 1
+        finally:
+            connection.close()
 
 @pytest.mark.parametrize("state", ["accepted", "false_positive", "resolved"])
 def test_revalidation_refuses_suppressed_or_closed_findings(tmp_path, monkeypatch, state):
