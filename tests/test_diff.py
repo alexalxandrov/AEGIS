@@ -1,5 +1,5 @@
 import unittest, json, time
-from aegis.finding_rules import get_rule, is_source_diagnostic, resolve_classification
+from aegis.finding_rules import get_rule, is_source_diagnostic, resolve_classification, registered_rule_kinds
 from aegis import db, store, diff
 class T(unittest.TestCase):
     def test_diff(self):
@@ -682,18 +682,7 @@ class T(unittest.TestCase):
             "NO_HTTPS_REDIRECT", "NEW_ASSET",
         }
         self.assertEqual(set(diff.PRODUCER_RULE_KINDS), expected)
-        self.assertEqual(
-            set(diff.PRODUCER_RULE_KINDS) - set(__import__(
-                "aegis.finding_rules", fromlist=["registered_rule_kinds"]
-            ).registered_rule_kinds()),
-            set(),
-        )
-        self.assertEqual(
-            set(diff.PRODUCER_RULE_KINDS),
-            set(__import__(
-                "aegis.finding_rules", fromlist=["registered_rule_kinds"]
-            ).registered_rule_kinds()),
-        )
+        self.assertEqual(set(diff.PRODUCER_RULE_KINDS), set(registered_rule_kinds()))
 
     def test_diff_save_rejects_unregistered_rule_self_promotion(self):
         c = db.connect(":memory:")
