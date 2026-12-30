@@ -114,7 +114,8 @@ Roadmap v3 разбивает прежние 11 крупных фаз на 18 н
 - [x] Ввести lifecycle events для asset: created, observed, disappeared, reappeared, retired.
 - [x] Реконструировать состояние узла на заданный timestamp по последнему lifecycle event; `/graph/at` восстанавливает также исторические `scope` и `last_seen`, а не берёт их из текущей строки `asset`.
 - [x] При явном authoritative disappearance/retirement закрывать текущие связанные рёбра в той же SQLite-транзакции; reappearance не восстанавливает старые рёбра без нового evidence.
-- [ ] Автоматически reconciliate рёбра по TTL/истечению конкретного supporting observation; отсутствие/ошибка источника не считается доказательством disappearance.
+- [x] Реализовать source-authoritative reconciliation `exposes_service` только после полностью успешного и валидированного `network_scan` конкретного `VERIFIED` IP; observation ID snapshot привязывается к edge add/remove events, а timeout/malformed/foreign-target output сохраняет прежние связи.
+- [ ] Расширить reconciliation на TTL и другие relation types только там, где источник подтверждает полный snapshot и есть stable supporting evidence; partial/error/empty-failure не считать disappearance.
 - [x] Реализовать `/graph/diff` для произвольного диапазона `(from_at, to_at]` с keyset cursor pagination по `(timestamp, entity_type, event_id)` для объединённого потока asset/edge events.
 - [x] Обеспечить legacy backfill с явной пометкой ограниченной исторической точности.
 - [x] Добавить тесты add/remove/re-add edge, asset disappearance/reappearance/retirement, historical node attributes, `/graph/at` и multi-page `/graph/diff`.
