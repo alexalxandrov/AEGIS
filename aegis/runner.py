@@ -631,10 +631,19 @@ def _run_source_checks(
             dns_evaluation = classify_dns_rrset_result(
                 dns_result, cache_info=dns_cache_info
             )
+            dns_a_values = []
+            for candidate in dns_result.get("values", []):
+                try:
+                    address = ipaddress.ip_address(str(candidate).strip())
+                except ValueError:
+                    continue
+                if address.version == 4:
+                    dns_a_values.append(str(address))
             stats["source_asset_results"].setdefault(
                 "domain_dns_A_rrset", {}
             )[str(int(asset_id))] = {
                 **dns_evaluation,
+                "values": sorted(set(dns_a_values)),
                 "observed_at": dns_cache_info.get("observed_at"),
                 "cache_age_seconds": dns_cache_info.get("cache_age_seconds"),
             }
