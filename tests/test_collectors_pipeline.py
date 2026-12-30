@@ -590,6 +590,20 @@ class PassiveCollectorPipelineTests(unittest.TestCase):
                 "spf": "v=spf1 -all",
                 "dmarc": {"status": "missing"},
                 "_ttls": {"spf": 120, "dmarc": None},
+                "_evaluations": {
+                    "spf": {
+                        "coverage_complete": True,
+                        "outcome": "negative",
+                        "policy_present": True,
+                        "negative_proof": "spf_policy_present_consensus",
+                    },
+                    "dmarc": {
+                        "coverage_complete": True,
+                        "outcome": "positive",
+                        "policy_present": False,
+                        "negative_proof": None,
+                    },
+                },
             },
             enabled_sources={"email_policy"},
             asset_ids=[selected_asset],
@@ -599,6 +613,13 @@ class PassiveCollectorPipelineTests(unittest.TestCase):
             [selected_asset],
         )
         self.assertNotIn(other_asset, result["source_asset_ids"]["email_policy"])
+        policy_results = result["source_asset_results"]["domain_email_policy"][
+            str(selected_asset)
+        ]
+        self.assertEqual(
+            {key: value["outcome"] for key, value in policy_results.items()},
+            {"spf": "negative", "dmarc": "positive"},
+        )
         rows = self.connection.execute(
             """SELECT asset_id,source,key FROM observation
                WHERE source='email' ORDER BY key"""
