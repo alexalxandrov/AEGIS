@@ -1,5 +1,6 @@
 import sqlite3
 
+import dns.rdatatype
 from aegis.tentacles import dns_history
 
 
@@ -32,6 +33,44 @@ def test_dns_history_tracks_add_remove_and_keeps_root_boundary(tmp_path):
         "192.0.2.10", "192.0.2.10", "192.0.2.11"
     ]
 
+
+
+def test_negative_dns_ttl_uses_soa_minimum_and_unknown_when_absent():
+    class SOARecord:
+        minimum = 45
+
+    class SOARRset:
+        rdtype = dns.rdatatype.SOA
+        ttl = 120
+
+        def __len__(self):
+            return 1
+
+        def __getitem__(self, index):
+            assert index == 0
+            return SOARecord()
+
+    class Response:
+        authority = [SOARRset()]
+
+    assert dns_history._negative_cache_ttl(Response()) == 45
+    assert dns_history._negative_cache_ttl(object()) is None
+
+    # Legacy collector callbacks use zero as "no negative TTL supplied".
+    outcome, records, ttl, error = dns_history._query(
+        "missing.example", "A",
+        query_fn=lambda *_args: ("negative", [], 0),
+    )
+    assert (outcome, records, ttl, error) == ("negative", [], None, None)
+
+    # A positive RRset with a real TTL of zero remains explicit and expires now.
+    outcome, records, ttl, error = dns_history._query(
+        "zero.example", "A",
+        query_fn=lambda *_args: ("success", ["192.0.2.1"], 0),
+    )
+    assert (outcome, records, ttl, error) == (
+        "success", ["192.0.2.1"], 0, None
+    )
 
 def test_dns_timeout_does_not_mark_records_as_removed(tmp_path):
     path = tmp_path / "aegis.sqlite3"
