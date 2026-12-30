@@ -34,6 +34,16 @@ export function FindingDetailPanel({ findingId }: { findingId: number }) {
     },
   });
 
+  const revalidationMutation = useMutation({
+    mutationFn: () => api.revalidateFinding(findingId),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["finding", findingId] });
+      queryClient.invalidateQueries({ queryKey: ["finding-history", findingId] });
+      queryClient.invalidateQueries({ queryKey: ["findings", orgId] });
+      queryClient.invalidateQueries({ queryKey: ["scans", orgId] });
+    },
+  });
+
   if (isLoading) return <Skeleton className="fixed inset-y-0 right-0 z-40 m-4 h-auto w-full max-w-xl" />;
   if (isError || !data) return null;
 
@@ -123,6 +133,51 @@ export function FindingDetailPanel({ findingId }: { findingId: number }) {
             {revalidation === "unknown" && " Evidence coverage is incomplete or freshness is unknown; do not infer that the finding is current or cleared."}
           </p>
         </section>
+
+        {data.state !== "accepted" &&
+          data.state !== "false_positive" &&
+          data.state !== "resolved" &&
+          revalidation !== "current" && (
+            <section className="space-y-2 rounded border border-[var(--border)] p-3">
+              <div>
+                <h3 className="text-sm font-semibold">Revalidate evidence</h3>
+                <p className="mt-1 text-xs text-[var(--text-muted)]">
+                  Queue a passive scan for this asset and supported evidence sources only.
+                  Active web/TLS probes, crawling and port scans are never started here.
+                  TTL expiry requests a new check; it does not itself resolve a finding.
+                </p>
+              </div>
+              <button
+                type="button"
+                className="btn-ghost"
+                disabled={revalidationMutation.isPending}
+                onClick={() => revalidationMutation.mutate()}
+              >
+                {revalidationMutation.isPending ? "Queueing…" : "Queue passive revalidation"}
+              </button>
+              {revalidationMutation.isSuccess && (
+                <div className="space-y-1 text-xs">
+                  <p className="text-accent">
+                    {revalidationMutation.data.already_queued ? "A revalidation scan is already queued." : "Passive revalidation queued."}
+                    {" "}Scan #{revalidationMutation.data.run_id}
+                  </p>
+                  <p className="text-[var(--text-muted)]">
+                    Sources: {revalidationMutation.data.sources.join(", ")}
+                  </p>
+                  {revalidationMutation.data.unsupported_sources.length > 0 && (
+                    <p className="text-amber-400">
+                      Not included (unsupported or active-only): {revalidationMutation.data.unsupported_sources.join(", ")}
+                    </p>
+                  )}
+                </div>
+              )}
+              {revalidationMutation.isError && (
+                <p className="text-xs text-red-400">
+                  Passive revalidation was not queued. Evidence must be complete and asset-scoped, and at least one supported passive source must be available. Active-only sources require the explicit scan workflow.
+                </p>
+              )}
+            </section>
+          )}
 
         <section className="space-y-2">
           <h3 className="text-sm font-semibold">Evidence references</h3>
