@@ -62,7 +62,10 @@ def _publish_verified_copy(source: Path, destination: Path) -> dict[str, Any]:
             source_connection.close()
 
         verification = _validate_database(temporary)
-        os.replace(temporary, destination)
+        # A hard-link publish is atomic and fails rather than overwriting a file
+        # created concurrently after the initial existence check.
+        os.link(temporary, destination)
+        temporary.unlink()
         try:
             directory_fd = os.open(destination.parent, os.O_RDONLY)
             try:
