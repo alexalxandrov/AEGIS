@@ -159,11 +159,22 @@ def save(c, events):
         key = json.dumps(evidence_ids)
         if c.execute("SELECT 1 FROM finding WHERE asset_id=? AND kind=? AND obs_ids=?", (asset_id, e["kind"], key)).fetchone():
             continue
-        c.execute(
+        cursor = c.execute(
             "INSERT INTO finding(asset_id,kind,severity,state,obs_ids,created,text) VALUES(?,?,?,?,?,?,?)",
             (asset_id, e["kind"], e["severity"], "open", key, time.time(), e["text"]),
         )
-        new.append({**e, "obs": evidence_ids})
+        finding_id = int(cursor.lastrowid)
+        # Keep initial risk assessment in the same SQLite transaction as the
+        # finding itself. The Risk Engine uses source-backed observations only.
+        from .risk_engine import assess_finding
+        assessment = assess_finding(c, finding_id)
+        new.append({
+            **e,
+            "obs": evidence_ids,
+            "finding_id": finding_id,
+            "risk_score": assessment["score"] if assessment else None,
+            "risk_level": assessment["level"] if assessment else None,
+        })
     return new
 
 def visible(c, events):
