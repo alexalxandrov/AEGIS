@@ -1298,7 +1298,7 @@ def apply_email_policy_lifecycle_policy(conn, evaluation_id: int) -> dict[str, A
                 summary["skipped_findings"] += 1
                 continue
             findings = conn.execute(
-                """SELECT id,state,obs_ids,identity_key,classification,proof_class,
+                """SELECT id,kind,state,obs_ids,identity_key,classification,proof_class,
                           is_hypothesis,resolution_source_evaluation_id
                    FROM finding
                    WHERE asset_id=? AND UPPER(kind)=?
