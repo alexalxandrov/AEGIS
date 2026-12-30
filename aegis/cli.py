@@ -12,6 +12,41 @@ def _org_id(connection, name):
     return int(row["id"])
 
 
+def cmd_doctor(a):
+    from . import doctor
+    result = doctor.run_doctor(
+        check_network=bool(a.network),
+        check_ollama=bool(a.ollama),
+    )
+    if a.json:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    else:
+        for item in result["checks"]:
+            label = {
+                "ok": "ok", "warning": "warning", "fail": "FAIL", "skipped": "skip"
+            }.get(item["status"], item["status"])
+            print(f"[{label}] {item['name']}: {item['detail']}")
+        summary = result["summary"]
+        print(
+            f"Summary: {summary['passed']} passed, {summary['warnings']} warning(s), "
+            f"{summary['failed']} failed, {summary['skipped']} skipped"
+        )
+    if not result["ok"]:
+        raise SystemExit(1)
+
+
+def cmd_backup(a):
+    from . import backup
+    result = backup.backup_database(config.DB_PATH, a.output)
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+
+
+def cmd_restore(a):
+    from . import backup
+    result = backup.restore_database(a.backup, a.to)
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+
+
 def cmd_init(a):
     connection = db.connect()
     connection.close()
@@ -445,6 +480,27 @@ def main():
 
     subparsers.add_parser("init").set_defaults(f=cmd_init)
     subparsers.add_parser("check").set_defaults(f=cmd_check)
+
+    command = subparsers.add_parser(
+        "doctor", help="Read-only local diagnostics; external checks are opt-in"
+    )
+    command.add_argument("--network", action="store_true", help="probe configured public sources")
+    command.add_argument("--ollama", action="store_true", help="probe configured Ollama endpoint")
+    command.add_argument("--json", action="store_true")
+    command.set_defaults(f=cmd_doctor)
+
+    command = subparsers.add_parser(
+        "backup", help="Create and verify a consistent SQLite backup"
+    )
+    command.add_argument("--output", required=True, help="new backup destination path")
+    command.set_defaults(f=cmd_backup)
+
+    command = subparsers.add_parser(
+        "restore", help="Restore a SQLite backup to a new, non-existing path"
+    )
+    command.add_argument("backup", help="source backup file")
+    command.add_argument("--to", required=True, help="new destination database path")
+    command.set_defaults(f=cmd_restore)
 
     command = subparsers.add_parser("org")
     command.add_argument("name")
