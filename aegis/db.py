@@ -381,7 +381,9 @@ def _ensure_finding_event_table(conn: sqlite3.Connection) -> None:
     old_sql = str(existing["sql"] or "")
     needs_rebuild = (
         "'details_updated'" not in old_sql
+        or "'rule_updated'" not in old_sql
         or "severity TEXT" not in old_sql
+        or "text TEXT" not in old_sql
         or "rule_version TEXT" not in old_sql
     )
     if needs_rebuild:
@@ -467,30 +469,33 @@ def _ensure_finding_history(conn: sqlite3.Connection) -> None:
            BEGIN
                INSERT INTO finding_event(
                    finding_id,observed_at,event_type,previous_state,new_state,
-                   obs_ids,actor,note,history_precision,identity_key,
-                   rule_version,occurrence_count
+                   obs_ids,actor,note,history_precision,severity,text,
+                   identity_key,rule_version,occurrence_count
                ) VALUES(
                    NEW.id,
                    ((julianday('now') - 2440587.5) * 86400.0),
                    'created',NULL,COALESCE(NEW.state,'open'),
                    COALESCE(NEW.obs_ids,'[]'),'application',NEW.note,
-                   'event_timestamps',NEW.identity_key,
-                   COALESCE(NEW.rule_version,'1'),
+                   'event_timestamps',NEW.severity,NEW.text,
+                   NEW.identity_key,COALESCE(NEW.rule_version,'1'),
                    COALESCE(NEW.occurrence_count,1)
                );
            END"""
     )
     conn.execute(
         """CREATE TRIGGER trg_finding_event_update
-           AFTER UPDATE OF state,obs_ids,note ON finding
+           AFTER UPDATE OF state,obs_ids,note,severity,text,rule_version ON finding
            WHEN OLD.state IS NOT NEW.state
              OR OLD.obs_ids IS NOT NEW.obs_ids
              OR OLD.note IS NOT NEW.note
+             OR OLD.severity IS NOT NEW.severity
+             OR OLD.text IS NOT NEW.text
+             OR OLD.rule_version IS NOT NEW.rule_version
            BEGIN
                INSERT INTO finding_event(
                    finding_id,observed_at,event_type,previous_state,new_state,
-                   obs_ids,actor,note,history_precision,identity_key,
-                   rule_version,occurrence_count
+                   obs_ids,actor,note,history_precision,severity,text,
+                   identity_key,rule_version,occurrence_count
                ) VALUES(
                    NEW.id,
                    ((julianday('now') - 2440587.5) * 86400.0),
@@ -503,10 +508,14 @@ def _ensure_finding_history(conn: sqlite3.Connection) -> None:
                            THEN 'state_changed'
                        WHEN OLD.obs_ids IS NOT NEW.obs_ids
                            THEN 'evidence_updated'
-                       ELSE 'note_updated'
+                       WHEN OLD.rule_version IS NOT NEW.rule_version
+                           THEN 'rule_updated'
+                       WHEN OLD.note IS NOT NEW.note
+                           THEN 'note_updated'
+                       ELSE 'details_updated'
                    END,
                    OLD.state,NEW.state,COALESCE(NEW.obs_ids,'[]'),
-                   'application',NEW.note,'event_timestamps',
+                   'application',NEW.note,'event_timestamps',NEW.severity,NEW.text,
                    NEW.identity_key,COALESCE(NEW.rule_version,'1'),
                    COALESCE(NEW.occurrence_count,1)
                );
@@ -519,7 +528,7 @@ def _ensure_finding_history(conn: sqlite3.Connection) -> None:
         return
     snapshot_at = time.time()
     legacy_rows = conn.execute(
-        "SELECT id,state,obs_ids,note,identity_key,rule_version,occurrence_count FROM finding ORDER BY id"
+        "SELECT id,state,obs_ids,note,severity,text,identity_key,rule_version,occurrence_count FROM finding ORDER BY id"
     ).fetchall()
     for row in legacy_rows:
         existing = conn.execute(
@@ -531,14 +540,14 @@ def _ensure_finding_history(conn: sqlite3.Connection) -> None:
         conn.execute(
             """INSERT INTO finding_event(
                    finding_id,observed_at,event_type,previous_state,new_state,
-                   obs_ids,actor,note,history_precision,identity_key,
-                   rule_version,occurrence_count
+                   obs_ids,actor,note,history_precision,severity,text,
+                   identity_key,rule_version,occurrence_count
                ) VALUES(?,?,'legacy_snapshot',NULL,?,?,'migration',?,
-                        'legacy_state_snapshot',?,?,?)""",
+                        'legacy_state_snapshot',?,?,?, ?,?)""",
             (
                 int(row["id"]), snapshot_at, row["state"],
-                row["obs_ids"] or "[]", row["note"], row["identity_key"],
-                row["rule_version"] or DEFAULT_RULE_VERSION,
+                row["obs_ids"] or "[]", row["note"], row["severity"], row["text"],
+                row["identity_key"], row["rule_version"] or DEFAULT_RULE_VERSION,
                 row["occurrence_count"] or 1,
             ),
         )
