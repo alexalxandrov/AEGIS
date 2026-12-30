@@ -41,7 +41,8 @@ def test_asset_scoped_dns_scan_only_performs_ptr_for_linked_or_selected_ips():
             )
 
         assert ptr_queries == [ipaddress.ip_address("8.8.8.8").reverse_pointer]
-        assert stats["source_asset_ids"] == {"dns": [domain_id]}
+        assert stats["source_asset_ids"]["dns"] == [domain_id]
+        assert stats["source_asset_ids"]["dns_ptr"] == [linked_ip_id]
     finally:
         connection.close()
 
@@ -79,6 +80,40 @@ def test_local_ip_collectors_return_only_the_exact_selected_ip_scope():
             "local_ip2asn": [selected_ip_id],
             "local_rir_stats": [selected_ip_id],
             "local_geoip": [selected_ip_id],
+        }
+    finally:
+        connection.close()
+
+
+def test_network_scan_ledger_scope_contains_only_ip_targets_that_pass_scope_gate():
+    connection = db.connect(":memory:")
+    try:
+        connection.execute(
+            "INSERT INTO organization(id,name,created) VALUES(1,'Network scope test',1)"
+        )
+        selected_ip_id, _ = db.insert_asset(
+            connection, 1, "ip", "192.0.2.10", scope.VERIFIED
+        )
+        db.insert_asset(
+            connection, 1, "ip", "192.0.2.11", scope.VERIFIED
+        )
+        connection.commit()
+
+        with (
+            patch("aegis.runner.scope.require_active", return_value=None),
+            patch("aegis.tentacles.network_scan.run_network_scan", return_value=[]),
+        ):
+            stats = runner.run_org(
+                connection,
+                "Network scope test",
+                allow_active=True,
+                real_sources=True,
+                enabled_sources={"network_scan"},
+                asset_ids=[selected_ip_id],
+            )
+
+        assert stats["source_asset_ids"] == {
+            "network_scan_ip": [selected_ip_id]
         }
     finally:
         connection.close()
