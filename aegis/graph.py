@@ -234,8 +234,14 @@ class Graph:
         limit: int | None = None,
     ) -> list[dict[str, Any]]:
         """Reconstruct assets known to be active at a Unix timestamp."""
-        query = """SELECT asset.id,asset.org_id,asset.kind,asset.value,asset.scope,
-                          asset.first_seen,asset.last_seen,
+        query = """SELECT asset.id,asset.org_id,asset.kind,asset.value,
+                          COALESCE(
+                              (SELECT decision.old_scope FROM scope_decision AS decision
+                               WHERE decision.asset_id=asset.id AND decision.created>?
+                               ORDER BY decision.created ASC,decision.id ASC LIMIT 1),
+                              asset.scope
+                          ) AS scope,
+                          asset.first_seen,event.observed_at AS last_seen,
                           event.event_type AS lifecycle_event,
                           event.observed_at AS lifecycle_observed_at,
                           event.reason AS lifecycle_reason,
@@ -248,7 +254,7 @@ class Graph:
                          AND latest.observed_at<=?
                        ORDER BY latest.observed_at DESC,latest.id DESC LIMIT 1
                    ) AND event.active=1"""
-        params: list[Any] = [float(timestamp)]
+        params: list[Any] = [float(timestamp), float(timestamp)]
         if org_id is not None:
             query += " AND asset.org_id=?"
             params.append(int(org_id))
