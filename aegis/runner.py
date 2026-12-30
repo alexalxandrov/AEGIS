@@ -25,6 +25,7 @@ import logging
 import os
 import re
 import sqlite3
+from threading import get_ident
 from typing import Callable, Dict, List, Tuple
 import json
 import time
@@ -35,6 +36,7 @@ import aegis.sources as sources
 from aegis.tentacles import dns, ct, email, web, active_dns
 from aegis.tentacles import email as email_tentacle
 from aegis import config, scope
+from aegis.dns_evidence import classify_dns_rrset_result
 from aegis.tentacles import web as web_tentacle
 from aegis import wordlist
 from aegis import collectors
@@ -55,6 +57,7 @@ logger = logging.getLogger("aegis.runner")
 # ``_email_cache`` remains a simple key/value map.
 # ---------------------------------------------------------------------------
 _dns_cache: Dict[Tuple[str, str, Tuple[str, ...]], Tuple[dict, float]] = {}
+_dns_cache_metadata: Dict[Tuple[Tuple[str, str, Tuple[str, ...]], int], dict] = {}
 _email_cache: Dict[str, List[dict]] = {}
 
 # Global resolver instance that provides a TTL.  We pull the value from the
@@ -159,6 +162,11 @@ def cached_dns(name: str, rtype: str, resolvers: Tuple[str, ...]) -> dict:
         # Default TTL from config or 300 seconds if unavailable
         ttl = getattr(_dns_resolver, "ttl", 300)
         if now - ts < ttl:
+            _dns_cache_metadata[(key, get_ident())] = {
+                "cache_hit": True,
+                "cache_age_seconds": max(0.0, now - ts),
+                "observed_at": ts,
+            }
             return result
     # Cache miss or expired. Negative DNS answers are cacheable, but
     # transient resolver failures are not: retaining a timeout for the full
@@ -169,11 +177,26 @@ def cached_dns(name: str, rtype: str, resolvers: Tuple[str, ...]) -> dict:
         str(error).lower() not in {"no_answer", "nxdomain"}
         for error in (errors or {}).values()
     )
+    _dns_cache_metadata[(key, get_ident())] = {
+        "cache_hit": False,
+        "cache_age_seconds": 0.0,
+        "observed_at": now,
+    }
     if not hard_failure:
         _dns_cache[key] = (result, now)
     else:
         _dns_cache.pop(key, None)
     return result
+
+
+def _dns_cache_info(name: str, rtype: str, resolvers: Tuple[str, ...]) -> dict:
+    """Return provenance for the immediately preceding cached DNS lookup."""
+    normalized_resolvers = tuple(resolvers or getattr(config, "DNS_RESOLVERS", ()))
+    key = (name, rtype, normalized_resolvers)
+    return dict(
+        _dns_cache_metadata.get((key, get_ident()))
+        or {"cache_hit": True, "cache_age_seconds": None, "observed_at": None}
+    )
 
 
 _CVE_HINT_RE = re.compile(r"^CVE-[0-9]{4}-[0-9]{4,}$", re.IGNORECASE)
@@ -304,7 +327,14 @@ def _run_service_monitoring(conn, org_id: int, asset_ids: list[int] | None) -> d
     import json
     from .tentacles.tls import probe_service
 
-    stats = {"services_checked": 0, "certificates_checked": 0, "obs_new": 0, "assets_new": 0, "source_errors": []}
+    stats = {
+        "services_checked": 0, "certificates_checked": 0, "obs_new": 0,
+        "assets_new": 0, "source_errors": [],
+        "source_asset_ids": {
+            "service_probe_endpoint": [],
+            "service_probe_certificate": [],
+        },
+    }
     if not asset_ids:
         return stats
     selected = sorted({int(value) for value in asset_ids})
@@ -360,6 +390,13 @@ def _run_service_monitoring(conn, org_id: int, asset_ids: list[int] | None) -> d
                 conn, int(parent["id"]), ai_decision="service_monitoring",
                 action="service_parent_ip_probe",
             )
+            endpoint_ids = stats["source_asset_ids"]["service_probe_endpoint"]
+            if service_id not in endpoint_ids:
+                endpoint_ids.append(service_id)
+            if target_kind == "certificate":
+                certificate_ids = stats["source_asset_ids"]["service_probe_certificate"]
+                if target_id not in certificate_ids:
+                    certificate_ids.append(target_id)
             parsed = urllib.parse.urlsplit(str(service["value"]))
             if parsed.scheme != "tcp" or not parsed.hostname or parsed.port is None:
                 raise ValueError("service identity must be tcp://host:port")
@@ -437,7 +474,16 @@ def _run_source_checks(
 
     It returns a stats dict with ``obs_new`` and ``assets_new`` counts.
     """
-    stats: Dict[str, Any] = {"obs_new": 0, "assets_new": 0, "source_errors": []}
+    stats: Dict[str, Any] = {
+        "obs_new": 0, "assets_new": 0, "source_errors": [],
+        "source_asset_ids": {},
+        "source_asset_results": {},
+    }
+
+    def record_source_scope(source_name: str) -> None:
+        ids = stats["source_asset_ids"].setdefault(source_name, [])
+        if int(asset_id) not in ids:
+            ids.append(int(asset_id))
 
     def source_failed(source_name: str, error: Exception, message: str) -> None:
         stats["source_errors"].append({
@@ -523,15 +569,51 @@ def _run_source_checks(
     if _source_enabled(enabled_sources, "email_policy") and email_fn is None:
         email_fn = email_tentacle.check
     if email_fn and _source_enabled(enabled_sources, "email_policy"):
+        record_source_scope("email_policy")
         try:
             email_res = email_fn(value)
+            if not isinstance(email_res, dict):
+                raise ValueError("email policy collector must return an object")
+            email_ttls = email_res.get("_ttls")
+            if not isinstance(email_ttls, dict):
+                email_ttls = {}
+            email_evaluations = email_res.get("_evaluations")
+            if isinstance(email_evaluations, dict):
+                policy_results = {
+                    policy: detail
+                    for policy, detail in email_evaluations.items()
+                    if policy in {"spf", "dmarc"} and isinstance(detail, dict)
+                }
+                stats["source_asset_results"].setdefault(
+                    "domain_email_policy", {}
+                )[str(int(asset_id))] = policy_results
+                for policy in ("spf", "dmarc"):
+                    detail = policy_results.get(policy)
+                    if isinstance(detail, dict):
+                        # Split policy datasets allow an exact, narrowly scoped
+                        # lifecycle decision without treating bounded DKIM
+                        # selector enumeration as a complete email-policy scan.
+                        scope_key = f"email_policy_{policy}"
+                        dataset_key = f"domain_email_{policy}"
+                        record_source_scope(scope_key)
+                        stats["source_asset_results"].setdefault(
+                            dataset_key, {}
+                        )[str(int(asset_id))] = detail
+            # Collector-only proof metadata is consumed by the source-evaluation
+            # pipeline, never stored as a separate email observation.
             for k, v in email_res.items():
-                if _observe(conn, asset_id, "email", k, v):
+                if k in {"_ttls", "_evaluations"}:
+                    continue
+                if _observe(
+                    conn, asset_id, "email", k, v,
+                    ttl=email_ttls.get(k),
+                ):
                     stats["obs_new"] += 1
         except Exception as e:  # pragma: no cover - defensive
             source_failed("email_policy", e, f"Email check failed for {value}")
     # -- Operator-selected bounded port scan -------------------------------
     if allow_active and _source_enabled(enabled_sources, "network_scan"):
+        record_source_scope("network_scan_domain")
         try:
             from .tentacles import network_scan
             port_results = network_scan.run_network_scan(value)
@@ -542,6 +624,7 @@ def _run_source_checks(
 
     # -- Operator-selected active web probe ---------------------------------
     if allow_active and _source_enabled(enabled_sources, "http_tls") and web_fn:
+        record_source_scope("http_tls")
         try:
             web_res = web_fn(conn, asset)
             if isinstance(web_res, dict):
@@ -556,6 +639,7 @@ def _run_source_checks(
     # -- Brute‑force DNS lookup ---------------------------------------------
     # Crawler (active; operator-selected, metadata-only HEAD requests)
     if allow_active and _source_enabled(enabled_sources, "crawler"):
+        record_source_scope("crawler")
         try:
             if crawler_fn is not None:
                 crawler_result = crawler_fn(conn, asset)
@@ -628,7 +712,6 @@ def _run_source_checks(
                         if not ip:
                             continue
                         try:
-                            import ipaddress
                             parsed_ip = ipaddress.ip_address(str(ip).strip())
                         except ValueError:
                             continue
@@ -716,6 +799,7 @@ def _run_source_checks(
         source_failed("passive_dns", RuntimeError("passive DNS lookup failed"), f"Passive DNS lookup failed for {value}")
 
     if allow_active and _source_enabled(enabled_sources, "http_tls") and web_fn is None:
+        record_source_scope("http_tls")
         # Use the project's evidence-oriented HTTP/TLS probes. They record only
         # response metadata and certificate facts; response bodies are not stored.
         try:
@@ -800,6 +884,9 @@ def run_org(
                 [org_id, *selected_asset_ids],
             ).fetchall()
     total_stats: Dict[str, Any] = {"obs_new": 0, "assets_new": 0, "source_errors": []}
+    source_asset_ids: dict[str, list[int]] = {}
+    source_asset_results: dict[str, dict[str, dict]] = {}
+    evaluated_domain_asset_ids: list[int] = []
     for asset_row in assets:
         asset_id, kind, value, asset_scope = asset_row["id"], asset_row["kind"], asset_row["value"], asset_row["scope"]
         if str(asset_scope or "CANDIDATE").upper() == scope.OUT_OF_SCOPE:
@@ -809,6 +896,7 @@ def run_org(
             continue
         if kind != "domain":
             continue
+        evaluated_domain_asset_ids.append(int(asset_id))
         active_allowed = False
         if allow_active:
             try:
@@ -853,6 +941,24 @@ def run_org(
         total_stats["obs_new"] += stats["obs_new"]
         total_stats["assets_new"] += stats["assets_new"]
         total_stats["source_errors"].extend(stats.get("source_errors", []))
+        for source_scope, source_ids in (stats.get("source_asset_ids") or {}).items():
+            if not isinstance(source_ids, (list, tuple, set)):
+                continue
+            current_ids = source_asset_ids.setdefault(source_scope, [])
+            current_ids.extend(
+                int(value) for value in source_ids
+                if isinstance(value, int) and not isinstance(value, bool)
+                and value > 0 and int(value) not in current_ids
+            )
+
+        for dataset_key, results in (stats.get("source_asset_results") or {}).items():
+            if not isinstance(results, dict):
+                continue
+            source_asset_results.setdefault(str(dataset_key), {}).update({
+                str(asset_key): result
+                for asset_key, result in results.items()
+                if str(asset_key).isdecimal() and isinstance(result, dict)
+            })
 
         # Active network scans retain an explicit per-run work budget and, for
     # scheduled runs, are restricted to the exact selected IP asset IDs.
@@ -861,6 +967,7 @@ def run_org(
         active_ip_rows = (
             ip_rows[:max(0, int(limit))] if limit is not None else ip_rows
         )
+        network_scan_asset_ids = []
         for ip_row in active_ip_rows:
             try:
                 scope.require_active(
@@ -878,6 +985,7 @@ def run_org(
                     "asset": str(ip_row["value"]),
                 })
                 continue
+            network_scan_asset_ids.append(int(ip_row["id"]))
             try:
                 from .tentacles import network_scan
                 port_results = network_scan.run_network_scan(ip_row["value"])
@@ -952,6 +1060,8 @@ def run_org(
                 })
                 logger.exception("Network scan failed for IP %s", ip_row["value"])
         total_stats["network_scan_checked"] = len(active_ip_rows)
+        if network_scan_asset_ids:
+            source_asset_ids["network_scan_ip"] = sorted(set(network_scan_asset_ids))
 
     # Local IP-to-ASN matching is an indexed SQLite lookup. No IP is
     # transmitted to a public service and no per-scan provider quota applies.
@@ -960,6 +1070,7 @@ def run_org(
         if not local_ip_rows:
             total_stats.setdefault("source_skipped", []).append("local_ip2asn")
         else:
+            source_asset_ids["local_ip2asn"] = sorted(int(row["id"]) for row in local_ip_rows)
             try:
                 result = collectors.local_ip_asn_mappings(
                     [row["value"] for row in local_ip_rows]
@@ -1001,6 +1112,7 @@ def run_org(
         if not rir_ip_rows:
             total_stats.setdefault("source_skipped", []).append("local_rir_stats")
         else:
+            source_asset_ids["local_rir_stats"] = sorted(int(row["id"]) for row in rir_ip_rows)
             try:
                 rir_result = collectors.local_rir_stats_mappings(
                     [row["value"] for row in rir_ip_rows]
@@ -1039,6 +1151,7 @@ def run_org(
         if not geo_ip_rows:
             total_stats.setdefault("source_skipped", []).append("local_geoip")
         else:
+            source_asset_ids["local_geoip"] = sorted(int(row["id"]) for row in geo_ip_rows)
             try:
                 geo_result = collectors.local_geoip_mappings(
                     [row["value"] for row in geo_ip_rows]
@@ -1074,12 +1187,9 @@ def run_org(
     # CPE hints already stored by the public IP-intelligence collector; it
     # never scans hosts or promotes a CVE match to a confirmed finding.
     if real_sources and _source_enabled(enabled_sources, "nvd"):
-        cpe_rows = conn.execute(
-            """SELECT id,value FROM asset
-               WHERE org_id=? AND kind='cpe_hint'
-                 AND UPPER(COALESCE(scope,'CANDIDATE')) <> 'OUT_OF_SCOPE' ORDER BY id""",
-            (org_id,),
-        ).fetchall()
+        cpe_rows = _inventory_asset_rows(
+            conn, org_id, "cpe_hint", asset_ids
+        )
         if not cpe_rows:
             total_stats.setdefault("source_skipped", []).append("nvd")
         else:
@@ -1101,6 +1211,7 @@ def run_org(
                     total_stats["nvd_cached"] += 1
                     continue
 
+                source_asset_ids.setdefault("nvd", []).append(int(cpe_row["id"]))
                 try:
                     result = collectors.cpe_vulnerabilities(cpe_row["value"])
                     for error in getattr(result, "source_errors", []) or []:
@@ -1164,12 +1275,10 @@ def run_org(
     # Public CVE intelligence is attached only to pre-existing CVE hints.
     # EPSS is a prioritization probability, not proof of exploitability.
     if real_sources and _source_enabled(enabled_sources, "vuln_intel"):
-        cve_rows = conn.execute(
-            """SELECT id,value FROM asset
-               WHERE org_id=? AND kind IN ('cve_hint','cve')
-                 AND UPPER(COALESCE(scope,'CANDIDATE')) <> 'OUT_OF_SCOPE' ORDER BY id""",
-            (org_id,),
-        ).fetchall()
+        cve_rows = []
+        for kind in ("cve_hint", "cve"):
+            cve_rows.extend(_inventory_asset_rows(conn, org_id, kind, asset_ids))
+        cve_rows.sort(key=lambda row: int(row["id"]))
         due_rows = []
         for cve_row in cve_rows:
             cached = conn.execute(
@@ -1185,6 +1294,7 @@ def run_org(
         if not cve_rows:
             total_stats.setdefault("source_skipped", []).append("vuln_intel")
         elif due_rows:
+            source_asset_ids["vuln_intel"] = sorted(int(row["id"]) for row in due_rows)
             try:
                 result = collectors.vulnerability_enrichment([row["value"] for row in due_rows])
                 for error in getattr(result, "source_errors", []) or []:
@@ -1214,11 +1324,9 @@ def run_org(
     # Local OSV snapshot checks run only when package inventory is present.
     # Values must be package URLs (pkg:...) or recognized package identifiers.
     if real_sources and _source_enabled(enabled_sources, "osv_packages"):
-        package_rows = conn.execute(
-            """SELECT id,value FROM asset WHERE org_id=? AND kind='package'
-                 AND UPPER(COALESCE(scope,'CANDIDATE')) <> 'OUT_OF_SCOPE' ORDER BY id""",
-            (org_id,),
-        ).fetchall()
+        package_rows = _inventory_asset_rows(
+            conn, org_id, "package", asset_ids
+        )
         due_packages = []
         for package_row in package_rows:
             cached = conn.execute(
@@ -1237,6 +1345,7 @@ def run_org(
         if not package_rows:
             total_stats.setdefault("source_skipped", []).append("osv_packages")
         elif due_packages:
+            source_asset_ids["osv_packages"] = sorted(int(row["id"]) for row in due_packages)
             try:
                 result = collectors.osv_package_vulnerabilities(
                     [row["value"] for row in due_packages]
@@ -1302,6 +1411,7 @@ def run_org(
         if not ip_rows:
             total_stats.setdefault("source_skipped", []).append("public_feeds")
         else:
+            source_asset_ids["public_feeds"] = sorted(int(row["id"]) for row in ip_rows)
             feed_id, feed_created = _insert_asset(
                 conn, org_id, "intel_feed", "public-ip-reputation", scope="THIRD_PARTY"
             )
@@ -1492,6 +1602,7 @@ def run_org(
             ).fetchall()
         else:
             ptr_rows = []
+        ptr_checked_asset_ids = []
         for ip_row in ptr_rows:
             try:
                 address = ipaddress.ip_address(str(ip_row["value"]))
@@ -1499,6 +1610,7 @@ def run_org(
                 continue
             if not address.is_global:
                 continue
+            ptr_checked_asset_ids.append(int(ip_row["id"]))
             try:
                 response = cached_dns(
                     address.reverse_pointer,
@@ -1551,22 +1663,33 @@ def run_org(
                     "asset": str(address),
                 })
                 logger.exception("Reverse DNS failed for %s", address)
+        if ptr_checked_asset_ids:
+            source_asset_ids["dns_ptr"] = sorted(set(ptr_checked_asset_ids))
 
     # SSLBL is a passive correlation step over TLS certificate evidence
     # collected by an earlier/current operator-selected http_tls probe. It
     # never opens a connection to target hosts; the only network fetch is the
     # public certificate SHA-1 blacklist (cached for ten minutes).
     if real_sources and _source_enabled(enabled_sources, "sslbl_cert"):
-        tls_rows = conn.execute(
-            """SELECT a.id AS asset_id,a.value AS asset_value,o.id AS observation_id,o.value
-               FROM observation o
-               JOIN asset a ON a.id=o.asset_id
-               WHERE a.org_id=? AND a.kind='domain'
-                 AND UPPER(COALESCE(a.scope,'CANDIDATE')) <> 'OUT_OF_SCOPE'
-                 AND o.source='web' AND o.key='tls'
-               ORDER BY o.id DESC""",
-            (org_id,),
-        ).fetchall()
+        scoped_domain_rows = _inventory_asset_rows(
+            conn, org_id, "domain", asset_ids
+        )
+        scoped_domain_ids = sorted(int(row["id"]) for row in scoped_domain_rows)
+        if scoped_domain_ids:
+            placeholders = ",".join("?" for _ in scoped_domain_ids)
+            tls_rows = conn.execute(
+                f"""SELECT a.id AS asset_id,a.value AS asset_value,
+                           o.id AS observation_id,o.value
+                    FROM observation o
+                    JOIN asset a ON a.id=o.asset_id
+                    WHERE a.org_id=? AND a.kind='domain'
+                      AND a.id IN ({placeholders})
+                      AND o.source='web' AND o.key='tls'
+                    ORDER BY o.id DESC""",
+                [org_id, *scoped_domain_ids],
+            ).fetchall()
+        else:
+            tls_rows = []
         latest_by_asset = {}
         for row in tls_rows:
             asset_key = int(row["asset_id"])
@@ -1590,6 +1713,7 @@ def run_org(
         if not latest_by_asset:
             total_stats["sslbl_cert_skipped"] = "no stored TLS certificate fingerprints"
         else:
+            source_asset_ids["sslbl_cert"] = sorted(latest_by_asset)
             feed_id, feed_created = _insert_asset(
                 conn, org_id, "intel_feed", "sslbl-certificate-sha1",
                 scope="THIRD_PARTY",
@@ -1720,6 +1844,16 @@ def run_org(
         total_stats["certificates_checked"] = service_stats["certificates_checked"]
         total_stats["source_errors"].extend(service_stats.get("source_errors", []))
 
+    # Exact passive domain scopes actually traversed by this runner invocation.
+    # The downstream ledger records execution only; it deliberately does not
+    # certify dataset completeness or authoritative absence for these adapters.
+    if _source_enabled(enabled_sources, "dns") and evaluated_domain_asset_ids:
+        source_asset_ids["dns"] = sorted(set(evaluated_domain_asset_ids))
+        source_asset_ids["dns_A_authority"] = sorted(set(evaluated_domain_asset_ids))
+    if _source_enabled(enabled_sources, "crt.sh") and evaluated_domain_asset_ids:
+        source_asset_ids["crt.sh"] = sorted(set(evaluated_domain_asset_ids))
+    total_stats["source_asset_ids"] = source_asset_ids
+    total_stats["source_asset_results"] = source_asset_results
     return total_stats
 
 
