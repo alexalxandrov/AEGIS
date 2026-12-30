@@ -1,0 +1,151 @@
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+import time
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+from fastapi.testclient import TestClient
+
+from aegis import config, db, jobs
+
+
+def _client(tmp_path, monkeypatch):
+    monkeypatch.setenv("AEGIS_DATA", str(tmp_path))
+    config.DATA_DIR = Path(tmp_path)
+    config.DB_PATH = Path(tmp_path) / "aegis.db"
+    monkeypatch.setattr(jobs, "start_scheduler", lambda *args, **kwargs: False)
+    monkeypatch.setattr(jobs, "stop_scheduler", lambda *args, **kwargs: None)
+    started = []
+    monkeypatch.setattr(jobs, "start_run_async", lambda run_id: started.append(int(run_id)))
+    from aegis.api.app import create_app
+    return TestClient(create_app()), started
+
+
+def _finding(client, *, sources=("dns_A", "web"), state="open", foreign=False):
+    organization = client.post(
+        "/api/orgs", json={"name": "Finding revalidation"}
+    )
+    assert organization.status_code == 201
+    org_id = organization.json()["id"]
+    seed = client.post(
+        f"/api/orgs/{org_id}/seeds",
+        json={"kind": "domain", "value": "revalidate.example"},
+    )
+    assert seed.status_code == 201
+    asset_id = seed.json()["asset_id"]
+
+    connection = db.connect()
+    try:
+        observation_ids = []
+        if foreign:
+            foreign_asset, _ = __import__("aegis.store", fromlist=["upsert_asset"]).upsert_asset(
+                connection, org_id, "domain", "foreign.example"
+            )
+        for index, source in enumerate(sources):
+            owner = foreign_asset if foreign and index == 0 else asset_id
+            cursor = connection.execute(
+                """INSERT INTO observation(
+                       asset_id,source,key,value,first_seen,last_confirmed
+                   ) VALUES(?,?,?,?,?,?)""",
+                (owner, source, f"key_{index}", json.dumps({"sample": index}), time.time(), time.time()),
+            )
+            observation_ids.append(int(cursor.lastrowid))
+        cursor = connection.execute(
+            """INSERT INTO finding(
+                   asset_id,kind,severity,state,text,obs_ids,created,first_seen,last_seen
+               ) VALUES(?,'REVALIDATION_TEST','high',?,'Revalidation test finding',?,?,?,?)""",
+            (asset_id, state, json.dumps(observation_ids), time.time(), time.time(), time.time()),
+        )
+        finding_id = int(cursor.lastrowid)
+        connection.commit()
+    finally:
+        connection.close()
+    return org_id, asset_id, finding_id, observation_ids
+
+
+def test_revalidation_queues_only_supported_passive_sources_for_exact_asset(tmp_path, monkeypatch):
+    client, started = _client(tmp_path, monkeypatch)
+    with client:
+        _org_id, asset_id, finding_id, _ids = _finding(client)
+        response = client.post(f"/api/findings/{finding_id}/revalidate")
+        assert response.status_code == 202
+        result = response.json()
+        assert result["finding_id"] == finding_id
+        assert result["asset_id"] == asset_id
+        assert result["mode"] == "passive"
+        assert result["sources"] == ["dns"]
+        assert result["unsupported_sources"] == ["web"]
+        assert result["active_scans_started"] is False
+        assert result["already_queued"] is False
+        assert started == [result["run_id"]]
+
+        connection = db.connect()
+        try:
+            run = connection.execute(
+                "SELECT org_id,mode,status,sources_json FROM scan_run WHERE id=?",
+                (result["run_id"],),
+            ).fetchone()
+            task = connection.execute(
+                "SELECT payload FROM task WHERE run_id=? AND kind='scan'",
+                (result["run_id"],),
+            ).fetchone()
+            payload = json.loads(task["payload"])
+            assert run["org_id"] == _org_id
+            assert run["mode"] == "passive"
+            assert run["status"] == "queued"
+            assert json.loads(run["sources_json"]) == ["dns"]
+            assert payload["asset_ids"] == [asset_id]
+            assert payload["revalidation_finding_id"] == finding_id
+        finally:
+            connection.close()
+
+        # Repeated clicks reuse the queued request instead of queuing another scan.
+        again = client.post(f"/api/findings/{finding_id}/revalidate")
+        assert again.status_code == 202
+        assert again.json()["run_id"] == result["run_id"]
+        assert again.json()["already_queued"] is True
+        assert started == [result["run_id"]]
+
+
+def test_revalidation_refuses_active_only_or_unsupported_evidence(tmp_path, monkeypatch):
+    client, started = _client(tmp_path, monkeypatch)
+    with client:
+        _org_id, _asset_id, finding_id, _ids = _finding(
+            client, sources=("web",)
+        )
+        response = client.post(f"/api/findings/{finding_id}/revalidate")
+        assert response.status_code == 409
+        detail = response.json()["detail"]
+        assert "active-only or unsupported" in detail["message"]
+        assert detail["unsupported_sources"] == ["web"]
+        assert detail["active_scans_started"] is False
+        assert started == []
+
+
+@pytest.mark.parametrize("state", ["accepted", "false_positive", "resolved"])
+def test_revalidation_refuses_suppressed_or_closed_findings(tmp_path, monkeypatch, state):
+    client, started = _client(tmp_path, monkeypatch)
+    with client:
+        _org_id, _asset_id, finding_id, _ids = _finding(
+            client, sources=("dns_A",), state=state
+        )
+        response = client.post(f"/api/findings/{finding_id}/revalidate")
+        assert response.status_code == 409
+        assert response.json()["detail"]["state"] == state
+        assert started == []
+
+
+def test_revalidation_refuses_foreign_or_incomplete_evidence_refs(tmp_path, monkeypatch):
+    client, started = _client(tmp_path, monkeypatch)
+    with client:
+        _org_id, _asset_id, finding_id, _ids = _finding(
+            client, sources=("dns_A",), foreign=True
+        )
+        response = client.post(f"/api/findings/{finding_id}/revalidate")
+        assert response.status_code == 409
+        assert "incomplete or invalid" in response.json()["detail"]["message"]
+        assert started == []
