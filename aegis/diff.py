@@ -307,9 +307,56 @@ def save(c, events):
     return persisted
 
 def visible(c, events):
-    """Скрывает события, уже принятые (accepted) или попавшие в baseline."""
-    return [e for e in events if not c.execute("SELECT 1 FROM finding WHERE asset_id=? AND kind=? AND obs_ids=? AND state IN ('baseline','accepted')",
-            (e["asset_id"], e["kind"], json.dumps(e["obs"]))).fetchone()]
+    """Hide duplicate evidence and operator-suppressed findings by stable identity."""
+    output = []
+    for event in events:
+        asset_id = int(event["asset_id"])
+        kind = str(event.get("kind") or "legacy").strip().upper()
+        identity_key = finding_identity_key(
+            asset_id, kind, event.get("identity")
+        )
+        current = c.execute(
+            """SELECT id,state,obs_ids FROM finding
+               WHERE asset_id=? AND identity_key=? LIMIT 1""",
+            (asset_id, identity_key),
+        ).fetchone()
+        if current is None and event.get("identity") is None:
+            current = c.execute(
+                """SELECT id,state,obs_ids FROM finding
+                   WHERE asset_id=? AND COALESCE(kind,type,'legacy')=?
+                     AND identity_key IS NULL
+                   ORDER BY CASE state
+                       WHEN 'open' THEN 0
+                       WHEN 'resolved' THEN 1
+                       WHEN 'baseline' THEN 2
+                       WHEN 'accepted' THEN 3
+                       WHEN 'false_positive' THEN 4
+                       ELSE 5 END,
+                       COALESCE(created,0) DESC,id DESC
+                   LIMIT 1""",
+                (asset_id, kind),
+            ).fetchone()
+        if current is None:
+            output.append(event)
+            continue
+        state = str(current["state"] or "open")
+        if state in {"accepted", "false_positive"}:
+            continue
+        try:
+            existing_ids = sorted({
+                int(value) for value in json.loads(current["obs_ids"] or "[]")
+                if isinstance(value, int) and not isinstance(value, bool)
+            })
+        except (TypeError, ValueError, json.JSONDecodeError):
+            existing_ids = []
+        incoming_ids = sorted({
+            int(value) for value in (event.get("obs") or [])
+                if isinstance(value, int) and not isinstance(value, bool)
+        })
+        if existing_ids == incoming_ids:
+            continue
+        output.append(event)
+    return output
 
 WEIGHT = {"critical": 40, "high": 20, "medium": 8, "low": 3, "info": 0}
 
