@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import tempfile
 import time
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
 from fastapi.testclient import TestClient
 
 from aegis import config, db, diff, store
@@ -88,7 +90,7 @@ def test_finding_insert_state_reopen_evidence_and_note_changes_are_audited():
         assert json.loads(events[3]["obs_ids"]) == [observation_id, second_observation]
         assert events[4]["note"] == "Updated operator note"
         assert all(row["history_precision"] == "event_timestamps" for row in events)
-        with __import__("pytest").raises(__import__("sqlite3").IntegrityError, match="append-only"):
+        with pytest.raises(sqlite3.IntegrityError, match="append-only"):
             connection.execute(
                 "UPDATE finding_event SET note='tampered' WHERE finding_id=?",
                 (finding_id,),
