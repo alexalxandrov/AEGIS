@@ -4,8 +4,9 @@ import sqlite3
 import time
 
 import pytest
+from fastapi.testclient import TestClient
 
-from aegis import baseline, db
+from aegis import baseline, config, db, jobs
 
 
 def test_robust_profile_detects_large_deviation_from_zero_mad_series():
@@ -121,3 +122,41 @@ def test_capture_baseline_rejects_out_of_range_window(tmp_path):
             baseline.capture_snapshot(connection, 1, window_days=15)
     finally:
         connection.close()
+
+
+def test_statistical_baseline_api_reports_insufficient_then_ready(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(config, "DB_PATH", tmp_path / "api-baseline.sqlite3")
+    monkeypatch.setattr(jobs, "start_scheduler", lambda *args, **kwargs: False)
+    monkeypatch.setattr(jobs, "stop_scheduler", lambda *args, **kwargs: None)
+    from aegis.api.app import create_app
+
+    client = TestClient(create_app())
+    with client:
+        created = client.post("/api/orgs", json={"name": "statistical-baseline-api"})
+        assert created.status_code == 201
+        org_id = created.json()["id"]
+        assert client.get(f"/api/orgs/{org_id}/baseline/model").json()["status"] == "not_initialized"
+
+        now = time.time()
+        today = baseline._day_start(now)
+        connection = db.connect()
+        try:
+            for day in range(today - 7, today):
+                _add_day(connection, org_id, day, assets=1, observations=1)
+        finally:
+            connection.close()
+
+        response = client.post(
+            f"/api/orgs/{org_id}/baseline/model",
+            json={"window_days": 7},
+        )
+        assert response.status_code == 201
+        assert response.json()["status"] == "ready"
+        snapshot = response.json()["snapshot"]
+        assert len(snapshot["sample_days"]) == 6
+        assert snapshot["metrics"]["profiles"]["dns_observations"]["status"] == "ready"
+
+        latest = client.get(f"/api/orgs/{org_id}/baseline/model")
+        assert latest.status_code == 200
+        assert latest.json()["snapshot"]["id"] == snapshot["id"]
