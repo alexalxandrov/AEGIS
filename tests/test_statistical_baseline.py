@@ -44,7 +44,7 @@ def _add_day(connection, org_id, day, *, assets=1, observations=1):
         cursor = connection.execute(
             """INSERT INTO asset(org_id,kind,value,first_seen,last_seen,is_alive)
                VALUES(?,'domain',?,?,?,1)""",
-            (org_id, value, finished, finished, finished),
+            (org_id, value, finished, finished),
         )
         asset_id = int(cursor.lastrowid)
         for obs_index in range(observations):
