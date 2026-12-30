@@ -484,3 +484,26 @@ A SQLite append-only `finding_event` timeline records changes to finding records
 - False-positive/suppression policy and source-error classification remain separate open work. No source failure is turned into a target finding by this change.
 
 This is an audit-history increment, not full Stage 07 acceptance.
+
+## Finding identity, recurrence and suppression (2026-12-30; branch `aegis/finding-lifecycle-history`)
+
+SQLite schema version 2 adds stable identity and recurrence fields to the finding record.
+
+- `finding_identity_key()` produces an opaque deterministic key from the asset, rule kind and optional stable discriminator. It excludes observation IDs and timestamps, so the same condition keeps its identity as evidence changes.
+- A partial unique index on `(asset_id, identity_key)` prevents duplicate active records for the same rule instance. `NEW_PORT` and `NEW_VULN` use per-port/per-CVE discriminators so separate exposures are not collapsed into one finding.
+- `diff.save()` still requires valid observation IDs belonging to the same asset. Re-saving the same evidence IDs is idempotent. New evidence updates the existing finding and its `last_seen`; the previous observation IDs remain preserved in append-only event history.
+- New evidence reopens a `resolved` or `baseline` finding only when its observation-ID set changes. The same evidence cannot reopen a resolved finding. A real recurrence increments `occurrence_count`; a manual operator change back to `open` is recorded as `state_changed`, not a recurrence.
+- `accepted` and `false_positive` are explicit suppression states and are not auto-reopened by source evidence. `diff.visible()` applies the same identity/evidence/suppression semantics before presentation.
+- Finding rows carry `identity_key`, `rule_version`, `first_seen`, `last_seen` and `occurrence_count`. Event rows snapshot identity, rule version and occurrence count alongside evidence IDs. `GET /api/findings/{id}` includes linked observations with source/key; history endpoint exposes the rule/identity snapshot.
+- Legacy migration preserves every old finding row. For each asset/rule group, only one preferred legacy row receives the canonical identity; duplicate historical rows are not silently merged. Assetless legacy findings are left without identity. Existing schema-v1 databases are backed up to `.pre-v2.bak` before migration.
+- Regression tests cover deduplication, new-evidence updates, recurrence, manual state changes, suppression, per-port identity, legacy duplicate preservation and schema-v2 backup.
+
+### Remaining Stage 07 work
+
+- Full fact/warning/hypothesis/diagnostic taxonomy and complete event-to-finding rule catalogue are not yet formalized.
+- Stale/expiry and source-authoritative finding closure are not implemented. A missing/failed/partial source must not resolve a finding.
+- Explicit per-instance discriminators are currently supplied for ports and CVEs; other rule families need one when multiple independent instances can occur on the same asset.
+- Rule version defaults to `1`; version bumps remain a rule-authoring responsibility. A full disappeared-evidence/authoritative-negative regression model remains open.
+- The API still permits manual `resolved`; verification-before-resolved policy is not enforced.
+
+This is a stable identity/recurrence increment, not full Stage 07 acceptance.
