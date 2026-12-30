@@ -481,7 +481,7 @@ def _ensure_finding_history(conn: sqlite3.Connection) -> None:
                INSERT INTO finding_event(
                    finding_id,observed_at,event_type,previous_state,new_state,
                    obs_ids,actor,note,history_precision,severity,text,
-                   identity_key,rule_version,occurrence_count
+                   identity_key,rule_version,occurrence_count,classification,proof_class
                ) VALUES(
                    NEW.id,
                    ((julianday('now') - 2440587.5) * 86400.0),
@@ -489,24 +489,33 @@ def _ensure_finding_history(conn: sqlite3.Connection) -> None:
                    COALESCE(NEW.obs_ids,'[]'),'application',NEW.note,
                    'event_timestamps',NEW.severity,NEW.text,
                    NEW.identity_key,COALESCE(NEW.rule_version,'1'),
-                   COALESCE(NEW.occurrence_count,1)
+                   COALESCE(NEW.occurrence_count,1),
+                   CASE WHEN NEW.is_hypothesis=1 THEN 'hypothesis'
+                        ELSE COALESCE(NEW.classification,'unclassified') END,
+                   COALESCE(NEW.proof_class,
+                       CASE WHEN NEW.is_hypothesis=1 THEN 'inferred'
+                            ELSE 'unclassified' END)
                );
            END"""
     )
     conn.execute(
         """CREATE TRIGGER trg_finding_event_update
-           AFTER UPDATE OF state,obs_ids,note,severity,text,rule_version ON finding
+           AFTER UPDATE OF state,obs_ids,note,severity,text,rule_version,
+                           classification,proof_class,is_hypothesis ON finding
            WHEN OLD.state IS NOT NEW.state
              OR OLD.obs_ids IS NOT NEW.obs_ids
              OR OLD.note IS NOT NEW.note
              OR OLD.severity IS NOT NEW.severity
              OR OLD.text IS NOT NEW.text
              OR OLD.rule_version IS NOT NEW.rule_version
+             OR OLD.classification IS NOT NEW.classification
+             OR OLD.proof_class IS NOT NEW.proof_class
+             OR OLD.is_hypothesis IS NOT NEW.is_hypothesis
            BEGIN
                INSERT INTO finding_event(
                    finding_id,observed_at,event_type,previous_state,new_state,
                    obs_ids,actor,note,history_precision,severity,text,
-                   identity_key,rule_version,occurrence_count
+                   identity_key,rule_version,occurrence_count,classification,proof_class
                ) VALUES(
                    NEW.id,
                    ((julianday('now') - 2440587.5) * 86400.0),
@@ -520,6 +529,9 @@ def _ensure_finding_history(conn: sqlite3.Connection) -> None:
                        WHEN OLD.obs_ids IS NOT NEW.obs_ids
                            THEN 'evidence_updated'
                        WHEN OLD.rule_version IS NOT NEW.rule_version
+                            OR OLD.classification IS NOT NEW.classification
+                            OR OLD.proof_class IS NOT NEW.proof_class
+                            OR OLD.is_hypothesis IS NOT NEW.is_hypothesis
                            THEN 'rule_updated'
                        WHEN OLD.note IS NOT NEW.note
                            THEN 'note_updated'
@@ -528,7 +540,12 @@ def _ensure_finding_history(conn: sqlite3.Connection) -> None:
                    OLD.state,NEW.state,COALESCE(NEW.obs_ids,'[]'),
                    'application',NEW.note,'event_timestamps',NEW.severity,NEW.text,
                    NEW.identity_key,COALESCE(NEW.rule_version,'1'),
-                   COALESCE(NEW.occurrence_count,1)
+                   COALESCE(NEW.occurrence_count,1),
+                   CASE WHEN NEW.is_hypothesis=1 THEN 'hypothesis'
+                        ELSE COALESCE(NEW.classification,'unclassified') END,
+                   COALESCE(NEW.proof_class,
+                       CASE WHEN NEW.is_hypothesis=1 THEN 'inferred'
+                            ELSE 'unclassified' END)
                );
            END"""
     )
