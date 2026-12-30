@@ -114,8 +114,12 @@ export interface Finding {
   evidence_sources?: string[];
   evidence_refs?: FindingEvidenceRef[];
   evidence_refs_truncated?: boolean;
+  evidence_refs_complete?: boolean;
+  evidence_ids_invalid?: number;
   evidence_freshness?: "fresh" | "expired" | "mixed" | "unknown" | string;
   evidence_freshness_checked_at?: number;
+  revalidation_status?: "current" | "partial" | "required" | "unknown" | string;
+  needs_revalidation?: boolean;
 }
 
 export interface Edge {
