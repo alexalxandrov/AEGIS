@@ -534,6 +534,8 @@ def _record_source_evaluations(
     recorded = []
     errors = []
     source_asset_results = source_asset_results if isinstance(source_asset_results, dict) else {}
+    run_row = c.execute("SELECT status FROM scan_run WHERE id=?", (int(run_id),)).fetchone()
+    globally_done = bool(run_row and str(run_row["status"] or "").lower() == "done")
     for scope_key, (source_name, dataset_key) in _SOURCE_EVALUATION_DATASETS.items():
         raw_ids = source_asset_ids.get(scope_key) if isinstance(source_asset_ids, dict) else None
         if not isinstance(raw_ids, (list, tuple, set)) or not raw_ids:
@@ -579,7 +581,8 @@ def _record_source_evaluations(
                     and raw_results[str(asset_id)].get("outcome") in {"positive", "negative"}
                 }
                 coverage_complete = (
-                    task_status == "done"
+                    globally_done
+                    and task_status == "done"
                     and len(complete_results) == len(asset_ids)
                 )
                 absence_authoritative = coverage_complete
@@ -927,13 +930,6 @@ def execute_run(run_id: int):
                         run_id, time.time(),
                     ),
                 )
-            evaluation_result = _record_source_evaluations(
-                c, int(run_id), source_asset_scopes, source_asset_results
-            )
-            stats["source_evaluations_recorded"] = evaluation_result["recorded"]
-            if evaluation_result["errors"]:
-                stats["source_evaluation_errors"] = evaluation_result["errors"]
-
             status = "partial" if stats["partial"] else "done"
             c.execute(
                 """UPDATE scan_run SET status=?, stage=?, progress_done=?, progress_total=?,
@@ -942,6 +938,18 @@ def execute_run(run_id: int):
                     status, "complete", total, total, json.dumps(stats), time.time(),
                     "completed with source errors" if stats["partial"] else "ok", run_id,
                 ),
+            )
+            # The absence-authority gate requires the persisted scan_run itself
+            # to be globally terminal/done, not merely a successful source task.
+            evaluation_result = _record_source_evaluations(
+                c, int(run_id), source_asset_scopes, source_asset_results
+            )
+            stats["source_evaluations_recorded"] = evaluation_result["recorded"]
+            if evaluation_result["errors"]:
+                stats["source_evaluation_errors"] = evaluation_result["errors"]
+            c.execute(
+                "UPDATE scan_run SET stats_json=? WHERE id=?",
+                (json.dumps(stats), run_id),
             )
             db.finish(c, payload_row["id"])
             c.commit()
