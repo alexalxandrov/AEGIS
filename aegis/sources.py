@@ -46,7 +46,11 @@ REGISTRY: List[Dict[str, Any]] = [
         "name": "DNS", "category": "dns", "mode": "passive", "requires_key": 0,
         "url": "", "license_note": "DNS protocol; respect resolver policy and query rate",
         "capabilities": ["A", "AAAA", "NS", "MX", "TXT", "CAA", "DNSSEC"],
-        "meta": {"fixture": "example.com"},
+        "meta": {
+            "fixture": "example.com",
+            "absence_authoritative": True,
+            "negative_proof_classes": ["nxdomain_consensus", "nodata_consensus"],
+        },
     },
     {
         "name": "DNS change history", "category": "dns-intelligence",
