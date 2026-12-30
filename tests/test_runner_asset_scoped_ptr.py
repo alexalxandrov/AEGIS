@@ -32,7 +32,7 @@ def test_asset_scoped_dns_scan_only_performs_ptr_for_linked_or_selected_ips():
             return {"values": [], "errors": {}}
 
         with patch("aegis.runner.cached_dns", side_effect=fake_dns):
-            runner.run_org(
+            stats = runner.run_org(
                 connection,
                 "PTR scope test",
                 real_sources=True,
@@ -41,5 +41,6 @@ def test_asset_scoped_dns_scan_only_performs_ptr_for_linked_or_selected_ips():
             )
 
         assert ptr_queries == [ipaddress.ip_address("8.8.8.8").reverse_pointer]
+        assert stats["source_asset_ids"] == {"dns": [domain_id]}
     finally:
         connection.close()
