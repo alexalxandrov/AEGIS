@@ -389,6 +389,7 @@ def create_run(
     c, org_id, mode="passive", source_names=None, limit=300,
     brute=False, wayback=False, hours=48, asset_ids=None,
     monitoring_schedule_id=None, commit=True, revalidation_finding_id=None,
+    remediation_id=None,
 ):
     if mode not in ("passive", "active", "full"):
         raise ValueError("mode must be passive|active|full")
@@ -433,6 +434,10 @@ def create_run(
         ):
             raise ValueError("revalidation_finding_id must be a positive integer")
         payload["revalidation_finding_id"] = int(revalidation_finding_id)
+    if remediation_id is not None:
+        if isinstance(remediation_id, bool) or not isinstance(remediation_id, int) or remediation_id <= 0:
+            raise ValueError("remediation_id must be a positive integer")
+        payload["remediation_id"] = int(remediation_id)
     db.enqueue(c, "scan", payload, run_id=run_id, commit=False)
     if commit:
         c.commit()
@@ -1195,6 +1200,143 @@ def _record_source_evaluations(
     return {"recorded": recorded, "errors": errors}
 
 
+def _append_remediation_event(
+    c, remediation_id: int, event_type: str, previous_status: str | None,
+    new_status: str, *, note: str = "", run_id: int | None = None,
+    source_evaluation_ids: list[int] | None = None,
+    evidence_ids: list[int] | None = None, details: dict | None = None,
+) -> int:
+    cursor = c.execute(
+        """INSERT INTO remediation_event(
+               remediation_id,observed_at,event_type,previous_status,new_status,
+               actor,note,run_id,source_evaluation_ids_json,evidence_ids_json,
+               details_json
+           ) VALUES(?,?,?,?,?,'system',?,?,?,?,?)""",
+        (
+            int(remediation_id), time.time(), str(event_type),
+            previous_status, str(new_status), str(note or "")[:1000],
+            int(run_id) if run_id is not None else None,
+            json.dumps(sorted({int(v) for v in (source_evaluation_ids or []) if int(v) > 0})),
+            json.dumps(sorted({int(v) for v in (evidence_ids or []) if int(v) > 0})),
+            json.dumps(details or {}, ensure_ascii=False, sort_keys=True),
+        ),
+    )
+    return int(cursor.lastrowid)
+
+
+def _finish_remediation_verification(
+    c, remediation_id: int | None, run_id: int, run_status: str,
+) -> dict | None:
+    """Finish one remediation only from source-authoritative evidence in this exact run."""
+    if remediation_id is None:
+        return None
+    row = c.execute(
+        """SELECT r.id,r.finding_id,r.org_id,r.status,r.verification_run_id,
+                  f.asset_id,f.state finding_state,f.resolution_source_evaluation_id,
+                  f.obs_ids,f.resolution_proof
+           FROM remediation r
+           JOIN finding f ON f.id=r.finding_id
+           WHERE r.id=?""",
+        (int(remediation_id),),
+    ).fetchone()
+    if row is None or row["status"] != "verification_pending":
+        return None
+    if int(row["verification_run_id"] or 0) != int(run_id):
+        return None
+
+    # Bind the proof to the exact single-asset passive verification task.
+    task = c.execute(
+        "SELECT payload FROM task WHERE run_id=? AND kind='scan' ORDER BY id DESC LIMIT 1",
+        (int(run_id),),
+    ).fetchone()
+    try:
+        task_payload = json.loads(task["payload"] or "{}") if task else {}
+    except (TypeError, ValueError, json.JSONDecodeError):
+        task_payload = {}
+    task_is_exact = (
+        isinstance(task_payload, dict)
+        and task_payload.get("mode") == "passive"
+        and task_payload.get("remediation_id") == int(remediation_id)
+        and task_payload.get("revalidation_finding_id") == int(row["finding_id"])
+        and task_payload.get("asset_ids") == [int(row["asset_id"])]
+    )
+
+    source_evaluation = None
+    evaluation_id = row["resolution_source_evaluation_id"]
+    if task_is_exact and row["finding_state"] == "resolved" and evaluation_id is not None:
+        source_evaluation = c.execute(
+            """SELECT id,source,dataset_key,asset_ids_json,details_json
+               FROM source_evaluation
+               WHERE id=? AND run_id=? AND org_id=?
+                 AND status='done' AND coverage_complete=1
+                 AND absence_authoritative=1""",
+            (int(evaluation_id), int(run_id), int(row["org_id"])),
+        ).fetchone()
+        if source_evaluation is not None:
+            try:
+                evaluated_assets = json.loads(source_evaluation["asset_ids_json"] or "[]")
+            except (TypeError, ValueError, json.JSONDecodeError):
+                evaluated_assets = []
+            if evaluated_assets != [int(row["asset_id"])]:
+                source_evaluation = None
+
+    if source_evaluation is not None and run_status == "done":
+        new_status = "verified"
+        event_type = "verification_verified"
+        note = "Finding was resolved by a source-authoritative evaluation recorded in this verification run."
+        verified_evaluation_id = int(source_evaluation["id"])
+    elif run_status == "done":
+        new_status = "failed"
+        event_type = "verification_failed"
+        note = "The verification run completed but did not produce source-authoritative proof that the finding was resolved."
+        verified_evaluation_id = None
+    else:
+        new_status = "stale"
+        event_type = "verification_stale"
+        note = f"The verification run ended with status {run_status}; no verified remediation is claimed."
+        verified_evaluation_id = None
+
+    try:
+        evidence_ids = json.loads(row["obs_ids"] or "[]")
+        if not isinstance(evidence_ids, list):
+            evidence_ids = []
+    except (TypeError, ValueError, json.JSONDecodeError):
+        evidence_ids = []
+    evidence_ids = [
+        int(value) for value in evidence_ids
+        if isinstance(value, int) and not isinstance(value, bool) and value > 0
+    ]
+    details = {
+        "run_status": str(run_status),
+        "finding_state": str(row["finding_state"]),
+        "resolution_source_evaluation_id": verified_evaluation_id,
+        "resolution_proof": row["resolution_proof"] if verified_evaluation_id else None,
+    }
+    c.execute(
+        """UPDATE remediation
+           SET status=?,updated=?,verified_source_evaluation_id=?,
+               verification_note=?
+           WHERE id=? AND status='verification_pending'
+             AND verification_run_id=?""",
+        (
+            new_status, time.time(), verified_evaluation_id, note,
+            int(remediation_id), int(run_id),
+        ),
+    )
+    _append_remediation_event(
+        c, int(remediation_id), event_type, "verification_pending", new_status,
+        note=note, run_id=int(run_id),
+        source_evaluation_ids=[verified_evaluation_id] if verified_evaluation_id else [],
+        evidence_ids=evidence_ids, details=details,
+    )
+    return {
+        "remediation_id": int(remediation_id),
+        "finding_id": int(row["finding_id"]),
+        "status": new_status,
+        "verified_source_evaluation_id": verified_evaluation_id,
+    }
+
+
 def execute_run(run_id: int):
     """Claim and execute one queued scan with a renewable, fenced worker lease."""
     c = _conn()
@@ -1204,6 +1346,7 @@ def execute_run(run_id: int):
     lease_lost = threading.Event()
     lease_thread = None
     stats = {"partial": False, "errors": [], "runner": {}, "probe": {}, "findings_new": 0}
+    remediation_id = None
     source_asset_scopes: dict[str, list[int]] = {}
     source_asset_results: dict[str, dict[str, dict]] = {}
     try:
@@ -1247,6 +1390,14 @@ def execute_run(run_id: int):
             and revalidation_finding_id > 0
         ):
             stats["revalidation_finding_id"] = int(revalidation_finding_id)
+        raw_remediation_id = payload.get("remediation_id")
+        if (
+            isinstance(raw_remediation_id, int)
+            and not isinstance(raw_remediation_id, bool)
+            and raw_remediation_id > 0
+        ):
+            remediation_id = int(raw_remediation_id)
+            stats["remediation_id"] = remediation_id
         srcs = json.loads(run["sources_json"] or "[]")
         if not isinstance(srcs, list):
             raise ValueError("scan sources must be a JSON array")
@@ -1566,6 +1717,11 @@ def execute_run(run_id: int):
                 stats["finding_lifecycle_updates"] = lifecycle_results
             if lifecycle_errors:
                 stats["finding_lifecycle_errors"] = lifecycle_errors
+            remediation_result = _finish_remediation_verification(
+                c, remediation_id, int(run_id), status
+            )
+            if remediation_result:
+                stats["remediation_verification"] = remediation_result
             c.execute("UPDATE scan_run SET stats_json=? WHERE id=?", (json.dumps(stats), run_id))
             if not db.finish(c, payload_row["id"], lease_token=lease_token):
                 c.rollback()
@@ -1587,6 +1743,11 @@ def execute_run(run_id: int):
                    finished=COALESCE(finished,?) WHERE run_id=? AND status IN ('queued','running')""",
                 (cancelled_at, run_id),
             )
+            remediation_result = _finish_remediation_verification(
+                c, remediation_id, int(run_id), "cancelled"
+            )
+            if remediation_result:
+                stats["remediation_verification"] = remediation_result
             c.execute(
                 "UPDATE task SET status='cancelled', error='cancelled', finished=? WHERE id=?",
                 (cancelled_at, payload_row["id"]),
@@ -1615,6 +1776,11 @@ def execute_run(run_id: int):
                 """UPDATE scan_run SET status='failed', stage='failed', finished=?, error=?, stats_json=? WHERE id=?""",
                 (time.time(), f"{type(e).__name__}: {e}", json.dumps({**stats, "trace": traceback.format_exc()[-800:]}), run_id),
             )
+            remediation_result = _finish_remediation_verification(
+                c, remediation_id, int(run_id), "failed"
+            )
+            if remediation_result:
+                stats["remediation_verification"] = remediation_result
             if not db.finish(c, payload_row["id"], str(e), lease_token=lease_token):
                 c.rollback()
                 return

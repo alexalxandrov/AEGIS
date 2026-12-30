@@ -85,6 +85,43 @@ export interface FindingHistoryPage {
   next_before_id?: number | null;
 }
 
+export interface Remediation {
+  id: number;
+  org_id: number;
+  finding_id: number;
+  owner: string | null;
+  proposed_action: string;
+  status: "planned" | "fixed_unverified" | "verification_pending" | "verified" | "failed" | "stale" | "cancelled";
+  created: number;
+  updated: number;
+  verification_run_id: number | null;
+  verified_source_evaluation_id: number | null;
+  verification_note: string | null;
+}
+
+export interface RemediationEvent {
+  id: number;
+  remediation_id: number;
+  observed_at: number;
+  event_type: string;
+  previous_status: string | null;
+  new_status: string | null;
+  actor: string;
+  note: string | null;
+  run_id: number | null;
+  source_evaluation_ids: number[];
+  evidence_ids: number[];
+  details: Record<string, unknown>;
+}
+
+export interface RemediationHistoryPage {
+  remediation_id: number;
+  items: RemediationEvent[];
+  limit: number;
+  has_more: boolean;
+  next_after_id: number | null;
+}
+
 export interface FindingRevalidationResult {
   finding_id: number;
   run_id: number;
