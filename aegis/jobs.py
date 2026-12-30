@@ -111,7 +111,7 @@ def _run_dict(r):
 def create_run(
     c, org_id, mode="passive", source_names=None, limit=300,
     brute=False, wayback=False, hours=48, asset_ids=None,
-    monitoring_schedule_id=None, revalidation_finding_id=None, commit=True,
+    monitoring_schedule_id=None, commit=True, revalidation_finding_id=None,
 ):
     if mode not in ("passive", "active", "full"):
         raise ValueError("mode must be passive|active|full")
