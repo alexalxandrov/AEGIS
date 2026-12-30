@@ -124,11 +124,100 @@ class EngineTest(unittest.TestCase):
             "TEST",
             "evidence validation",
             json.dumps([first_observation, foreign_observation, 999999, "bad", True, float(first_observation)]),
+            confidence=0.8,
         )
         stored = self.engine.db.execute(
-            "SELECT obs_ids FROM finding WHERE id=?", (finding_id,)
-        ).fetchone()["obs_ids"]
-        self.assertEqual(json.loads(stored), [first_observation])
+            "SELECT obs_ids,identity_key,classification,proof_class,confidence "
+            "FROM finding WHERE id=?", (finding_id,)
+        ).fetchone()
+        self.assertEqual(json.loads(stored["obs_ids"]), [first_observation])
+        self.assertTrue(stored["identity_key"])
+        self.assertEqual(stored["classification"], "unclassified")
+        self.assertEqual(stored["proof_class"], "unclassified")
+        self.assertEqual(stored["confidence"], 0.8)
+
+        # Repeated evidence is idempotent and the engine path writes the same
+        # append-only audit event stream as findings produced by scan diffs.
+        repeated_id = self.engine.add_finding(
+            first_asset, "TEST", "evidence validation",
+            json.dumps([first_observation]), confidence=0.7,
+        )
+        self.assertEqual(repeated_id, finding_id)
+        events = self.engine.db.execute(
+            "SELECT event_type FROM finding_event WHERE finding_id=? ORDER BY id",
+            (finding_id,),
+        ).fetchall()
+        self.assertEqual([row["event_type"] for row in events], ["created"])
+
+        second_observation = self.engine.db.execute(
+            "INSERT INTO observation(asset_id,source,key,value) VALUES(?,?,?,?)",
+            (first_asset, "test", "proof_update", "new evidence"),
+        ).lastrowid
+        self.engine.db.commit()
+        updated_id = self.engine.add_finding(
+            first_asset, "TEST", "evidence validation",
+            json.dumps([second_observation]),
+        )
+        self.assertEqual(updated_id, finding_id)
+        updated = self.engine.db.execute(
+            "SELECT obs_ids,occurrence_count FROM finding WHERE id=?",
+            (finding_id,),
+        ).fetchone()
+        self.assertEqual(json.loads(updated["obs_ids"]), [second_observation])
+        self.assertEqual(updated["occurrence_count"], 1)
+        events = self.engine.db.execute(
+            "SELECT event_type FROM finding_event WHERE finding_id=? ORDER BY id",
+            (finding_id,),
+        ).fetchall()
+        self.assertEqual(
+            [row["event_type"] for row in events],
+            ["created", "evidence_updated"],
+        )
+
+        self.engine.db.execute(
+            "UPDATE finding SET state='resolved' WHERE id=?", (finding_id,)
+        )
+        third_observation = self.engine.db.execute(
+            "INSERT INTO observation(asset_id,source,key,value) VALUES(?,?,?,?)",
+            (first_asset, "test", "proof_recurrence", "recurring evidence"),
+        ).lastrowid
+        self.engine.db.commit()
+        reopened_id = self.engine.add_finding(
+            first_asset, "TEST", "evidence validation",
+            json.dumps([third_observation]),
+        )
+        self.assertEqual(reopened_id, finding_id)
+        reopened = self.engine.db.execute(
+            "SELECT state,occurrence_count FROM finding WHERE id=?",
+            (finding_id,),
+        ).fetchone()
+        self.assertEqual(reopened["state"], "open")
+        self.assertEqual(reopened["occurrence_count"], 2)
+
+    def test_add_finding_requires_verified_same_asset_evidence(self):
+        asset_id = self.engine.get_or_create_asset_id("no-evidence.example")
+        with self.assertRaisesRegex(ValueError, "at least one valid observation"):
+            self.engine.add_finding(asset_id, "TEST", "unbacked finding")
+        self.assertEqual(
+            self.engine.db.execute(
+                "SELECT COUNT(*) FROM finding WHERE asset_id=?", (asset_id,)
+            ).fetchone()[0],
+            0,
+        )
+
+    def test_add_finding_rejects_asset_from_another_organization(self):
+        cursor = self.engine.db.execute(
+            "INSERT INTO organization(name,created) VALUES('Other organization',1)"
+        )
+        other_org_id = int(cursor.lastrowid)
+        from aegis import store
+        foreign_asset, _ = store.upsert_asset(
+            self.engine.db, other_org_id, "domain", "foreign-org.example"
+        )
+        self.engine.db.commit()
+        with self.assertRaisesRegex(ValueError, "belong to this engine organization"):
+            self.engine.add_finding(foreign_asset, "TEST", "cross-organization");
+
 
     def test_default_plan(self):
         # Create a simple plan file
