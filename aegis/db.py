@@ -15,7 +15,7 @@ log = logging.getLogger("aegis.db")
 from . import config
 from .finding_identity import DEFAULT_RULE_VERSION, finding_identity_key
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS organization (
@@ -349,33 +349,95 @@ def _ensure_finding_identity(conn: sqlite3.Connection) -> None:
     )
 
 
-def _ensure_finding_history(conn: sqlite3.Connection) -> None:
-    """Install an append-only state/evidence timeline and snapshot legacy rows."""
-    conn.execute(
-        """CREATE TABLE IF NOT EXISTS finding_event (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            finding_id INTEGER NOT NULL,
-            observed_at REAL NOT NULL,
-            event_type TEXT NOT NULL CHECK(event_type IN (
-                'created','state_changed','reopened','evidence_updated',
-                'note_updated','legacy_snapshot'
-            )),
-            previous_state TEXT,
-            new_state TEXT,
-            obs_ids TEXT NOT NULL DEFAULT '[]',
-            actor TEXT,
-            note TEXT,
-            history_precision TEXT NOT NULL DEFAULT 'event_timestamps',
-            identity_key TEXT,
-            rule_version TEXT NOT NULL DEFAULT '1',
-            occurrence_count INTEGER NOT NULL DEFAULT 1
-        )"""
+def _ensure_finding_event_table(conn: sqlite3.Connection) -> None:
+    """Upgrade the append-only event table while preserving every old event."""
+    existing = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='finding_event'"
+    ).fetchone()
+    new_schema = """CREATE TABLE finding_event (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        finding_id INTEGER NOT NULL,
+        observed_at REAL NOT NULL,
+        event_type TEXT NOT NULL CHECK(event_type IN (
+            'created','state_changed','reopened','evidence_updated',
+            'note_updated','details_updated','rule_updated','legacy_snapshot'
+        )),
+        previous_state TEXT,
+        new_state TEXT,
+        obs_ids TEXT NOT NULL DEFAULT '[]',
+        actor TEXT,
+        note TEXT,
+        history_precision TEXT NOT NULL DEFAULT 'event_timestamps',
+        severity TEXT,
+        text TEXT,
+        identity_key TEXT,
+        rule_version TEXT NOT NULL DEFAULT '1',
+        occurrence_count INTEGER NOT NULL DEFAULT 1
+    )"""
+    if existing is None:
+        conn.execute(new_schema)
+        return
+
+    old_sql = str(existing["sql"] or "")
+    needs_rebuild = (
+        "'details_updated'" not in old_sql
+        or "severity TEXT" not in old_sql
+        or "rule_version TEXT" not in old_sql
     )
+    if needs_rebuild:
+        for trigger in (
+            "trg_finding_event_insert",
+            "trg_finding_event_update",
+            "trg_finding_event_immutable_update",
+            "trg_finding_event_immutable_delete",
+        ):
+            conn.execute(f"DROP TRIGGER IF EXISTS {trigger}")
+        conn.execute(
+            "ALTER TABLE finding_event RENAME TO finding_event_legacy_migration"
+        )
+        conn.execute(new_schema)
+        old_columns = _columns(conn, "finding_event_legacy_migration")
+        fields = [
+            "id", "finding_id", "observed_at", "event_type",
+            "previous_state", "new_state", "obs_ids", "actor", "note",
+            "history_precision", "severity", "text", "identity_key",
+            "rule_version", "occurrence_count",
+        ]
+        defaults = {
+            "obs_ids": "'[]'",
+            "actor": "NULL",
+            "note": "NULL",
+            "history_precision": "'event_timestamps'",
+            "severity": "NULL",
+            "text": "NULL",
+            "identity_key": "NULL",
+            "rule_version": "'1'",
+            "occurrence_count": "1",
+        }
+        select_exprs = [
+            name if name in old_columns else defaults.get(name, "NULL")
+            for name in fields
+        ]
+        conn.execute(
+            f"""INSERT INTO finding_event({','.join(fields)})
+                SELECT {','.join(select_exprs)}
+                FROM finding_event_legacy_migration"""
+        )
+        conn.execute("DROP TABLE finding_event_legacy_migration")
+        return
+
     _add_columns(conn, "finding_event", {
+        "severity": "TEXT",
+        "text": "TEXT",
         "identity_key": "TEXT",
         "rule_version": "TEXT NOT NULL DEFAULT '1'",
         "occurrence_count": "INTEGER NOT NULL DEFAULT 1",
     })
+
+
+def _ensure_finding_history(conn: sqlite3.Connection) -> None:
+    """Install an append-only state/evidence timeline and snapshot legacy rows."""
+    _ensure_finding_event_table(conn)
     conn.execute(
         """CREATE INDEX IF NOT EXISTS ix_finding_event_timeline
            ON finding_event(finding_id,observed_at,id)"""
