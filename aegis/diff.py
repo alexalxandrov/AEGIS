@@ -111,32 +111,53 @@ def compute(c, org_id, since):
                          (o["asset_id"], o["source"], o["key"], o["id"])).fetchone()
         old_value = _j(prev["value"]) if prev else None
         new_value = _j(o["value"])
-        r = classify({"value": o["aval"]}, o["key"], old_value, new_value)
-        if not r:
-            continue
-        if r[0] == "NEW_PORT" and o["key"] == "internetdb":
-            added_ports = sorted(
-                set(new_value.get("ports", [])) - set((old_value or {}).get("ports", [])),
-                key=lambda value: str(value),
-            )
-            for port in added_ports:
+
+        # One InternetDB snapshot can add/remove several ports and introduce
+        # several CVEs at once. Keep every rule instance independently keyed.
+        if old_value is not None and o["key"] == "internetdb":
+            old_ports = set((old_value or {}).get("ports", []))
+            new_ports = set((new_value or {}).get("ports", []))
+            for port in sorted(new_ports - old_ports, key=lambda value: str(value)):
                 ev.append({
                     "asset_id": o["asset_id"], "kind": "NEW_PORT",
-                    "severity": r[1],
+                    "severity": "high",
                     "text": f"{o['aval']}: появился новый порт {port}",
                     "obs": [o["id"]], "identity": {"port": port},
                 })
-            continue
-        if r[0] == "NEW_VULN" and o["key"] == "internetdb":
-            added_vulns = sorted(
-                set(new_value.get("vulns", [])) - set((old_value or {}).get("vulns", []))
-            )
-            for cve in added_vulns:
+            for port in sorted(old_ports - new_ports, key=lambda value: str(value)):
+                ev.append({
+                    "asset_id": o["asset_id"], "kind": "PORT_CLOSED",
+                    "severity": "info",
+                    "text": f"{o['aval']}: закрылся порт {port}",
+                    "obs": [o["id"]], "identity": {"port": port},
+                })
+            old_vulns = set((old_value or {}).get("vulns", []))
+            new_vulns = set((new_value or {}).get("vulns", []))
+            for cve in sorted(new_vulns - old_vulns):
                 ev.append({
                     "asset_id": o["asset_id"], "kind": "NEW_VULN",
-                    "severity": r[1],
+                    "severity": "high",
                     "text": f"{o['aval']}: обнаружена новая уязвимость {cve}",
                     "obs": [o["id"]], "identity": {"cve": cve},
+                })
+            continue
+
+        r = classify({"value": o["aval"]}, o["key"], old_value, new_value)
+        if not r:
+            continue
+        if r[0] == "HEADER_REMOVED":
+            old_sec = (old_value or {}).get("sec") or {}
+            new_sec = (new_value or {}).get("sec") or {}
+            removed_headers = sorted(
+                key for key, value in old_sec.items()
+                if value and not new_sec.get(key)
+            )
+            for header in removed_headers:
+                ev.append({
+                    "asset_id": o["asset_id"], "kind": "HEADER_REMOVED",
+                    "severity": r[1],
+                    "text": f"{o['aval']}: пропал security header {header}",
+                    "obs": [o["id"]], "identity": {"header": header},
                 })
             continue
         ev.append({
