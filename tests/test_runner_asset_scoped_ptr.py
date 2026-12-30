@@ -188,3 +188,43 @@ def test_public_feed_correlation_returns_only_the_selected_ip_scope():
         assert stats["source_asset_ids"]["public_feeds"] == [selected_ip_id]
     finally:
         connection.close()
+
+
+def test_nvd_cve_and_osv_lookups_expose_only_assets_actually_sent_to_collectors():
+    connection = db.connect(":memory:")
+    try:
+        connection.execute(
+            "INSERT INTO organization(id,name,created) VALUES(1,'Vulnerability scope test',1)"
+        )
+        cpe_id, _ = db.insert_asset(
+            connection, 1, "cpe_hint",
+            "cpe:2.3:a:example:widget:1.2.3:*:*:*:*:*:*:*",
+            scope.CANDIDATE,
+        )
+        cve_id, _ = db.insert_asset(
+            connection, 1, "cve_hint", "CVE-2024-12345", scope.THIRD_PARTY
+        )
+        package_id, _ = db.insert_asset(
+            connection, 1, "package", "pkg:pypi/example@1.0.0", scope.CANDIDATE
+        )
+        connection.commit()
+
+        with (
+            patch("aegis.runner.collectors.cpe_vulnerabilities", return_value=[]),
+            patch("aegis.runner.collectors.vulnerability_enrichment", return_value=[]),
+            patch("aegis.runner.collectors.osv_package_vulnerabilities", return_value=[]),
+        ):
+            stats = runner.run_org(
+                connection,
+                "Vulnerability scope test",
+                real_sources=True,
+                enabled_sources={"nvd", "vuln_intel", "osv_packages"},
+            )
+
+        assert stats["source_asset_ids"] == {
+            "nvd": [cpe_id],
+            "vuln_intel": [cve_id],
+            "osv_packages": [package_id],
+        }
+    finally:
+        connection.close()
