@@ -91,9 +91,9 @@ def observe(c, asset_id, source, key, value, allow_empty=False):
               (asset_id, source, key, v, h, t, t))
     return True
 
-def edge(c, src, dst, rel, confidence=0.5, obs_ids=None):
+def edge(c, src, dst, rel, confidence=0.5, obs_ids=None, *, observed_at=None):
     """Upsert the current edge and append a temporal graph sighting."""
-    t = now()
+    t = now() if observed_at is None else float(observed_at)
     from .graph import Graph
     history = Graph(c)  # create/backfill history before inserting a new edge
     c.execute(
