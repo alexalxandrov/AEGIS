@@ -738,6 +738,29 @@ def create_app() -> FastAPI:
         row = _finding_or_404(connection, finding_id)
         return _finding_dict(connection, row, include_observations=True)
 
+    @app.get("/api/findings/{finding_id}/history")
+    def get_finding_history(
+        finding_id: int, connection=Depends(get_db)
+    ):
+        """Return the append-only state/evidence timeline for one finding."""
+        _finding_or_404(connection, finding_id)
+        rows = connection.execute(
+            """SELECT id,finding_id,observed_at,event_type,previous_state,
+                      new_state,obs_ids,actor,note,history_precision
+               FROM finding_event WHERE finding_id=?
+               ORDER BY observed_at,id""",
+            (finding_id,),
+        ).fetchall()
+        items = []
+        for row in rows:
+            item = dict(row)
+            try:
+                item["obs_ids"] = json.loads(item.get("obs_ids") or "[]")
+            except (TypeError, ValueError, json.JSONDecodeError):
+                item["obs_ids"] = []
+            items.append(item)
+        return {"finding_id": finding_id, "items": items}
+
     @app.post("/api/findings/{finding_id}/state")
     def set_finding_state(
         finding_id: int, payload: FindingStateUpdate, connection=Depends(get_db)
