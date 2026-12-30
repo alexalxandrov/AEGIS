@@ -379,6 +379,62 @@ def test_source_evaluation_scope_and_audit_are_append_only():
         connection.close()
 
 
+
+def test_scan_orchestration_records_dns_and_ct_as_execution_only():
+    connection, org_id, first_asset, _ = _fixture()
+    try:
+        now = time.time()
+        cursor = connection.execute(
+            """INSERT INTO scan_run(
+                   org_id,mode,status,sources_json,created,started
+               ) VALUES(?,'passive','running',?,?,?)""",
+            (org_id, json.dumps(["dns", "crt.sh"]), now - 20, now - 10),
+        )
+        run_id = int(cursor.lastrowid)
+        for source in ("dns", "crt.sh"):
+            connection.execute(
+                """INSERT INTO scan_task(run_id,source,status,started,finished)
+                   VALUES(?,?,'done',?,?)""",
+                (run_id, source, now - 10, now),
+            )
+        connection.commit()
+
+        result = jobs._record_source_evaluations(
+            connection,
+            run_id,
+            {
+                "dns": [first_asset],
+                "crt.sh": [first_asset],
+            },
+        )
+        assert result["errors"] == []
+        assert {item["source"] for item in result["recorded"]} == {
+            "dns", "crt.sh"
+        }
+        assert {
+            item["dataset_key"] for item in result["recorded"]
+        } == {"domain_dns_records", "ct_certificate_names"}
+
+        rows = connection.execute(
+            """SELECT source,dataset_key,asset_ids_json,status,
+                      coverage_complete,absence_authoritative,details_json
+               FROM source_evaluation WHERE run_id=? ORDER BY source""",
+            (run_id,),
+        ).fetchall()
+        assert len(rows) == 2
+        for row in rows:
+            assert json.loads(row["asset_ids_json"]) == [first_asset]
+            assert row["status"] == "done"
+            assert row["coverage_complete"] == 0
+            assert row["absence_authoritative"] == 0
+            details = json.loads(row["details_json"])
+            assert details["evaluation_mode"] == "execution_only"
+            assert details["coverage_certified"] is False
+            assert details["absence_authority"] is False
+    finally:
+        connection.close()
+
+
 def test_source_evaluation_rejects_invalid_scope_and_nonterminal_status():
     connection, org_id, first_asset, _ = _fixture()
     try:
