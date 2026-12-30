@@ -181,8 +181,9 @@ class Graph:
     ) -> bool:
         """Append an asset lifecycle transition without inventing implicit absence.
 
-        Returns False when the requested active state is already the latest
-        recorded state. By default, the caller owns the surrounding transaction.
+        Returns False for duplicate state transitions, stale out-of-order
+        events, or observations coalesced within five minutes. By default, the
+        caller owns the surrounding transaction.
         """
         states = {
             "created": 1, "observed": 1, "reappeared": 1,
