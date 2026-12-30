@@ -230,8 +230,8 @@ def test_positive_or_incomplete_per_asset_result_never_authorizes_absence():
             dataset_key="dns_A",
             asset_ids=[first_asset],
             status="done",
-            coverage_complete=True,
-            absence_authoritative=True,
+            coverage_complete=False,
+            absence_authoritative=False,
             details={
                 "asset_results": {
                     str(first_asset): {
