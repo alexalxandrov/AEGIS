@@ -299,6 +299,108 @@ def _ensure_organization_created_default(conn: sqlite3.Connection) -> None:
     conn.execute("DROP TABLE organization_legacy_migration")
 
 
+def _ensure_finding_history(conn: sqlite3.Connection) -> None:
+    """Install an append-only state/evidence timeline and snapshot legacy rows."""
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS finding_event (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            finding_id INTEGER NOT NULL,
+            observed_at REAL NOT NULL,
+            event_type TEXT NOT NULL CHECK(event_type IN (
+                'created','state_changed','reopened','evidence_updated',
+                'note_updated','legacy_snapshot'
+            )),
+            previous_state TEXT,
+            new_state TEXT,
+            obs_ids TEXT NOT NULL DEFAULT '[]',
+            actor TEXT,
+            note TEXT,
+            history_precision TEXT NOT NULL DEFAULT 'event_timestamps'
+        )"""
+    )
+    conn.execute(
+        """CREATE INDEX IF NOT EXISTS ix_finding_event_timeline
+           ON finding_event(finding_id,observed_at,id)"""
+    )
+    # Recreate triggers idempotently so upgrades keep the event contract current.
+    conn.execute("DROP TRIGGER IF EXISTS trg_finding_event_insert")
+    conn.execute("DROP TRIGGER IF EXISTS trg_finding_event_update")
+    conn.execute(
+        """CREATE TRIGGER trg_finding_event_insert
+           AFTER INSERT ON finding
+           BEGIN
+               INSERT INTO finding_event(
+                   finding_id,observed_at,event_type,previous_state,new_state,
+                   obs_ids,actor,note,history_precision
+               ) VALUES(
+                   NEW.id,
+                   COALESCE(NEW.created,CAST(strftime('%s','now') AS REAL)),
+                   'created',NULL,COALESCE(NEW.state,'open'),
+                   COALESCE(NEW.obs_ids,'[]'),'application',NEW.note,
+                   'event_timestamps'
+               );
+           END"""
+    )
+    conn.execute(
+        """CREATE TRIGGER trg_finding_event_update
+           AFTER UPDATE OF state,obs_ids,note ON finding
+           WHEN OLD.state IS NOT NEW.state
+             OR OLD.obs_ids IS NOT NEW.obs_ids
+             OR OLD.note IS NOT NEW.note
+           BEGIN
+               INSERT INTO finding_event(
+                   finding_id,observed_at,event_type,previous_state,new_state,
+                   obs_ids,actor,note,history_precision
+               ) VALUES(
+                   NEW.id,
+                   CAST(strftime('%s','now') AS REAL),
+                   CASE
+                       WHEN OLD.state IS NOT NEW.state AND NEW.state='open'
+                           THEN 'reopened'
+                       WHEN OLD.state IS NOT NEW.state
+                           THEN 'state_changed'
+                       WHEN OLD.obs_ids IS NOT NEW.obs_ids
+                           THEN 'evidence_updated'
+                       ELSE 'note_updated'
+                   END,
+                   OLD.state,NEW.state,COALESCE(NEW.obs_ids,'[]'),
+                   'application',NEW.note,'event_timestamps'
+               );
+           END"""
+    )
+    marker = conn.execute(
+        "SELECT 1 FROM state WHERE key='finding_history_backfill_v1'"
+    ).fetchone()
+    if marker:
+        return
+    snapshot_at = time.time()
+    legacy_rows = conn.execute(
+        "SELECT id,state,obs_ids,note FROM finding ORDER BY id"
+    ).fetchall()
+    for row in legacy_rows:
+        existing = conn.execute(
+            "SELECT 1 FROM finding_event WHERE finding_id=? LIMIT 1",
+            (row["id"],),
+        ).fetchone()
+        if existing:
+            continue
+        conn.execute(
+            """INSERT INTO finding_event(
+                   finding_id,observed_at,event_type,previous_state,new_state,
+                   obs_ids,actor,note,history_precision
+               ) VALUES(?,?,'legacy_snapshot',NULL,?,?,'migration',?,
+                        'legacy_state_snapshot')""",
+            (
+                int(row["id"]), snapshot_at, row["state"],
+                row["obs_ids"] or "[]", row["note"],
+            ),
+        )
+    conn.execute(
+        "INSERT OR REPLACE INTO state(key,value) VALUES('finding_history_backfill_v1',?)",
+        (str(snapshot_at),),
+    )
+
+
 def migrate(conn: sqlite3.Connection) -> None:
     """Apply idempotent additive migrations and preserve existing observations/findings."""
     conn.execute("PRAGMA foreign_keys=OFF")
@@ -357,7 +459,8 @@ def migrate(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS ix_change_org_created ON change_event(org_id,created)")
     conn.execute("CREATE INDEX IF NOT EXISTS ix_task_claim ON task(status,run_after,id)")
     conn.execute("CREATE INDEX IF NOT EXISTS ix_scan_task_run ON scan_task(run_id,id)")
-    
+    _ensure_finding_history(conn)
+
     # Migrate old verified_by to NULL (neural decisions don't store operator name)
     conn.execute("UPDATE asset SET verified_by=NULL WHERE verified_by IS NOT NULL")
     
