@@ -82,6 +82,12 @@ def test_dns_history_propagates_rr_ttl_to_primary_observation(tmp_path):
         assert len(rows) == 1
         assert rows[0][0] == 60
         first_confirmation = rows[0][1]
+        negative = connection.execute(
+            """SELECT ttl FROM observation
+               WHERE source='dns_history' AND key='TXT'"""
+        ).fetchone()
+        assert negative is not None
+        assert negative[0] is None
     finally:
         connection.close()
 
