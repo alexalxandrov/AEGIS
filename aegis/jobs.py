@@ -2,7 +2,7 @@
 from __future__ import annotations
 import json, logging, os, threading, time, traceback
 from . import db, runner, diff, sources, scope
-from .source_evidence import record_source_evaluation
+from .source_evidence import apply_dns_a_lifecycle_policy, record_source_evaluation
 
 _lock = threading.Lock()
 _threads: dict[int, threading.Thread] = {}
@@ -948,6 +948,28 @@ def execute_run(run_id: int):
             stats["source_evaluations_recorded"] = evaluation_result["recorded"]
             if evaluation_result["errors"]:
                 stats["source_evaluation_errors"] = evaluation_result["errors"]
+            lifecycle_results = []
+            lifecycle_errors = []
+            for evaluation in evaluation_result["recorded"]:
+                if evaluation.get("dataset_key") != "domain_dns_A_rrset":
+                    continue
+                try:
+                    lifecycle_results.append(
+                        apply_dns_a_lifecycle_policy(c, int(evaluation["id"]))
+                    )
+                except Exception as lifecycle_error:
+                    log.exception(
+                        "Could not apply DNS A finding lifecycle for evaluation %s",
+                        evaluation.get("id"),
+                    )
+                    lifecycle_errors.append({
+                        "evaluation_id": evaluation.get("id"),
+                        "error": type(lifecycle_error).__name__,
+                    })
+            if lifecycle_results:
+                stats["finding_lifecycle_updates"] = lifecycle_results
+            if lifecycle_errors:
+                stats["finding_lifecycle_errors"] = lifecycle_errors
             c.execute(
                 "UPDATE scan_run SET stats_json=? WHERE id=?",
                 (json.dumps(stats), run_id),
