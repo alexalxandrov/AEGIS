@@ -501,7 +501,7 @@ SQLite schema version 3 adds stable identity/recurrence fields and severity/text
 
 ### Remaining Stage 07 work
 
-- Full fact/warning/hypothesis/diagnostic taxonomy and complete event-to-finding rule catalogue are not yet formalized.
+- The base fact/warning/hypothesis/unclassified taxonomy is now enforced by `diff.save()` and the current rule catalogue. Remaining work is to catalogue every legacy/future producer and validate all adapter-specific proof semantics.
 - Stale/expiry and source-authoritative finding closure are not implemented. A missing/failed/partial source must not resolve a finding.
 - Explicit per-instance discriminators are currently supplied for ports and CVEs; other rule families need one when multiple independent instances can occur on the same asset.
 - Rule version defaults to `1`; version bumps remain a rule-authoring responsibility. A full disappeared-evidence/authoritative-negative regression model remains open.
@@ -524,3 +524,20 @@ This is a stable identity/recurrence increment, not full Stage 07 acceptance.
 - Historical event evidence refs currently preserve observation IDs and resolve current observation metadata; a historical snapshot of the TTL/last-confirmed values at event time is not yet stored.
 
 This is a freshness metadata foundation, not automated finding expiry or closure.
+
+## Finding taxonomy and source-diagnostic boundary (2026-12-30; branch `aegis/finding-lifecycle-history`)
+
+- `finding_rules.py` is now used by `diff.save()`; the catalogue maps known rule kinds to `fact` or `warning` and a corresponding `proof_class`.
+- Explicit hypothesis flags/classification produce `classification=hypothesis` and `proof_class=inferred`. The hypothesis flag accepts only boolean or integer 0/1; strings such as `"yes"` are rejected.
+- Unknown/legacy rule kinds remain `unclassified`; the implementation does not guess them into facts or warnings. Explicitly supplied classification values are restricted to `fact`, `warning`, `hypothesis` and `unclassified`.
+- Classification, proof class and rule version are persisted on findings. Existing SQLite triggers append `rule_updated` events for classification/proof/rule-version changes, and the history API exposes the event snapshots.
+- Source/collector failures remain on the diagnostics path (`CollectorItems.source_errors`, `scan_task` status and scan stats). `finding_rules.is_source_diagnostic()` and `diff.save()` provide a guard so an explicit `source_diagnostic` event is not stored as a target finding.
+- Regression tests cover known fact/warning rules, explicitly marked hypotheses, unknown kinds, invalid taxonomy values and diagnostic rejection.
+
+### Remaining taxonomy work
+
+- Catalogue every legacy and future finding producer; this catalogue currently governs the `diff.save()` rule path, not arbitrary direct SQL writes.
+- Validate semantic proof strength and source completeness for each adapter-specific rule; `proof_class` is provenance metadata, not an automated truth/entailment score.
+- Add adapter-specific regression fixtures as additional sources and finding rules are integrated.
+
+This is the base classification contract, not completion of every future finding rule.
