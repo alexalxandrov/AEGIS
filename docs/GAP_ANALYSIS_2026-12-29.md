@@ -200,3 +200,14 @@ Remaining operational gaps:
 - No external or third-party target was probed during implementation.
 - UDP service monitoring, operator-host live validation and a week-long unattended soak remain outside this implementation. Scan worker lease/heartbeat/retry recovery remains a separate open gap.
 
+## 13. Temporal asset lifecycle update (2026-12-30)
+
+Branch `aegis/temporal-asset-lifecycle` extends the temporal graph from edge-only history to explicit asset presence.
+
+- The new `graph_asset_event` table records created, positive observed, disappeared, reappeared and retired states.
+- The as-of graph endpoint uses the latest asset lifecycle event at or before the requested timestamp; a node no longer remains present merely because its current row has an old `first_seen`.
+- Explicit disappearance/retirement closes attached current edges. Reappearance restores the node only; old edges return only after new edge evidence is recorded.
+- Legacy assets are imported with precision labels. For an asset already marked `is_alive=0`, the exact disappearance timestamp is unknown and only a current-state snapshot is recorded at backfill time.
+- Positive test coverage includes as-of nodes, edge closure, reappearance without stale-edge resurrection, operator retirement and legacy precision.
+
+Not yet covered: expiry-driven edge reconciliation, arbitrary interval graph diffs, cursor pagination and precise historical node states before event tracking existed. Missing/failed source results are explicitly not treated as disappearance.
