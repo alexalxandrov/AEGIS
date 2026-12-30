@@ -791,8 +791,15 @@ def test_nvd_cve_and_osv_evaluations_have_distinct_exact_asset_datasets():
 
 
 def test_sslbl_and_service_probe_have_separate_scoped_ledger_datasets():
-    connection, org_id, domain_asset, service_asset = _fixture()
+    connection, org_id, domain_asset, _ = _fixture()
     try:
+        service_asset, _ = store.upsert_asset(
+            connection, org_id, "service", "tcp://192.0.2.10:443"
+        )
+        certificate_asset, _ = store.upsert_asset(
+            connection, org_id, "certificate", "a" * 64
+        )
+        connection.commit()
         sslbl_run = _run(
             connection, org_id, status="done", source="sslbl_cert"
         )
@@ -819,7 +826,7 @@ def test_sslbl_and_service_probe_have_separate_scoped_ledger_datasets():
             service_run,
             {
                 "service_probe_endpoint": [service_asset],
-                "service_probe_certificate": [service_asset + 1],
+                "service_probe_certificate": [certificate_asset],
             },
         )
         assert len(service_result["recorded"]) == 2
@@ -833,7 +840,7 @@ def test_sslbl_and_service_probe_have_separate_scoped_ledger_datasets():
             for row in service_rows
         } == {
             ("service_probe", "service_endpoint_tls_probe", (service_asset,)),
-            ("service_probe", "certificate_endpoint_tls_validation", (service_asset + 1,)),
+            ("service_probe", "certificate_endpoint_tls_validation", (certificate_asset,)),
         }
         assert all(row["coverage_complete"] == 0 for row in service_rows)
         assert all(row["absence_authoritative"] == 0 for row in service_rows)
