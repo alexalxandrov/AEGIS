@@ -784,7 +784,8 @@ def create_app() -> FastAPI:
         connection=Depends(get_db),
     ):
         """Return a keyset-paginated append-only finding timeline."""
-        _finding_or_404(connection, finding_id)
+        finding_row = _finding_or_404(connection, finding_id)
+        asset_id = finding_row["asset_id"]
         rows = connection.execute(
             """SELECT id,finding_id,observed_at,event_type,previous_state,
                       new_state,obs_ids,actor,note,history_precision,
@@ -798,9 +799,35 @@ def create_app() -> FastAPI:
         for row in rows[:limit]:
             item = dict(row)
             try:
-                item["obs_ids"] = json.loads(item.get("obs_ids") or "[]")
+                raw_obs_ids = json.loads(item.get("obs_ids") or "[]")
             except (TypeError, ValueError, json.JSONDecodeError):
-                item["obs_ids"] = []
+                raw_obs_ids = []
+            # Keep the immutable event payload intact, but separately expose
+            # only references that still resolve to this finding's asset.
+            item["obs_ids"] = raw_obs_ids
+            candidates = []
+            for value in raw_obs_ids if isinstance(raw_obs_ids, list) else []:
+                if (
+                    isinstance(value, int) and not isinstance(value, bool)
+                    and value > 0 and value not in candidates
+                ):
+                    candidates.append(value)
+            candidates = candidates[:250]
+            refs = []
+            if candidates and asset_id is not None:
+                placeholders = ",".join("?" for _ in candidates)
+                valid_rows = connection.execute(
+                    f"""SELECT id,source,key,first_seen,last_confirmed
+                        FROM observation
+                        WHERE asset_id=? AND id IN ({placeholders})
+                        ORDER BY id""",
+                    [asset_id, *candidates],
+                ).fetchall()
+                refs = [dict(value) for value in valid_rows]
+            item["evidence_obs_ids"] = [int(value["id"]) for value in refs]
+            item["evidence_refs"] = refs
+            item["evidence_ids_total"] = len(candidates)
+            item["evidence_refs_truncated"] = len(candidates) >= 250
             items.append(item)
         next_after_id = items[-1]["id"] if has_more and items else None
         return {
