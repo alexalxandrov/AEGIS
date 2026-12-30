@@ -113,24 +113,58 @@ def _row(row):
 
 def _finding_dict(connection, row, include_observations=False):
     result = dict(row)
+    try:
+        raw_ids = json.loads(result.get("obs_ids") or "[]")
+    except (TypeError, ValueError, json.JSONDecodeError):
+        raw_ids = []
+    requested_ids = []
+    for candidate in raw_ids if isinstance(raw_ids, list) else []:
+        if (
+            isinstance(candidate, int)
+            and not isinstance(candidate, bool)
+            and candidate > 0
+            and candidate not in requested_ids
+        ):
+            requested_ids.append(candidate)
+    requested_ids = requested_ids[:250]
+    observations = []
+    if requested_ids and result.get("asset_id") is not None:
+        placeholders = ",".join("?" for _ in requested_ids)
+        rows = connection.execute(
+            f"""SELECT id,asset_id,source,key,value,evidence_hash,
+                       first_seen,last_confirmed
+                FROM observation
+                WHERE asset_id=? AND id IN ({placeholders})
+                ORDER BY id""",
+            [result["asset_id"], *requested_ids],
+        ).fetchall()
+        observations = [dict(item) for item in rows]
+
+    # Always expose a compact, verified evidence map, even in paginated finding
+    # lists. Full payload values are reserved for the detail endpoint.
+    result["obs_ids"] = [int(item["id"]) for item in observations]
+    result["evidence_count"] = len(observations)
+    result["evidence_sources"] = sorted({
+        str(item["source"]) for item in observations if item.get("source")
+    })
+    result["evidence_refs"] = [
+        {
+            "id": int(item["id"]),
+            "source": item["source"],
+            "key": item["key"],
+            "first_seen": item["first_seen"],
+            "last_confirmed": item["last_confirmed"],
+        }
+        for item in observations
+    ]
     if include_observations:
-        try:
-            ids = json.loads(result.get("obs_ids") or "[]")
-        except (TypeError, json.JSONDecodeError):
-            ids = []
-        observations = []
-        for observation_id in ids[:100]:
-            observation = connection.execute(
-                """SELECT id,asset_id,source,key,value,evidence_hash,first_seen,last_confirmed
-                   FROM observation WHERE id=? AND asset_id=?""",
-                (observation_id, result["asset_id"]),
-            ).fetchone()
-            if observation:
-                item = dict(observation)
-                item["payload_json"] = item.pop("value")
-                item["created"] = item.get("first_seen") or item.get("last_confirmed")
-                observations.append(item)
-        result["observations"] = observations
+        detail_items = []
+        for observation in observations:
+            item = dict(observation)
+            item["payload_json"] = item.pop("value")
+            item["created"] = item.get("first_seen") or item.get("last_confirmed")
+            detail_items.append(item)
+        result["observations"] = detail_items
     return result
 
 
