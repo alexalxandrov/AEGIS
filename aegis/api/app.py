@@ -18,7 +18,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from .. import ai_advanced, ai_analyst, config, db, diff, exclusions, graph, jobs, risk_engine, scope, sources
+from .. import ai_advanced, ai_analyst, config, db, diff, exclusions, graph, jobs, risk_engine, scope, sources, store
 
 
 class OrganizationCreate(BaseModel):
@@ -134,7 +134,7 @@ def _finding_dict(connection, row, include_observations=False):
         placeholders = ",".join("?" for _ in requested_ids)
         rows = connection.execute(
             f"""SELECT id,asset_id,source,key,value,evidence_hash,
-                       first_seen,last_confirmed
+                       first_seen,last_confirmed,ttl
                 FROM observation
                 WHERE asset_id=? AND id IN ({placeholders})
                 ORDER BY id""",
@@ -151,16 +151,33 @@ def _finding_dict(connection, row, include_observations=False):
     result["evidence_sources"] = sorted({
         str(item["source"]) for item in observations if item.get("source")
     })
-    result["evidence_refs"] = [
-        {
+    evidence_refs = []
+    evidence_statuses = []
+    freshness_checked_at = time.time()
+    for item in observations:
+        freshness = store.freshness_status(
+            item.get("last_confirmed"), item.get("ttl"),
+            as_of=freshness_checked_at,
+        )
+        evidence_statuses.append(freshness["status"])
+        evidence_refs.append({
             "id": int(item["id"]),
             "source": item["source"],
             "key": item["key"],
             "first_seen": item["first_seen"],
             "last_confirmed": item["last_confirmed"],
-        }
-        for item in observations
-    ]
+            "ttl": freshness["ttl"],
+            "expires_at": freshness["expires_at"],
+            "freshness": freshness["status"],
+        })
+    result["evidence_refs"] = evidence_refs
+    result["evidence_freshness_checked_at"] = freshness_checked_at
+    if not evidence_statuses or "unknown" in evidence_statuses:
+        result["evidence_freshness"] = "unknown"
+    elif all(status == "expired" for status in evidence_statuses):
+        result["evidence_freshness"] = "expired"
+    else:
+        result["evidence_freshness"] = "fresh"
     if include_observations:
         detail_items = []
         for observation in observations:
