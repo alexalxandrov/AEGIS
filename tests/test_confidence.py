@@ -175,3 +175,41 @@ def test_direct_db_observation_uses_only_reviewed_source_classification():
         assert tuple(score) == (0.0, 0.0)
     finally:
         connection.close()
+
+
+def test_repeated_observation_without_new_ttl_does_not_clear_existing_ttl():
+    connection = db.connect(":memory:")
+    try:
+        org_id = connection.execute(
+            "SELECT id FROM organization LIMIT 1"
+        ).fetchone()["id"]
+        asset_id, _ = db.insert_asset(
+            connection, int(org_id), "domain", "ttl-preservation.example"
+        )
+        db.insert_observation(
+            connection, asset_id, "dns_A", "A", "192.0.2.30", ttl=60
+        )
+        db.insert_observation(
+            connection, asset_id, "dns_A", "A", "192.0.2.30"
+        )
+        row = connection.execute(
+            "SELECT ttl FROM observation WHERE asset_id=?",
+            (asset_id,),
+        ).fetchone()
+        assert row["ttl"] == 60
+
+        store.observe_with_id(
+            connection, asset_id, "dns_AAAA", "AAAA", "2001:db8::1",
+            allow_empty=True, ttl=120,
+        )
+        store.observe_with_id(
+            connection, asset_id, "dns_AAAA", "AAAA", "2001:db8::1",
+            allow_empty=True,
+        )
+        row = connection.execute(
+            "SELECT ttl FROM observation WHERE asset_id=? AND source='dns_AAAA'",
+            (asset_id,),
+        ).fetchone()
+        assert row["ttl"] == 120
+    finally:
+        connection.close()
