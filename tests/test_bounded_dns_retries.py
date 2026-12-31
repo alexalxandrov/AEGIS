@@ -3,11 +3,11 @@ from __future__ import annotations
 import socket
 import urllib.error
 
-import dns.exception
-import dns.resolver
+import dns.exception as dns_exception
+import dns.resolver as dns_resolver
 
 from aegis.retry import is_transient_exception, retry_call
-from aegis.tentacles import dns
+from aegis.tentacles import dns as dns_tentacle
 
 
 def test_retry_call_retries_timeout_once_and_returns_success():
@@ -81,10 +81,10 @@ def test_dns_resolver_temporary_timeout_recovers_on_single_retry():
     def query(_name, _rtype, _resolver):
         calls.append(1)
         if len(calls) == 1:
-            raise dns.exception.Timeout()
+            raise dns_exception.Timeout()
         return ["192.0.2.10"]
 
-    result = dns.resolve(
+    result = dns_tentacle.resolve(
         "retry.example", "A", ["192.0.2.53"],
         query_fn=query, sleep_fn=sleeps.append,
     )
@@ -101,7 +101,7 @@ def test_dns_nxdomain_and_nodata_are_not_retried():
 
     def nxdomain(_name, _rtype, _resolver):
         calls.append(1)
-        raise dns.resolver.NXDOMAIN()
+        raise dns_resolver.NXDOMAIN()
 
     result = dns.resolve(
         "negative.example", "A", ["system"],
@@ -154,4 +154,4 @@ def test_retry_classifier_is_narrow():
     assert is_transient_exception(TimeoutError())
     assert is_transient_exception(ConnectionError())
     assert not is_transient_exception(ValueError())
-    assert not is_transient_exception(dns.resolver.NXDOMAIN())
+    assert not is_transient_exception(dns_resolver.NXDOMAIN())
