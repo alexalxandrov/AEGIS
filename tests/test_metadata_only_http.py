@@ -53,15 +53,16 @@ def test_webscan_uses_head_and_removes_query_and_cookie_metadata():
         "server": "fixture",
         "set-cookie": "auth=secret",
     }
-    with patch("aegis.tentacles.webscan.httpx.head", return_value=response) as head, patch(
-        "aegis.tentacles.webscan.httpx.get",
-        side_effect=AssertionError("GET must not be used"),
-    ):
+    client = MagicMock()
+    client.__enter__.return_value = client
+    client.__exit__.return_value = False
+    client.head.return_value = response
+    with patch("aegis.tentacles.webscan.httpx.Client", return_value=client) as factory:
         result = webscan.scan("https://example.test/path?token=secret#fragment")
 
-    head.assert_called_once_with(
-        "https://example.test/path", timeout=10, follow_redirects=False
-    )
+    assert factory.call_args.kwargs["trust_env"] is False
+    assert factory.call_args.kwargs["follow_redirects"] is False
+    client.head.assert_called_once_with("https://example.test/path")
     assert result["method"] == "HEAD"
     assert result["url"] == "https://example.test/path"
     assert result["body_downloaded"] is False

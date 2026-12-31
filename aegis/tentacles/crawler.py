@@ -11,6 +11,7 @@ import httpx
 import xml.etree.ElementTree as ET
 
 from .. import config
+from ..http_security import UnsafeHTTPURL, normalize_http_url
 from .base import BaseTentacle, SourceHealth
 
 
@@ -20,30 +21,23 @@ class CrawlerTentacle(BaseTentacle):
     requires_scope = True
 
     def run(self, target: str) -> dict[str, Any]:
-        base_url = target.strip()
-        if "://" in base_url and not base_url.startswith(("http://", "https://")):
-            return {"crawler_error": "unsupported_url_scheme"}
-        if not base_url.startswith(("http://", "https://")):
-            base_url = "https://" + base_url
-        parsed_base = urlparse(base_url)
         try:
-            hostname = parsed_base.hostname
-            parsed_base.port
-        except ValueError:
-            return {"crawler_error": "invalid_http_target"}
-        if (
-            parsed_base.scheme not in {"http", "https"}
-            or not parsed_base.netloc
-            or not hostname
-            or parsed_base.username
-            or parsed_base.password
-        ):
+            base_url = normalize_http_url(
+                target.strip(), default_scheme="https", allow_path=True
+            )
+        except UnsafeHTTPURL as exc:
+            public_error = {
+                "unsupported_scheme": "unsupported_url_scheme",
+                "malformed_url": "invalid_http_target",
+                "invalid_port": "invalid_http_target",
+            }.get(str(exc), str(exc))
+            return {"crawler_error": public_error}
+        parsed_base = urlparse(base_url)
+        hostname = parsed_base.hostname
+        if not parsed_base.netloc or not hostname:
             return {"crawler_error": "invalid_http_target"}
 
         origin = f"{parsed_base.scheme}://{parsed_base.netloc}"
-        base_url = parsed_base._replace(
-            path=parsed_base.path or "/", query="", fragment=""
-        ).geturl()
         depth_limit = max(0, min(5, int(self.config.get("CRAWLER_DEPTH", 2))))
         page_limit = max(1, min(1000, int(self.config.get("CRAWLER_MAX_PAGES", 100))))
         timeout = max(1.0, min(30.0, float(self.config.get("CRAWLER_TIMEOUT", 10))))
@@ -87,7 +81,7 @@ class CrawlerTentacle(BaseTentacle):
                 queue.append((safe_url, depth))
                 queued.add(safe_url)
 
-        with httpx.Client(timeout=timeout, follow_redirects=False, headers=headers) as client:
+        with httpx.Client(timeout=timeout, follow_redirects=False, trust_env=False, headers=headers) as client:
             robots = RobotFileParser()
             robots_url = urljoin(origin, "/robots.txt")
             try:
