@@ -18,7 +18,7 @@ from . import config
 from .finding_identity import DEFAULT_RULE_VERSION, finding_identity_key
 from .finding_rules import resolve_classification
 
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS organization (
@@ -284,6 +284,39 @@ CREATE INDEX IF NOT EXISTS ix_service_availability_asset_checked
     ON service_availability_sample(service_asset_id,checked DESC,id DESC);
 CREATE INDEX IF NOT EXISTS ix_service_availability_run
     ON service_availability_sample(run_id,id);
+CREATE TABLE IF NOT EXISTS asset_attribution_challenge (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    org_id INTEGER NOT NULL,
+    asset_id INTEGER NOT NULL,
+    txt_name TEXT NOT NULL,
+    token_sha256 TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending'
+        CHECK(status IN ('pending','verified','expired','revoked')),
+    created REAL NOT NULL,
+    expires_at REAL NOT NULL,
+    last_checked REAL,
+    verified_at REAL,
+    evidence_observation_id INTEGER
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_asset_attribution_pending
+    ON asset_attribution_challenge(asset_id)
+    WHERE status='pending';
+CREATE INDEX IF NOT EXISTS ix_asset_attribution_challenge_org
+    ON asset_attribution_challenge(org_id,created DESC,id DESC);
+CREATE TABLE IF NOT EXISTS asset_attribution_event (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    challenge_id INTEGER NOT NULL,
+    org_id INTEGER NOT NULL,
+    asset_id INTEGER NOT NULL,
+    observed_at REAL NOT NULL,
+    event_type TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    resolver_count INTEGER NOT NULL DEFAULT 0,
+    evidence_observation_id INTEGER,
+    details_json TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS ix_asset_attribution_event_challenge
+    ON asset_attribution_event(challenge_id,observed_at,id);
 CREATE INDEX IF NOT EXISTS ix_notification_outbox_due
     ON notification_outbox(status,run_after,lease_until,id);
 """
@@ -875,6 +908,20 @@ def migrate(conn: sqlite3.Connection) -> None:
     
     _ensure_finding_history(conn)
     _ensure_source_evaluation_guards(conn)
+    conn.execute("DROP TRIGGER IF EXISTS trg_asset_attribution_event_immutable_update")
+    conn.execute("DROP TRIGGER IF EXISTS trg_asset_attribution_event_immutable_delete")
+    conn.execute(
+        """CREATE TRIGGER trg_asset_attribution_event_immutable_update
+           BEFORE UPDATE ON asset_attribution_event BEGIN
+               SELECT RAISE(ABORT,'asset_attribution_event is append-only');
+           END"""
+    )
+    conn.execute(
+        """CREATE TRIGGER trg_asset_attribution_event_immutable_delete
+           BEFORE DELETE ON asset_attribution_event BEGIN
+               SELECT RAISE(ABORT,'asset_attribution_event is append-only');
+           END"""
+    )
     conn.execute("DROP TRIGGER IF EXISTS trg_service_availability_sample_immutable_update")
     conn.execute("DROP TRIGGER IF EXISTS trg_service_availability_sample_immutable_delete")
     conn.execute(
