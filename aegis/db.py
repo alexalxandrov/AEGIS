@@ -18,7 +18,7 @@ from . import config
 from .finding_identity import DEFAULT_RULE_VERSION, finding_identity_key
 from .finding_rules import resolve_classification
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS organization (
@@ -285,7 +285,7 @@ def _add_columns(conn: sqlite3.Connection, table: str, definitions: dict[str, st
 
 
 def _rebuild_observation_history(conn: sqlite3.Connection) -> None:
-    """Remove the old one-row-per-property constraint without losing rows."""
+    """Remove the old one-row-per-property constraint without losing evidence metadata."""
     if not _table_exists(conn, "observation"):
         return
     indexes = conn.execute("PRAGMA index_list(observation)").fetchall()
@@ -293,7 +293,10 @@ def _rebuild_observation_history(conn: sqlite3.Connection) -> None:
     for index in indexes:
         if not index["unique"]:
             continue
-        cols = [r["name"] for r in conn.execute(f"PRAGMA index_info('{index['name']}')")]
+        cols = [
+            row["name"]
+            for row in conn.execute(f"PRAGMA index_info('{index['name']}')")
+        ]
         if cols == ["asset_id", "source", "key"]:
             legacy_unique = True
             break
@@ -306,15 +309,44 @@ def _rebuild_observation_history(conn: sqlite3.Connection) -> None:
         CREATE TABLE observation (
             id INTEGER PRIMARY KEY AUTOINCREMENT, asset_id INTEGER NOT NULL,
             source TEXT NOT NULL, source_class TEXT, key TEXT NOT NULL, value TEXT,
-            confidence REAL NOT NULL DEFAULT 0.5, evidence_ref TEXT, evidence_hash TEXT,
+            confidence REAL NOT NULL DEFAULT 0.5, evidence_class TEXT,
+            attribution_confidence REAL NOT NULL DEFAULT 0,
+            evidence_ref TEXT, evidence_hash TEXT,
             first_seen REAL, last_confirmed REAL, ttl REAL
         )
     """)
-    ts = "CAST(strftime('%s', timestamp) AS REAL)" if "timestamp" in old_cols else "NULL"
+
+    timestamp_expr = (
+        "CAST(strftime('%s', timestamp) AS REAL)"
+        if "timestamp" in old_cols else "NULL"
+    )
+
+    def expression(name: str, fallback: str = "NULL") -> str:
+        return name if name in old_cols else fallback
+
+    first_seen = (
+        f"COALESCE(first_seen,{timestamp_expr},?)"
+        if "first_seen" in old_cols else f"COALESCE({timestamp_expr},?)"
+    )
+    last_confirmed = (
+        f"COALESCE(last_confirmed,{timestamp_expr},?)"
+        if "last_confirmed" in old_cols else f"COALESCE({timestamp_expr},?)"
+    )
+    fields = [
+        "id", "asset_id", "source", "source_class", "key", "value",
+        "confidence", "evidence_class", "attribution_confidence",
+        "evidence_ref", "evidence_hash", "first_seen", "last_confirmed", "ttl",
+    ]
+    values = [
+        expression("id"), expression("asset_id"), expression("source"),
+        expression("source_class"), expression("key"), expression("value"),
+        expression("confidence", "0.5"), expression("evidence_class"),
+        expression("attribution_confidence", "0"), expression("evidence_ref"),
+        expression("evidence_hash"), first_seen, last_confirmed, expression("ttl"),
+    ]
     conn.execute(
-        f"""INSERT INTO observation
-            (id,asset_id,source,key,value,first_seen,last_confirmed)
-            SELECT id,asset_id,source,key,value,COALESCE({ts},?),COALESCE({ts},?)
+        f"""INSERT INTO observation({','.join(fields)})
+            SELECT {','.join(values)}
             FROM observation_legacy_migration""",
         (time.time(), time.time()),
     )
@@ -748,6 +780,8 @@ def migrate(conn: sqlite3.Connection) -> None:
         "source_class": "TEXT", "confidence": "REAL NOT NULL DEFAULT 0.5",
         "evidence_ref": "TEXT", "evidence_hash": "TEXT", "first_seen": "REAL",
         "last_confirmed": "REAL", "ttl": "REAL",
+        "evidence_class": "TEXT",
+        "attribution_confidence": "REAL NOT NULL DEFAULT 0",
     })
     _add_columns(conn, "task", {
         "attempts": "INTEGER NOT NULL DEFAULT 0", "created": "REAL",
@@ -1040,13 +1074,26 @@ def insert_asset(
 def insert_observation(
     conn: sqlite3.Connection, asset_id: int, source: str, key: str, value: Any,
     *, source_class: str | None = None, confidence: float = 0.5,
+    evidence_class: str | None = None, attribution_confidence: float = 0.0,
     evidence_ref: str | None = None, ttl: float | None = None,
 ) -> bool:
-    """Append only changes; identical polls refresh last_confirmed.
+    """Append only changes and recompute conservative confidence indices."""
+    from .confidence import (
+        classify_runner_observation, normalize_evidence_class, normalize_score,
+        refresh_asset_confidence,
+    )
 
-    Database errors intentionally propagate to the caller. Returning a success
-    value after a failed SQLite write would break AEGIS evidence integrity.
-    """
+    if evidence_class is None:
+        reviewed = classify_runner_observation(source, key)
+        if reviewed is not None:
+            evidence_class, reviewed_confidence, reviewed_attribution = reviewed
+            if confidence == 0.5:
+                confidence = reviewed_confidence
+            if attribution_confidence == 0.0:
+                attribution_confidence = reviewed_attribution
+    confidence_value = normalize_score(confidence, default=0.0)
+    attribution_value = normalize_score(attribution_confidence, default=0.0)
+    evidence_group = normalize_evidence_class(evidence_class)
     if ttl is not None:
         if isinstance(ttl, bool):
             raise ValueError("observation TTL must be a finite non-negative number of seconds")
@@ -1060,7 +1107,7 @@ def insert_observation(
         value, sort_keys=True, ensure_ascii=False, default=str
     )
     digest = hashlib.sha256(serialized.encode("utf-8")).hexdigest()
-    now = time.time()
+    observed_at = time.time()
     previous = conn.execute(
         """SELECT id,evidence_hash,value FROM observation
            WHERE asset_id=? AND source=? AND key=? ORDER BY id DESC LIMIT 1""",
@@ -1070,24 +1117,30 @@ def insert_observation(
         previous["evidence_hash"] == digest
         or (previous["evidence_hash"] is None and previous["value"] == serialized)
     ):
-        if ttl is None:
-            conn.execute(
-                "UPDATE observation SET last_confirmed=? WHERE id=?",
-                (now, previous["id"]),
-            )
-        else:
-            conn.execute(
-                "UPDATE observation SET last_confirmed=?,ttl=? WHERE id=?",
-                (now, ttl, previous["id"]),
-            )
+        conn.execute(
+            """UPDATE observation
+               SET last_confirmed=?,ttl=COALESCE(?,ttl),source_class=?,confidence=?,
+                   evidence_class=?,attribution_confidence=?
+               WHERE id=?""",
+            (
+                observed_at, ttl, source_class, confidence_value,
+                evidence_group, attribution_value, previous["id"],
+            ),
+        )
+        refresh_asset_confidence(conn, int(asset_id), now=observed_at)
         return False
     conn.execute(
         """INSERT INTO observation
-           (asset_id,source,source_class,key,value,confidence,evidence_ref,evidence_hash,
-            first_seen,last_confirmed,ttl) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
-        (asset_id, source, source_class, key, serialized, confidence,
-         evidence_ref, digest, now, now, ttl),
+           (asset_id,source,source_class,key,value,confidence,evidence_class,
+            attribution_confidence,evidence_ref,evidence_hash,first_seen,last_confirmed,ttl)
+           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (
+            asset_id, source, source_class, key, serialized, confidence_value,
+            evidence_group, attribution_value, evidence_ref, digest,
+            observed_at, observed_at, ttl,
+        ),
     )
+    refresh_asset_confidence(conn, int(asset_id), now=observed_at)
     return True
 
 

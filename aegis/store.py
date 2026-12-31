@@ -138,16 +138,36 @@ def retire_asset(c, asset_id: int, *, reason: str, observed_at=None) -> bool:
     )
 
 def observe_with_id(
-    c, asset_id, source, key, value, allow_empty=False, *, ttl=None,
+    c, asset_id, source, key, value, allow_empty=False, *,
+    ttl=None, evidence_class=None, confidence=None, attribution_confidence=None,
 ):
     """Persist an observation and return (changed, stable observation ID).
 
-    TTL is optional and measured in seconds. None means the source did
-    not provide a trustworthy expiry; zero means the evidence expires at the
-    observation timestamp.
+    Only reviewed source families receive an evidence class by default. Unknown
+    sources remain unclassified and cannot increase asset confidence.
     """
+    from .confidence import (
+        classify_runner_observation, normalize_evidence_class, normalize_score,
+        refresh_asset_confidence,
+    )
+
+    classification = classify_runner_observation(source, key)
+    if evidence_class is None and classification is not None:
+        evidence_class, inferred_confidence, inferred_attribution = classification
+        if confidence is None:
+            confidence = inferred_confidence
+        if attribution_confidence is None:
+            attribution_confidence = inferred_attribution
+    evidence_group = normalize_evidence_class(evidence_class)
+    confidence_value = normalize_score(
+        0.5 if confidence is None else confidence, default=0.0
+    )
+    attribution_value = normalize_score(
+        0.0 if attribution_confidence is None else attribution_confidence,
+        default=0.0,
+    )
     ttl_value = _normalise_ttl(ttl)
-    v = json.dumps(value, sort_keys=True, ensure_ascii=False)
+    v = json.dumps(value, sort_keys=True, ensure_ascii=False, default=str)
     prior = c.execute(
         "SELECT 1 FROM observation WHERE asset_id=? AND source=? AND key=? LIMIT 1",
         (asset_id, source, key),
@@ -162,23 +182,29 @@ def observe_with_id(
         (asset_id, source, key),
     ).fetchone()
     if last and last["evidence_hash"] == h:
-        if ttl_value is None:
-            c.execute(
-                "UPDATE observation SET last_confirmed=? WHERE id=?",
-                (t, last["id"]),
-            )
-        else:
-            c.execute(
-                "UPDATE observation SET last_confirmed=?,ttl=? WHERE id=?",
-                (t, ttl_value, last["id"]),
-            )
+        c.execute(
+            """UPDATE observation
+               SET last_confirmed=?,ttl=COALESCE(?,ttl),evidence_class=?,confidence=?,
+                   attribution_confidence=?
+               WHERE id=?""",
+            (
+                t, ttl_value, evidence_group, confidence_value,
+                attribution_value, last["id"],
+            ),
+        )
+        refresh_asset_confidence(c, int(asset_id), now=t)
         return False, int(last["id"])
     cursor = c.execute(
         """INSERT INTO observation(
-               asset_id,source,key,value,evidence_hash,first_seen,last_confirmed,ttl
-           ) VALUES(?,?,?,?,?,?,?,?)""",
-        (asset_id, source, key, v, h, t, t, ttl_value),
+               asset_id,source,key,value,evidence_hash,first_seen,last_confirmed,ttl,
+               evidence_class,confidence,attribution_confidence
+           ) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+        (
+            asset_id, source, key, v, h, t, t, ttl_value,
+            evidence_group, confidence_value, attribution_value,
+        ),
     )
+    refresh_asset_confidence(c, int(asset_id), now=t)
     return True, int(cursor.lastrowid)
 
 
