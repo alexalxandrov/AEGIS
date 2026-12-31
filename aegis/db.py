@@ -18,7 +18,7 @@ from . import config
 from .finding_identity import DEFAULT_RULE_VERSION, finding_identity_key
 from .finding_rules import resolve_classification
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS organization (
@@ -126,6 +126,21 @@ CREATE TABLE IF NOT EXISTS task (
 CREATE TABLE IF NOT EXISTS source_health (
     source TEXT PRIMARY KEY, ok INTEGER, checked REAL, note TEXT
 );
+CREATE TABLE IF NOT EXISTS source_health_event (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    source TEXT NOT NULL,
+    checked REAL NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('healthy','degraded','unavailable','unknown')),
+    ok INTEGER NOT NULL CHECK(ok IN (0,1)),
+    latency_ms REAL,
+    check_mode TEXT NOT NULL,
+    failure_class TEXT,
+    note TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS ix_source_health_event_source_checked
+    ON source_health_event(source,checked DESC,id DESC);
+CREATE INDEX IF NOT EXISTS ix_source_health_event_status_checked
+    ON source_health_event(status,checked DESC,id DESC);
 CREATE TABLE IF NOT EXISTS source_evaluation (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     run_id INTEGER NOT NULL,
@@ -805,6 +820,20 @@ def migrate(conn: sqlite3.Connection) -> None:
     
     _ensure_finding_history(conn)
     _ensure_source_evaluation_guards(conn)
+    conn.execute("DROP TRIGGER IF EXISTS trg_source_health_event_immutable_update")
+    conn.execute("DROP TRIGGER IF EXISTS trg_source_health_event_immutable_delete")
+    conn.execute(
+        """CREATE TRIGGER trg_source_health_event_immutable_update
+           BEFORE UPDATE ON source_health_event BEGIN
+               SELECT RAISE(ABORT,'source_health_event is append-only');
+           END"""
+    )
+    conn.execute(
+        """CREATE TRIGGER trg_source_health_event_immutable_delete
+           BEFORE DELETE ON source_health_event BEGIN
+               SELECT RAISE(ABORT,'source_health_event is append-only');
+           END"""
+    )
     conn.execute("DROP TRIGGER IF EXISTS trg_remediation_event_immutable_update")
     conn.execute("DROP TRIGGER IF EXISTS trg_remediation_event_immutable_delete")
     conn.execute(

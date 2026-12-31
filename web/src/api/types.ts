@@ -380,12 +380,55 @@ export interface ScanTask {
   finished?: number;
 }
 
+export interface SourceContract {
+  status: "complete" | "partial";
+  complete: boolean;
+  missing: string[];
+  health_strategy: string | null;
+  timeout_seconds: number;
+  refresh_policy: string | number | null;
+  retry_policy: unknown;
+  terms_reviewed_at: string | null;
+}
+
+export interface SourceHealthEvent {
+  id: number;
+  source: string;
+  checked: number;
+  status: "healthy" | "degraded" | "unavailable" | "unknown";
+  ok: number;
+  latency_ms: number | null;
+  check_mode: string;
+  failure_class: string | null;
+  note: string;
+}
+
+export interface SourceHealthHistory {
+  source: string;
+  items: SourceHealthEvent[];
+  limit: number;
+  has_more: boolean;
+  next_before_id: number | null;
+}
+
 export interface SourceRegistry {
   name: string;
+  category?: string;
+  mode?: string;
   available: number;
+  health_ok?: number | null;
+  health_status?: string | null;
   last_check?: number;
-  last_error?: string;
+  last_success?: number;
+  last_error?: string | null;
+  last_latency_ms?: number | null;
+  last_check_mode?: string | null;
+  last_failure_class?: string | null;
   description?: string;
+  capabilities?: string[];
+  license_note?: string | null;
+  contract?: SourceContract;
+  health_event_count?: number;
 }
 
 export interface Exclusion {

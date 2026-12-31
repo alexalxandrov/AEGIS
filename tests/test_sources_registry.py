@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sqlite3
 import unittest
 from unittest.mock import patch
 
@@ -135,6 +136,92 @@ class SourceRegistryHealthTests(unittest.TestCase):
         for ok, message in results:
             self.assertTrue(message)
             self.assertNotIn("target-probed", message)
+
+    def test_health_history_is_append_only_and_preserves_each_check(self):
+        entry = {
+            "name": "Health history fixture",
+            "category": "test",
+            "mode": "passive",
+            "requires_key": 0,
+            "url": "",
+            "license_note": "test fixture only",
+            "capabilities": ["fixed-fixture"],
+            "meta": {"fixture": "example.com", "retry_policy": "not_applicable"},
+        }
+        with patch("aegis.sources.check_source", return_value=(True, "fixture ok")), patch(
+            "aegis.sources.time.time", side_effect=[100.0, 100.0]
+        ):
+            sources.refresh(self.connection, registry=[entry], network=True)
+        with patch("aegis.sources.check_source", return_value=(False, "TimeoutError")), patch(
+            "aegis.sources.time.time", return_value=200.0
+        ):
+            sources.refresh(self.connection, registry=[entry], network=True)
+
+        rows = self.connection.execute(
+            """SELECT status,ok,failure_class,check_mode,checked
+               FROM source_health_event WHERE source=?
+               ORDER BY id""",
+            (entry["name"],),
+        ).fetchall()
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]["status"], "healthy")
+        self.assertEqual(rows[1]["status"], "unavailable")
+        self.assertEqual(rows[1]["failure_class"], "timeout")
+        self.assertEqual(rows[0]["check_mode"], "fixed_fixture_or_public_metadata")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.connection.execute(
+                "UPDATE source_health_event SET note='rewritten' WHERE source=?",
+                (entry["name"],),
+            )
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.connection.execute(
+                "DELETE FROM source_health_event WHERE source=?",
+                (entry["name"],),
+            )
+
+    def test_unexpected_adapter_exception_does_not_stop_later_source_checks(self):
+        registry = [
+            {
+                "name": "Broken adapter", "category": "test", "mode": "passive",
+                "license_note": "test", "capabilities": ["fixture"],
+                "meta": {"fixture": "example.com"},
+            },
+            {
+                "name": "Healthy adapter", "category": "test", "mode": "passive",
+                "license_note": "test", "capabilities": ["fixture"],
+                "meta": {"fixture": "example.com"},
+            },
+        ]
+        with patch(
+            "aegis.sources.check_source",
+            side_effect=[RuntimeError("adapter exploded"), (True, "healthy")],
+        ):
+            rows = sources.refresh(self.connection, registry=registry, network=True)
+        by_name = {item["name"]: item for item in rows}
+        self.assertEqual(by_name["Broken adapter"]["health_event"]["status"], "unavailable")
+        self.assertEqual(by_name["Healthy adapter"]["health_event"]["status"], "healthy")
+        self.assertEqual(
+            self.connection.execute(
+                "SELECT COUNT(*) FROM source_health_event"
+            ).fetchone()[0],
+            2,
+        )
+
+    def test_contract_audit_reports_missing_source_policy_instead_of_inventing_it(self):
+        entry = {
+            "name": "Incomplete fixture",
+            "category": "test",
+            "mode": "passive",
+            "license_note": "Terms not reviewed by this test fixture.",
+            "capabilities": ["fixture"],
+            "meta": {"fixture": "example.com"},
+        }
+        report = sources.source_contract(entry)
+        self.assertEqual(report["status"], "partial")
+        self.assertIn("rate_limit_or_publisher_interval", report["missing"])
+        self.assertIn("retry_policy", report["missing"])
+        self.assertIn("terms_review_date", report["missing"])
+        self.assertEqual(report["timeout_seconds"], sources.config.HTTP_TIMEOUT)
 
 
 if __name__ == "__main__":

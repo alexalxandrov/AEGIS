@@ -1586,16 +1586,68 @@ def create_app() -> FastAPI:
         connection.commit()
         result = []
         for row in sources.list_sources(connection):
+            event = row.get("health_event") or {}
             result.append({
                 "name": row.get("name"),
+                "category": row.get("category"),
+                "mode": row.get("mode"),
                 "available": int(row.get("available") or 0),
                 "health_ok": row.get("health_ok"),
+                "health_status": event.get("status"),
                 "last_check": row.get("last_checked"),
                 "last_success": row.get("last_ok"),
                 "last_error": row.get("last_error") or row.get("health_note"),
+                "last_latency_ms": event.get("latency_ms"),
+                "last_check_mode": event.get("check_mode"),
+                "last_failure_class": event.get("failure_class"),
                 "description": row.get("category") or "",
+                "capabilities": row.get("capabilities") or [],
+                "license_note": row.get("license_note"),
+                "contract": row.get("contract"),
+                "health_event_count": int(connection.execute(
+                    "SELECT COUNT(*) FROM source_health_event WHERE source=?",
+                    (row.get("name"),),
+                ).fetchone()[0]),
             })
         return result
+
+    @app.get("/api/sources/contracts")
+    def source_contract_report(connection=Depends(get_db)):
+        sources.ensure_registry(connection)
+        connection.commit()
+        items = [
+            {
+                "name": row.get("name"),
+                "mode": row.get("mode"),
+                "category": row.get("category"),
+                "contract": row.get("contract"),
+            }
+            for row in sources.list_sources(connection)
+        ]
+        complete = sum(bool(item["contract"]["complete"]) for item in items)
+        return {
+            "total": len(items),
+            "complete": complete,
+            "partial": len(items) - complete,
+            "sources": items,
+        }
+
+    @app.get("/api/sources/{source_name}/health-history")
+    def source_health_history(
+        source_name: str,
+        limit: int = Query(default=50, ge=1, le=250),
+        before_id: int | None = Query(default=None, ge=1),
+        connection=Depends(get_db),
+    ):
+        sources.ensure_registry(connection)
+        exists = connection.execute(
+            "SELECT 1 FROM source_registry WHERE name=?", (source_name,)
+        ).fetchone()
+        if exists is None:
+            raise HTTPException(status_code=404, detail="Source not found")
+        return sources.list_health_history(
+            connection, source_name, limit=limit, before_id=before_id
+        )
 
     @app.post("/api/sources/refresh")
     def refresh_sources(network: bool = False, connection=Depends(get_db)):
