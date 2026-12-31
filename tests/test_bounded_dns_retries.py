@@ -91,7 +91,7 @@ def test_dns_resolver_temporary_timeout_recovers_on_single_retry():
     assert result["values"] == ["192.0.2.10"]
     assert result["errors"] == {}
     assert result["agree"] is True
-    assert result["retry_attempts"] == {"192.0.2.53": 1}
+    assert result["retry_attempts"] == {"system": 1}
     assert len(calls) == 2
     assert sleeps == [0.15]
 
@@ -104,11 +104,11 @@ def test_dns_nxdomain_and_nodata_are_not_retried():
         raise dns.resolver.NXDOMAIN()
 
     result = dns.resolve(
-        "negative.example", "A", ["192.0.2.53"],
+        "negative.example", "A", ["system"],
         query_fn=nxdomain, sleep_fn=lambda _delay: None,
     )
-    assert result["errors"] == {"192.0.2.53": "nxdomain"}
-    assert result["retry_attempts"] == {"192.0.2.53": 0}
+    assert result["errors"] == {"system": "nxdomain"}
+    assert result["retry_attempts"] == {"system": 0}
     assert len(calls) == 1
 
 
@@ -120,10 +120,10 @@ def test_dns_persistent_timeout_returns_unknown_not_negative_proof():
         raise dns.exception.Timeout()
 
     result = dns.resolve(
-        "timeout.example", "A", ["192.0.2.53"],
+        "timeout.example", "A", ["system"],
         query_fn=timeout, sleep_fn=lambda _delay: None,
     )
-    assert result["errors"] == {"192.0.2.53": "timeout"}
+    assert result["errors"] == {"system": "timeout"}
     assert result["retry_attempts"] == {"192.0.2.53": 1}
     assert result["agree"] is False
     assert len(calls) == 2
@@ -139,11 +139,11 @@ def test_mixed_resolver_timeout_after_retry_is_not_authoritative_absence():
         raise dns.resolver.NXDOMAIN()
 
     result = dns.resolve(
-        "mixed.example", "A", ["192.0.2.53", "192.0.2.54"],
+        "mixed.example", "A", ["system", "192.0.2.54"],
         query_fn=query, sleep_fn=lambda _delay: None,
     )
     assert result["errors"] == {
-        "192.0.2.53": "nxdomain",
+        "system": "nxdomain",
         "192.0.2.54": "timeout",
     }
     assert result["agree"] is False
