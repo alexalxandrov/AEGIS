@@ -51,6 +51,12 @@ class BaseTentacle(abc.ABC):
     requires_scope: bool = False
     #: Compatibility flag for older tentacles that used active = True.
     active: bool = False
+    #: Reviewed evidence-independence group. None means confidence-neutral.
+    evidence_class: str | None = None
+    #: Evidence strength for asset existence (operational index, not probability).
+    evidence_confidence: float = 0.5
+    #: Direct organisation-attribution evidence strength; default is zero.
+    attribution_confidence: float = 0.0
 
     def __init__(self, engine: "aegis.engine.AEGISEngine" = None) -> None:
         self.engine = engine
@@ -72,6 +78,9 @@ class BaseTentacle(abc.ABC):
             insert_observation(
                 self.db, asset_id, source, key, value,
                 source_class=self.mode,
+                evidence_class=self.evidence_class,
+                confidence=self.evidence_confidence,
+                attribution_confidence=self.attribution_confidence,
             )
         self.db.commit()
 
