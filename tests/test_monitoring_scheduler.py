@@ -523,12 +523,19 @@ def test_service_monitor_executes_real_tcp_check_against_local_listener():
         )
         conn.commit()
 
+        run_id = int(conn.execute(
+            """INSERT INTO scan_run(
+                   org_id,mode,status,stage,sources_json,created,started
+               ) VALUES(1,'active','running','active_probes','["service_probe"]',?,?)""",
+            (time.time(), time.time()),
+        ).lastrowid)
         result = runner.run_org(
             conn,
             "Monitoring test",
             allow_active=True,
             enabled_sources={"service_probe"},
             asset_ids=[service_id],
+            run_id=run_id,
         )
         assert accepted.wait(2)
         assert result["services_checked"] == 1
@@ -551,7 +558,7 @@ def test_service_monitor_executes_real_tcp_check_against_local_listener():
         assert sample is not None
         assert sample["org_id"] == 1
         assert sample["service_asset_id"] == service_id
-        assert sample["run_id"] is None
+        assert sample["run_id"] == run_id
         assert sample["sample_kind"] == "service"
         assert sample["reachable"] == 1
         assert sample["probe_duration_ms"] >= 0
