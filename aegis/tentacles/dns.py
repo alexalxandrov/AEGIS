@@ -15,6 +15,8 @@ from __future__ import annotations
 import dns.resolver
 import dns.exception
 import logging
+
+from ..retry import RetryableNoResponse, retry_call
 import os
 from pathlib import Path
 from typing import Dict, Iterable
@@ -91,20 +93,27 @@ class ActiveDNSBruteTentacle(BaseTentacle):
 # End of file
 
 
-def resolve(name: str, rtype: str, resolvers=None, query_fn=None):
-    """Resolve via configured nameservers and report answer agreement.
+def resolve(
+    name: str, rtype: str, resolvers=None, query_fn=None, *, sleep_fn=None,
+):
+    """Resolve through configured nameservers with bounded transient retries.
 
-    query_fn is injectable and receives (name, rtype, resolver_name), returning
-    a list of strings or None. This keeps resolver tests deterministic.
+    NXDOMAIN and NODATA are valid negative responses and are never retried.
+    Timeouts, temporary no-response and SERVFAIL-like NoNameservers conditions
+    receive at most one retry per resolver. Retry metadata is returned
+    separately and never changes the resolver-consensus/absence proof rules.
     """
     resolver_names = list(resolvers or []) or ["system"]
     per_resolver = {}
     per_resolver_ttls = {}
     errors = {}
+    retry_attempts = {}
     all_values = []
 
     def query(resolver_name):
-        try:
+        retries = 0
+
+        def one_attempt():
             if query_fn is not None:
                 answers = query_fn(name, rtype, resolver_name)
             elif resolver_name == "system":
@@ -114,26 +123,45 @@ def resolve(name: str, rtype: str, resolvers=None, query_fn=None):
                 configured.nameservers = [resolver_name]
                 answers = configured.resolve(name, rtype, lifetime=5)
             if answers is None:
-                errors[resolver_name] = "no_response"
-                return [], None
+                raise RetryableNoResponse("resolver returned no response")
             rrset = getattr(answers, "rrset", None)
             raw_ttl = getattr(rrset, "ttl", None) if rrset is not None else None
-            answer_ttl = (
-                None if raw_ttl is None else max(0, int(raw_ttl))
-            )
+            answer_ttl = None if raw_ttl is None else max(0, int(raw_ttl))
             values = [
                 str(item.to_text().strip()) if hasattr(item, "to_text") else str(item).strip()
                 for item in answers
             ]
             return list(dict.fromkeys(value for value in values if value)), answer_ttl
+
+        def on_retry(attempt, exc, delay):
+            nonlocal retries
+            retries = attempt
+
+        try:
+            kwargs = {
+                "max_attempts": 2,
+                "base_delay_seconds": 0.15,
+                "max_delay_seconds": 0.5,
+                "on_retry": on_retry,
+            }
+            if sleep_fn is not None:
+                kwargs["sleep"] = sleep_fn
+            values, answer_ttl = retry_call(one_attempt, **kwargs)
+            return values, answer_ttl
         except dns.resolver.NoAnswer:
             errors[resolver_name] = "no_answer"
         except dns.resolver.NXDOMAIN:
             errors[resolver_name] = "nxdomain"
         except dns.exception.Timeout:
             errors[resolver_name] = "timeout"
+        except dns.resolver.NoNameservers:
+            errors[resolver_name] = "no_nameservers"
+        except RetryableNoResponse:
+            errors[resolver_name] = "no_response"
         except Exception as exc:
             errors[resolver_name] = type(exc).__name__
+        finally:
+            retry_attempts[resolver_name] = retries
         return [], None
 
     for resolver_name in resolver_names:
@@ -161,10 +189,10 @@ def resolve(name: str, rtype: str, resolvers=None, query_fn=None):
         and len(set(resolver_answers)) <= 1
     )
     answering_resolvers = [
-        name for name, values in per_resolver.items() if values
+        resolver for resolver, values in per_resolver.items() if values
     ]
     answer_ttls = [
-        per_resolver_ttls.get(name) for name in answering_resolvers
+        per_resolver_ttls.get(resolver) for resolver in answering_resolvers
     ]
     ttl = (
         min(answer_ttls)
@@ -177,7 +205,9 @@ def resolve(name: str, rtype: str, resolvers=None, query_fn=None):
         "agree": agree,
         "per_resolver": per_resolver,
         "errors": errors,
+        "retry_attempts": retry_attempts,
     }
+
 
 
 __all__ = ["DNSTentacle", "ActiveDNSBruteTentacle", "TYPES", "resolve"]

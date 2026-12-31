@@ -734,6 +734,7 @@ def _run_source_checks(
                 "observed_at": dns_cache_info.get("observed_at"),
                 "cache_age_seconds": dns_cache_info.get("cache_age_seconds"),
                 "ttl": dns_result.get("ttl"),
+                "resolver_retry_attempts": dns_result.get("retry_attempts", {}),
             }
             for ip in sorted(set(dns_a_values)):
                 ip_asset_id, is_new = _insert_asset(
@@ -782,6 +783,7 @@ def _run_source_checks(
                 "observed_at": dns_cache_info.get("observed_at"),
                 "cache_age_seconds": dns_cache_info.get("cache_age_seconds"),
                 "ttl": dns_result.get("ttl"),
+                "resolver_retry_attempts": dns_result.get("retry_attempts", {}),
             }
             for ip in sorted(set(dns_aaaa_values)):
                 ip_asset_id, is_new = _insert_asset(

@@ -266,3 +266,15 @@ def test_certificate_intelligence_is_registered_without_api_credentials():
     assert entry["meta"]["root_scope_required"] is True
     assert entry["meta"]["external_san_probing"] is False
     assert "hostname-verification" in entry["capabilities"]
+
+
+def test_dns_and_email_registry_declare_bounded_transient_retry_policy():
+    for source_name in ("DNS", "DNS change history", "Email policy"):
+        source = next(item for item in sources.REGISTRY if item["name"] == source_name)
+        policy = source["meta"]["retry_policy"]
+        assert policy["max_attempts"] == 2
+        assert policy["max_delay_seconds"] == 0.5
+        assert "timeout" in policy["retryable"]
+        assert "nxdomain" in policy["non_retryable"]
+        report = sources.source_contract(source)
+        assert "retry_policy" not in report["missing"]

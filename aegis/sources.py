@@ -48,6 +48,13 @@ REGISTRY: List[Dict[str, Any]] = [
         "capabilities": ["A", "AAAA", "NS", "MX", "TXT", "CAA", "DNSSEC"],
         "meta": {
             "fixture": "example.com",
+            "retry_policy": {
+                "max_attempts": 2,
+                "retryable": ["timeout", "temporary_no_response", "no_nameservers"],
+                "non_retryable": ["nxdomain", "no_answer", "invalid_response"],
+                "max_delay_seconds": 0.5,
+                "retry_after": "not_applicable",
+            },
             "absence_authoritative": True,
             "absence_authoritative_datasets": [
                 "domain_dns_A_rrset", "domain_dns_AAAA_rrset"
@@ -60,7 +67,17 @@ REGISTRY: List[Dict[str, Any]] = [
         "mode": "passive", "requires_key": 0, "url": "",
         "license_note": "Queries only explicitly supplied root domains and already-known in-scope names from local inventory/CT; resolver policy and query pacing apply",
         "capabilities": ["DNS-record-history", "TTL", "A", "AAAA", "CNAME", "NS", "MX", "TXT", "SOA", "CAA", "SRV", "DS", "DNSKEY", "temporal-graph"],
-        "meta": {"collector": "dns_history", "api_key_required": False, "network_per_asset": False, "append_only_history": True},
+        "meta": {
+            "collector": "dns_history", "api_key_required": False,
+            "network_per_asset": False, "append_only_history": True,
+            "retry_policy": {
+                "max_attempts": 2,
+                "retryable": ["timeout", "temporary_no_response", "no_nameservers"],
+                "non_retryable": ["nxdomain", "no_answer", "invalid_response"],
+                "max_delay_seconds": 0.5,
+                "retry_after": "not_applicable",
+            },
+        },
     },
     {
         "name": "RIPE RIS MRT archive", "category": "routing-intelligence",
@@ -169,6 +186,13 @@ REGISTRY: List[Dict[str, Any]] = [
         "meta": {
             "fixture": "example.com",
             "dependency": "dnspython",
+            "retry_policy": {
+                "max_attempts": 2,
+                "retryable": ["timeout", "temporary_no_response", "no_nameservers"],
+                "non_retryable": ["nxdomain", "no_answer", "invalid_response"],
+                "max_delay_seconds": 0.5,
+                "retry_after": "not_applicable",
+            },
             # Only exact SPF/DMARC TXT consensus datasets may prove that the
             # corresponding policy-missing finding is absent. The aggregate
             # email-policy/DKIM dataset is deliberately not authoritative.
