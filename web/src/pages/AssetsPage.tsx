@@ -29,6 +29,10 @@ export function AssetsPage() {
   return (
     <div className="space-y-4">
       <h1 className="text-2xl font-semibold">Assets</h1>
+      <p className="text-xs text-[var(--text-muted)]">
+        Existence and attribution are separate evidence indices (0–100), not calibrated probabilities.
+        Unknown sources do not increase either score; DNS, CT and reachability alone do not establish ownership.
+      </p>
 
       <div className="flex flex-wrap gap-2">
         <input
