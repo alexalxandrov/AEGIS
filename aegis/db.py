@@ -285,7 +285,7 @@ def _add_columns(conn: sqlite3.Connection, table: str, definitions: dict[str, st
 
 
 def _rebuild_observation_history(conn: sqlite3.Connection) -> None:
-    """Remove the old one-row-per-property constraint without losing rows."""
+    """Remove the old one-row-per-property constraint without losing evidence metadata."""
     if not _table_exists(conn, "observation"):
         return
     indexes = conn.execute("PRAGMA index_list(observation)").fetchall()
@@ -293,7 +293,10 @@ def _rebuild_observation_history(conn: sqlite3.Connection) -> None:
     for index in indexes:
         if not index["unique"]:
             continue
-        cols = [r["name"] for r in conn.execute(f"PRAGMA index_info('{index['name']}')")]
+        cols = [
+            row["name"]
+            for row in conn.execute(f"PRAGMA index_info('{index['name']}')")
+        ]
         if cols == ["asset_id", "source", "key"]:
             legacy_unique = True
             break
@@ -306,15 +309,44 @@ def _rebuild_observation_history(conn: sqlite3.Connection) -> None:
         CREATE TABLE observation (
             id INTEGER PRIMARY KEY AUTOINCREMENT, asset_id INTEGER NOT NULL,
             source TEXT NOT NULL, source_class TEXT, key TEXT NOT NULL, value TEXT,
-            confidence REAL NOT NULL DEFAULT 0.5, evidence_ref TEXT, evidence_hash TEXT,
+            confidence REAL NOT NULL DEFAULT 0.5, evidence_class TEXT,
+            attribution_confidence REAL NOT NULL DEFAULT 0,
+            evidence_ref TEXT, evidence_hash TEXT,
             first_seen REAL, last_confirmed REAL, ttl REAL
         )
     """)
-    ts = "CAST(strftime('%s', timestamp) AS REAL)" if "timestamp" in old_cols else "NULL"
+
+    timestamp_expr = (
+        "CAST(strftime('%s', timestamp) AS REAL)"
+        if "timestamp" in old_cols else "NULL"
+    )
+
+    def expression(name: str, fallback: str = "NULL") -> str:
+        return name if name in old_cols else fallback
+
+    first_seen = (
+        f"COALESCE(first_seen,{timestamp_expr},?)"
+        if "first_seen" in old_cols else f"COALESCE({timestamp_expr},?)"
+    )
+    last_confirmed = (
+        f"COALESCE(last_confirmed,{timestamp_expr},?)"
+        if "last_confirmed" in old_cols else f"COALESCE({timestamp_expr},?)"
+    )
+    fields = [
+        "id", "asset_id", "source", "source_class", "key", "value",
+        "confidence", "evidence_class", "attribution_confidence",
+        "evidence_ref", "evidence_hash", "first_seen", "last_confirmed", "ttl",
+    ]
+    values = [
+        expression("id"), expression("asset_id"), expression("source"),
+        expression("source_class"), expression("key"), expression("value"),
+        expression("confidence", "0.5"), expression("evidence_class"),
+        expression("attribution_confidence", "0"), expression("evidence_ref"),
+        expression("evidence_hash"), first_seen, last_confirmed, expression("ttl"),
+    ]
     conn.execute(
-        f"""INSERT INTO observation
-            (id,asset_id,source,key,value,first_seen,last_confirmed)
-            SELECT id,asset_id,source,key,value,COALESCE({ts},?),COALESCE({ts},?)
+        f"""INSERT INTO observation({','.join(fields)})
+            SELECT {','.join(values)}
             FROM observation_legacy_migration""",
         (time.time(), time.time()),
     )
