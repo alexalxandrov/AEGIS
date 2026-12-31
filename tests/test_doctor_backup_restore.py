@@ -132,7 +132,6 @@ def test_doctor_warns_for_non_loopback_unauthenticated_api_bind(tmp_path, monkey
 
 
 def test_cli_requires_explicit_opt_in_for_non_loopback_bind():
-    from argparse import Namespace
     from aegis.cli import _is_loopback_bind_host
 
     assert _is_loopback_bind_host("127.0.0.1") is True
