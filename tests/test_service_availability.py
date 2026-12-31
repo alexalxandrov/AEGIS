@@ -34,7 +34,7 @@ def test_service_availability_api_returns_sample_percentiles_and_truncation(tmp_
             now = time.time()
             samples = [
                 (1, 10.0, 1, "valid", None),
-                (0, 100.0, 2, "invalid", "SSLCertVerificationError"),
+                (2, 100.0, 0, "invalid", "SSLCertVerificationError"),
                 (1, 20.0, 1, "error", "SSLError"),
             ]
             for offset, duration, reachable, tls_state, error_class in samples:
