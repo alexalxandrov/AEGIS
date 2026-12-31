@@ -1047,9 +1047,18 @@ def insert_observation(
 ) -> bool:
     """Append only changes and recompute conservative confidence indices."""
     from .confidence import (
-        normalize_evidence_class, normalize_score, refresh_asset_confidence,
+        classify_runner_observation, normalize_evidence_class, normalize_score,
+        refresh_asset_confidence,
     )
 
+    if evidence_class is None:
+        reviewed = classify_runner_observation(source, key)
+        if reviewed is not None:
+            evidence_class, reviewed_confidence, reviewed_attribution = reviewed
+            if confidence == 0.5:
+                confidence = reviewed_confidence
+            if attribution_confidence == 0.0:
+                attribution_confidence = reviewed_attribution
     confidence_value = normalize_score(confidence, default=0.0)
     attribution_value = normalize_score(attribution_confidence, default=0.0)
     evidence_group = normalize_evidence_class(evidence_class)
