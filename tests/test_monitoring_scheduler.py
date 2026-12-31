@@ -541,11 +541,66 @@ def test_service_monitor_executes_real_tcp_check_against_local_listener():
         ).fetchone()
         assert observation is not None
         assert json.loads(observation["value"])["reachable"] is True
+        sample = conn.execute(
+            """SELECT org_id,service_asset_id,run_id,sample_kind,reachable,
+                      probe_duration_ms,tls_state,error_class
+               FROM service_availability_sample
+               WHERE service_asset_id=? ORDER BY id DESC LIMIT 1""",
+            (service_id,),
+        ).fetchone()
+        assert sample is not None
+        assert sample["org_id"] == 1
+        assert sample["service_asset_id"] == service_id
+        assert sample["run_id"] is None
+        assert sample["sample_kind"] == "service"
+        assert sample["reachable"] == 1
+        assert sample["probe_duration_ms"] >= 0
+        assert sample["tls_state"] == "not_checked"
     finally:
         listener.close()
         worker.join(timeout=2)
         conn.close()
 
+
+
+
+def test_scope_denied_service_probe_does_not_create_availability_sample():
+    conn, _, _ = _memory_inventory()
+    try:
+        ip_id, _ = db.insert_asset(conn, 1, "ip", "127.0.0.1", scope.VERIFIED)
+        service_id, _ = db.insert_asset(
+            conn, 1, "service", "tcp://127.0.0.1:9", scope.CANDIDATE
+        )
+        conn.execute(
+            "INSERT INTO edge(src,dst,rel,confidence) VALUES(?,?,?,1.0)",
+            (ip_id, service_id, "exposes_service"),
+        )
+        conn.commit()
+        result = runner.run_org(
+            conn,
+            "Monitoring test",
+            allow_active=True,
+            enabled_sources={"service_probe"},
+            asset_ids=[service_id],
+        )
+        assert result["services_checked"] == 0
+        assert any(item["error"] == "ScopeDenied" for item in result["source_errors"])
+        assert conn.execute(
+            "SELECT COUNT(*) FROM service_availability_sample"
+        ).fetchone()[0] == 0
+    finally:
+        conn.close()
+
+
+def test_service_tls_state_classification_is_explicit():
+    assert runner._service_tls_state({"reachable": True}) == ("not_checked", None)
+    assert runner._service_tls_state({"tls": {"valid": True}}) == ("valid", None)
+    assert runner._service_tls_state({"tls": {"valid": False, "verification_error": "bad cert"}}) == (
+        "invalid", "SSLCertVerificationError"
+    )
+    assert runner._service_tls_state({"tls": {"valid": False, "error": "SSLError"}}) == (
+        "error", "SSLError"
+    )
 
 
 def test_tls_service_probe_performs_real_handshake_and_preserves_sni():
