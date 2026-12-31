@@ -26,7 +26,12 @@ class CrawlerTentacle(BaseTentacle):
                 target.strip(), default_scheme="https", allow_path=True
             )
         except UnsafeHTTPURL as exc:
-            return {"crawler_error": str(exc)}
+            public_error = {
+                "unsupported_scheme": "unsupported_url_scheme",
+                "malformed_url": "invalid_http_target",
+                "invalid_port": "invalid_http_target",
+            }.get(str(exc), str(exc))
+            return {"crawler_error": public_error}
         parsed_base = urlparse(base_url)
         hostname = parsed_base.hostname
         if not parsed_base.netloc or not hostname:
