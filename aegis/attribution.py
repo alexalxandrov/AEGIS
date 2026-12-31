@@ -13,6 +13,7 @@ from .tentacles import dns as dns_tentacle
 PREFIX = "aegis-verification="
 CHALLENGE_TTL = 3600
 CONFIDENCE_TTL = 3600
+MAX_CONFIDENCE_TTL_SECONDS = 3600
 VERIFY_COOLDOWN = 15
 
 
