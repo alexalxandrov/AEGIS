@@ -1,3 +1,66 @@
+# AEGIS — current implementation snapshot
+
+**As of:** 2026-12-30  
+**Main:** d553066a2f27f4739d8ed6f259a31452ef3b9f89  
+**Architecture:** Python + FastAPI, React/Vite, SQLite, local-first, no Docker, local/optional Ollama.
+
+## Current status — authoritative summary
+
+- Repair Issue #5 remains complete: 22/22 checklist items and 8/8 repair acceptance checks.
+- Roadmap v3 remains **0/18 fully accepted product stages**. The stages contain code-complete foundations, but full acceptance still requires operator, source-coverage, end-to-end, security, calibration or soak evidence.
+- The five original engineering workstreams are integrated:
+  - PR #43 — worker lease/retry/recovery in main.
+  - PR #44 — claim validation in UnifiedOllamaAgent, reapplied via PR #48.
+  - PR #45 — canonical finding/organization risk scorer, reapplied via PR #49.
+  - PR #46 — temporal asset lifecycle and graph diffs, reapplied via PR #50.
+  - PR #47 — source-evaluation ledger and finding lifecycle, reapplied via PR #51.
+- Subsequent product foundations integrated:
+  - PR #52 — remediation records, append-only audit and passive evidence-bound verification.
+  - PR #53 — versioned statistical baseline snapshots, median/MAD and insufficient-data gates.
+  - PR #54 — offline/read-only doctor and verified SQLite backup/restore CLI.
+  - PR #55 — one shared fail-closed claim validator across AI Analyst, AI Advanced and UnifiedOllamaAgent.
+
+## Verified in CI
+
+The merged PRs above passed their respective Python tests and/or full CI workflow including frontend production build. Current merged implementations include regression tests for worker leases, temporal graph reconstruction, finding recurrence/source authority, remediation state transitions, baseline sample coverage, backup/restore safety and claim-level citation rejection.
+
+CI does **not** prove the following operator-side properties, none of which is claimed as performed here:
+
+- clean install and upgrade/restore rehearsal on the operator's own supported OS and a copy of their real SQLite database;
+- live Ollama/model quality, latency and memory tests on the configured host;
+- real external-source connectivity on a controlled, owner-authorized target;
+- real Telegram/SMTP/HTTPS-webhook delivery with operator credentials;
+- a week-long unattended scheduler/notification soak;
+- baseline calibration against at least 7–14 days of the operator's actual scan history;
+- full source-authoritative absence semantics for every collector/finding type;
+- complete security/privacy/legal review and release acceptance.
+
+## Current remaining implementation gaps
+
+| Area | Implemented foundation | Still incomplete |
+|---|---|---|
+| Data/source contracts | SQLite schema, migrations, evidence IDs, source registry and source-evaluation ledger | Canonical contract documentation and complete source adapter inventory/refresh/retry/health isolation |
+| Discovery/scope | VERIFIED/CANDIDATE/THIRD_PARTY/OUT_OF_SCOPE, exclusions, passive filtering and active preflight checks | Full attribution confidence, bounded pivot/stop-list contract, comprehensive controlled-lab coverage |
+| Graph/time travel | Asset lifecycle events, as-of nodes, edge history and paged temporal diffs | General source-authoritative edge reconciliation and as-of observations/findings |
+| Findings | Stable identity, recurrence, append-only audit, narrow authoritative DNS/email resolution | Uniform lifecycle/expiry and authoritative absence policy for all source families |
+| Risk | Unified finding/org score and initial historical snapshots | Full CVSS/EPSS/KEV/exposure/criticality contribution, reassessment on all material changes, calibration |
+| AI | Claim-level citation IDs validated against organisation records; read-only tools | Semantic entailment, asset association and evidence-type sufficiency, full adversarial dataset and operator-host live model |
+| Scheduler | Durable leases, heartbeats, fencing, bounded retry/reclaim and worker health | Source-adapter-specific transient retry, operational soak and resource tuning |
+| Monitoring | Per-asset schedules for supported domain/IP/TCP-service/certificate profiles | Availability time series, p50/p95 latency, generalized source/schedule health and missed-run reporting |
+| Remediation | Plan, owner/action/status, immutable event history and evidence-bound passive verification | Broader authoritative source coverage; verified linkage when findings recur across remediation attempts |
+| Baseline | 7–14 day sample window, source coverage, robust median/MAD, Overview UI | Real-world history, replay/calibration, rate-of-change and richer DNS/CT/hosting variability models |
+| Notifications | Durable outbox, Telegram/SMTP/HTTPS transports, retry and digest | Operator UI/secret management, real external delivery and unattended soak |
+| UI/release | React routes and key workflows, worker health, remediation and baseline views | Full route-by-route inventory, E2E, accessibility, usability and error/stale/partial-state audit |
+| Operations/security | JSON/CSV/Markdown exports, offline doctor, verified backup/restore helpers | Real restore drill/RPO/RTO, retention, metrics/resource budgets, load tests, full threat model and legal/security review |
+
+## Agent handoff rules
+
+The canonical rules remain in AGENTS.md: no Docker, no direct main commits, one branch/PR per task, backups before database migrations, no writes to user databases without explicit authorization, active work only on VERIFIED/non-excluded targets, and no claims of validation without actual test evidence.
+
+The older implementation notes below are retained as historical recovery history. When they conflict with this snapshot or the current Roadmap v3 / Gap Analysis, use the current snapshot, roadmap.txt, concept.txt, and AGENTS.md.
+
+---
+
 ## Recovery update (2026-12-29)
 
 ### Merged into main — data integrity and scope repair

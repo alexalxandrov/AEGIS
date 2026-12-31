@@ -1,7 +1,7 @@
 # AEGIS — общий план разработки (Roadmap v3)
 
-Дата актуализации: 2026-12-29  
-Базовая ревизия: `1a22dd16f39f7b6cb2cee6c045f8cce30dd1a5a3` (PR #39).  
+Дата актуализации: 2026-12-30  
+Базовая ревизия: `d553066a2f27f4739d8ed6f259a31452ef3b9f89` (PR #55).  
 Архитектурный источник истины: `concept.txt`; текущие подтверждённые пробелы: `docs/GAP_ANALYSIS_2026-12-29.md`; фактологический журнал реализации: `IMPLEMENTATION_STATUS.md`.
 
 Roadmap v3 разбивает прежние 11 крупных фаз на 18 небольших этапов. Этапы можно поручать разным агентам, но объединять их можно только через общий review и проверяемые критерии приёмки. Порядок — рекомендуемый по зависимостям, а не запрет на независимую работу.
@@ -10,10 +10,26 @@ Roadmap v3 разбивает прежние 11 крупных фаз на 18 н
 
 - **Ремонтная карта Issue #5: 22/22 пунктов закрыты (100%); 8/8 критериев ремонтной серии выполнены.** Это восстановление целостности, scope-контроля, единого pipeline и мониторинга.
 - **Продуктовые этапы Roadmap v3: 0/18 приняты полностью.** Это новая, более детальная разбивка прежнего продуктового плана. Наличие реализованных компонентов не означает приёмку всего этапа.
-- **Последний подтверждённый main:** `1a22dd16f39f7b6cb2cee6c045f8cce30dd1a5a3`.
-- **Последняя крупная реализация:** PR #39 — VERIFIED-only TCP/TLS service и certificate monitoring, durable schedules, Monitoring UI и loopback TCP/TLS integration tests.
-- **Не заявлять как выполненное:** clean install на операторском компьютере; live Ollama smoke на целевом сервере; проверка живых внешних источников/целей в контролируемом разрешённом окружении; реальные внешние Telegram/SMTP/webhook доставки; недельный unattended soak; полноценное восстановление scan-task leases/retries.
+- **Последний подтверждённый main на момент этой редакции:** `d553066a2f27f4739d8ed6f259a31452ef3b9f89`.
+- **В main интегрированы:** PR #43 (scan-worker leases/recovery), replacement PR #48 (UnifiedOllamaAgent claim guard), #49 (canonical Risk Engine), #50 (temporal asset graph), #51 (finding lifecycle/source evidence), #52 (remediation workflow), #53 (statistical baseline), #54 (offline doctor и verified SQLite backup/restore).
+- **Пять исходных PR #43–#47 не были влиты вслепую:** #44–#47 перенесены в согласованные replacement PR #48–#51 поверх актуальных миграций и закрыты как superseded.
+- **Не заявлять как выполненное:** clean install и upgrade на операторском компьютере; live Ollama/model smoke; проверка живых внешних источников на разрешённой цели; реальные Telegram/SMTP/webhook доставки; недельный unattended soak; source-adapter retries; полное покрытие baseline; универсальная remediation verification; полноценное security/legal release acceptance.
 - **Ограничения реализации:** Docker не использовать; SQLite остаётся базовой БД; Ollama optional/local; UDP service cadence не реализован; не добавлять платные quota-bound источники как обязательные зависимости.
+
+### Срез реализации 2026-12-30 — не означает приёмку этапов
+
+| Направление | Подтверждено в main | Что остаётся до полного критерия |
+|---|---|---|
+| Worker reliability (06) | Lease, heartbeat, fencing, reclaim, bounded retry/backoff, shutdown и worker-health UI | Source-adapter retry для ошибок, пойманных внутри Runner; операторский soak |
+| Graph/time travel (05) | Asset lifecycle events, as-of node reconstruction, temporal diffs и cursor pagination | Универсальная source-authoritative edge reconciliation; as-of observations/findings |
+| Findings (07) | Stable identity, recurrence, append-only finding_event и source-evaluation ledger | Полная политика всех finding types/sources и lifecycle expiry |
+| Risk Engine (08) | Единый scorer для finding и organization aggregate; initial history snapshot новых findings | Пересчёт при каждом материальном изменении, полные факторы и calibration |
+| AI trust (10) | Claim-level validation в AI Analyst, AI Advanced и UnifiedOllamaAgent | Asset/evidence-type sufficiency, semantic entailment, полный adversarial corpus и live model |
+| Remediation (13) | Remediation record, audit history, exact-asset passive verification | Authority для большего числа источников; повторные findings ↔ remediation linkage |
+| Baseline (09) | Версионируемые 7–14 day snapshots, median/MAD, source coverage, insufficient-data guard и Overview UI | Реальная история за 7–14 дней, replay/calibration и дополнительные временные метрики |
+| Operator diagnostics (00/15) | Offline doctor, SQLite online backup/restore в новый путь с integrity/FK checks | Реальный restore drill на копии операторской БД, RPO/RTO и upgrade rehearsal |
+
+Issue #5 repair остаётся 22/22 и 8/8. Продуктовая приёмка остаётся **0/18**: ни один этап не принят полностью, так как перечисленные остатки и operator-side gates ещё существуют.
 
 ### Статусы
 - `NOT_STARTED` — работа не начата.
@@ -37,7 +53,8 @@ Roadmap v3 разбивает прежние 11 крупных фаз на 18 н
 - [x] Сохранить единый путь запуска CLI/API через durable jobs/runner.
 - [ ] Проверить clean install из свежего checkout на поддерживаемой ОС.
 - [ ] Проверить upgrade существующей БД на копии реальной схемы; до любых действий с рабочей БД — backup, dry-run и план восстановления.
-- [ ] Проверить `aegis doctor/check`: Python, зависимости, каталог данных, SQLite, API, Ollama (если включена), локальные snapshots и состояние источников.
+- [x] Добавить offline/read-only `aegis doctor` и проверенные SQLite `backup`/`restore` команды; сетевые проверки и Ollama включаются только явно.
+- [ ] Проверить doctor и clean install на операторском компьютере, API/локальные snapshots и source health; провести реальный restore/upgrade rehearsal на копии пользовательской БД.
 - [ ] Документировать конфигурацию, default bind только на loopback, безопасный запуск и обновление.
 
 **Приёмка:** независимый оператор по RUN.md поднимает систему с нуля без Docker; smoke-тест подтверждает API/UI/SQLite; существующая тестовая БД обновляется и восстанавливается без потери строк.
@@ -108,22 +125,23 @@ Roadmap v3 разбивает прежние 11 крупных фаз на 18 н
 ### Этап 05 — Граф, temporal model и машина времени
 **Статус: PARTIAL**
 
-Уже есть: assets/edges, observation history, graph_edge_history/events, as-of graph endpoint и change events.
+Уже есть: append-only asset lifecycle events, as-of node snapshots, temporal asset/edge diff с keyset pagination, evidence-linked discovery edges и legacy backfill с precision marker. PR #46 интегрирован в main.
 
 Работы:
-- [ ] Ввести/завершить lifecycle events для asset: created, observed, disappeared, reappeared, retired.
-- [ ] Реконструировать состояние узла на заданный timestamp, а не фильтровать только по first_seen.
-- [ ] Добавить reconciliation отношений: если подтверждающее evidence исчезло/просрочено, записать inactive edge event.
-- [ ] Реализовать diff произвольных дат и курсорную пагинацию temporal events.
-- [ ] Обеспечить legacy backfill с явной пометкой ограниченной исторической точности.
-- [ ] Добавить тесты add/remove/re-add edge, asset disappearance/reappearance и as-of snapshots.
+- [x] Ввести asset lifecycle events: created, observed, disappeared, reappeared, retired.
+- [x] Реконструировать состояние узла на заданный timestamp по lifecycle events.
+- [ ] Расширить source-authoritative reconciliation на DNS/CT/email и другие relation types; сейчас реализован ограниченный reconciliation выбранных отношений (включая `exposes_service`).
+- [x] Реализовать diff произвольных дат и курсорную пагинацию temporal events.
+- [x] Обеспечить legacy backfill с явной пометкой ограниченной исторической точности.
+- [x] Добавить тесты для основных переходов edge/asset lifecycle и as-of snapshots.
+- [ ] Добавить as-of reconstruction для observations/findings; это не следует из текущего графового snapshot API.
 
 **Приёмка:** запрос на дату возвращает корректное состояние assets и edges; diff двух дат воспроизводим и объясним через evidence/event IDs.
 
 ### Этап 06 — Durable scheduler и worker reliability
 **Статус: PARTIAL; приоритет P0**
 
-Уже есть: SQLite task queue, атомарный claim, `scan_run/scan_task`, per-asset schedules, catch-up после рестарта, notification outbox с отдельными leases. В рабочей ветке `aegis/stage-06-scan-worker-leases` добавлены schema-v2 scan-task leases, fencing tokens, heartbeat, истечение/reclaim, bounded retry, recovery при старте и read-only worker-health API с UI-панелью.
+Уже есть в main (PR #43): SQLite scan-task leases, fencing tokens, heartbeat, expiry/reclaim, bounded retry/backoff, startup/runtime recovery, safe shutdown и read-only worker-health API с Monitoring UI. Notification outbox остаётся отдельной очередью.
 
 Работы:
 - [x] Добавить scan-task `lease_until`, `heartbeat_at`, `attempts`, `max_attempts` и `run_after`.
@@ -139,27 +157,29 @@ Roadmap v3 разбивает прежние 11 крупных фаз на 18 н
 ### Этап 07 — Findings lifecycle и Change Engine
 **Статус: PARTIAL**
 
-Уже есть: diff/change events, findings, evidence-linked observation IDs, ручные finding states.
+Уже есть в main (PR #51): stable finding identity, recurrence/reopen, append-only `finding_event`, rule/proof/classification metadata, source-evaluation provenance, exact source/asset/run bindings и ограниченное source-authoritative lifecycle resolution.
 
 Работы:
-- [ ] Формализовать правила преобразования change events в findings, включая suppression/deduplication.
-- [ ] Разделить факты, предупреждения, гипотезы и диагностические ошибки источника.
-- [ ] Определить finding identity, recurrence, reopen, stale и expiry.
-- [ ] Сделать каждое finding traceable к asset, observations, source и rule version.
-- [ ] Добавить тесты false positive, duplicate event, disappeared evidence и повторного возникновения условия.
-- [ ] Не превращать недоступность источника в finding о состоянии цели.
+- [x] Формализовать stable finding identity и deduplication/suppression при повторных evidence.
+- [x] Разделить facts/hypotheses и сохранять classification/proof metadata; source errors остаются диагностическими результатами.
+- [x] Определить recurrence/reopen и append-only lifecycle history.
+- [x] Сделать finding traceable к asset, observations, source evaluation и rule version.
+- [x] Добавить regression tests для identity, duplicate evidence, resolution и повторного появления.
+- [x] Не превращать incomplete/failed source evaluation в authoritative absence.
+- [ ] Расширить единые lifecycle rules/expiry на все finding kinds и источники; автоматическая resolution пока намеренно узкая.
 
 **Приёмка:** одно и то же условие не создаёт бесконечные дубликаты; новое evidence меняет finding детерминированно; оператор может проследить причину до первичного observation.
 
 ### Этап 08 — Risk Engine
 **Статус: PARTIAL; приоритет P1**
 
-Уже есть: per-finding risk assessments, объяснение факторов, локальные NVD/EPSS/OSV snapshots, endpoint reassess. Отдельная организация-агрегация пока использует другой scoring path.
+Уже есть в main (PR #49): единый read-only evaluator для finding и organization aggregate; asset score — сумма открытых finding scores с cap 100, organization score — сумма пяти максимальных asset scores с cap 100. Новые findings получают initial risk snapshot.
 
 Работы:
-- [ ] Утвердить одну модель per-finding score и одну модель organization score.
-- [ ] Убрать дублирование/расхождение `risk_engine` и `diff.risk`; зафиксировать aggregation/dedup rules.
-- [ ] Автоматически пересчитывать risk при новом/изменённом finding, сохраняя историю assessments.
+- [x] Утвердить одну модель per-finding score и одну модель organization score.
+- [ ] Полностью удалить/изолировать legacy `diff.risk` helper; organization risk API уже использует canonical Risk Engine.
+- [x] Сохранять initial risk snapshot для новых evidence-backed findings.
+- [ ] Автоматически переоценивать существующий finding при каждом материальном изменении severity/evidence/rule version.
 - [ ] Подключать CVSS/EPSS/KEV только при наличии source-backed observations; отсутствующие значения оставлять null.
 - [ ] Включить exposure, asset criticality и confidence с явным вкладом каждого фактора.
 - [ ] Разделить CONFIRMED/PROBABLE/POSSIBLE и не повышать версию-only hint до подтверждённой уязвимости.
@@ -170,28 +190,29 @@ Roadmap v3 разбивает прежние 11 крупных фаз на 18 н
 ### Этап 09 — Baseline и аномалии
 **Статус: PARTIAL**
 
-Уже есть: organisation baseline timestamp, diff/change events и базовые static checks.
+Уже есть в main (PR #53): append-only versioned baseline snapshots, 7–14 day sample window, source-coverage gating, median/MAD, robust bounds, minimum-sample guard, `insufficient_data` и Overview UI.
 
 Работы:
-- [ ] Реализовать baseline snapshots с версионированием и окном обучения.
-- [ ] Добавить robust statistics (median/MAD), rate-of-change и минимальные объёмы выборки.
-- [ ] Ввести explainable anomaly rules с порогами и confidence.
-- [ ] Отличать обычную динамику DNS/CT/hosting от нетипичного изменения.
-- [ ] Добавить replay tests на синтетических и обезличенных временных рядах.
-- [ ] Добавить UI обзора baseline и причины срабатывания.
+- [x] Реализовать baseline snapshots с версионированием и окном обучения.
+- [x] Добавить robust median/MAD, robust scale и минимум пять завершённых sample days.
+- [x] Ввести explainable anomaly bounds и статус `insufficient_data`.
+- [ ] Отличать обычную изменчивость DNS/CT/hosting от аномалий на реальной истории организации; сейчас метрики/coverage ограничены несколькими видами telemetry.
+- [ ] Добавить полноценные replay/calibration tests на исторических/обезличенных временных рядах.
+- [x] Добавить UI обзора baseline и причин срабатывания.
+- [ ] Провести реальный 7–14 day history exercise и откалибровать пороги.
 
 **Приёмка:** известные нормальные колебания не вызывают шум; искусственно внесённые аномалии обнаруживаются с понятным объяснением и ссылкой на данные.
 
 ### Этап 10 — AI Analyst: grounded claims
 **Статус: PARTIAL; приоритет P1**
 
-Уже есть: локальная Ollama integration, read-only tools, organisation-scoped IDs, citation ID existence validation, untrusted evidence handling.
+Уже есть в main (PR #55): общий fail-closed validator и claim → evidence IDs для AI Analyst, AI Advanced и UnifiedOllamaAgent; legacy answer-level cite lists отвергаются.
 
 Работы:
-- [ ] Перейти от answer-level citation list к структуре claim → evidence IDs.
-- [ ] Проверять существование, принадлежность организации, связь с asset и тип/достаточность evidence для каждого claim.
-- [ ] Маркировать неподтверждённые утверждения как hypothesis/unknown или исключать.
-- [ ] Применить один валидатор ко всем путям: AI Analyst, AI Advanced, AI.py / UnifiedOllamaAgent.
+- [x] Перейти к отдельным claims с собственными evidence IDs.
+- [ ] Дополнить проверки association к asset и достаточности типа evidence; сейчас валидируются существование IDs и принадлежность организации, но не semantic entailment.
+- [x] Маркировать unsupported claims как insufficient/excluded, не смешивая их с подтверждёнными тезисами.
+- [x] Применить общий валидатор ко всем трём AI paths.
 - [ ] Расширить prompt-injection/adversarial tests на banners, DNS TXT, CT names, HTTP headers, source errors и user-provided text.
 - [ ] Проверить read-only границу: LLM не запускает сетевые действия и не изменяет scope/настройки.
 - [ ] Выполнить live Ollama smoke на операторском хосте с выбранной моделью; измерить latency/VRAM/RAM и качество на фиксированном наборе задач.
@@ -233,13 +254,13 @@ Roadmap v3 разбивает прежние 11 крупных фаз на 18 н
 ### Этап 13 — Remediation lifecycle
 **Статус: PARTIAL; приоритет P2**
 
-Уже есть: ручные состояния finding (open/accepted/resolved/false_positive/baseline) и заметки.
+Уже есть в main (PR #52): remediation record с owner/action/status, append-only event history, отдельные ручные/системные переходы, passive exact-asset verification и worker-only verified result при authoritative evidence из того же run.
 
 Работы:
-- [ ] Ввести remediation record: finding, owner, proposed action, status, timestamps, audit history.
-- [ ] Разделить accepted/false-positive и фактически исправленное состояние.
-- [ ] Добавить fixed-unverified → verification-pending → verified/failed/stale.
-- [ ] Связать проверку с конкретным scan run и свежими observations.
+- [x] Ввести remediation record и audit history.
+- [x] Разделить accepted/false-positive и фактически проверенное исправление.
+- [x] Добавить fixed-unverified → verification-pending → verified/failed/stale.
+- [x] Связать проверку с конкретным exact-asset scan run, source evaluation и evidence.
 - [ ] При повторном появлении условия reopen finding и связать его с прошлой remediation.
 - [ ] Не выполнять автоматические исправления на целевых системах; AEGIS только предлагает и проверяет внешнее состояние.
 
@@ -262,13 +283,13 @@ Roadmap v3 разбивает прежние 11 крупных фаз на 18 н
 ### Этап 15 — Отчёты, экспорт и эксплуатационная наблюдаемость
 **Статус: PARTIAL**
 
-Уже есть: JSON/CSV/Markdown exports, structured source/task status foundations, SQLite backups/migration backup.
+Уже есть: JSON/CSV/Markdown exports, structured source/task status, additive migration backups, offline doctor и SQLite online backup/restore commands с integrity/FK verification (PR #54).
 
 Работы:
 - [ ] Проверить полноту/безопасность JSON/CSV/Markdown exports и организационную изоляцию.
 - [ ] Добавить HTML/PDF reports только после согласования шаблонов и проверяемых данных.
 - [ ] Добавить retention policy для observations/evidence/notifications/audit events.
-- [ ] Реализовать backup/restore drill на копии БД и документировать RPO/RTO.
+- [x] Добавить backup/restore команды и automated recovery verification на новой копии БД; провести операторский restore drill на копии реальной схемы и задокументировать RPO/RTO.
 - [ ] Добавить structured logs, metrics для queue depth, task age, source health, schedule lag, outbox lag и probe latency.
 - [ ] Установить resource budgets: CPU/RAM/disk/network; проверить рост CT/OSV/NVD snapshots.
 - [ ] Провести load tests и migration compatibility tests.
