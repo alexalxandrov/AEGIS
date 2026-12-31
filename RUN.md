@@ -408,3 +408,19 @@ python -m aegis restore ./backups/aegis-backup.sqlite3 --to ./data/aegis-restore
 ~~~
 
 Backup/restore uses SQLite's online backup API and verifies `integrity_check` and `foreign_key_check`. Restore never overwrites an existing destination. A successful restore to a separate path is a recovery artifact, not an instruction to replace the live database; review it and perform any operational switch separately with a backup and rollback plan.
+
+
+## API binding and remote access safety
+
+The default API bind is loopback-only. AEGIS does not implement user authentication. The standard CLI refuses non-loopback binds unless the operator explicitly opts in:
+
+~~~bash
+# Default safe local bind
+python -m aegis serve
+
+# Remote bind: only behind a trusted private VPN/tunnel, host firewall
+# and an external authentication boundary. Never expose directly to Internet.
+python -m aegis serve --host 0.0.0.0 --allow-remote-bind
+~~~
+
+The explicit flag is not authentication or encryption. It only confirms that the operator acknowledges the remote exposure. The doctor command reports a warning whenever the configured host is not loopback.

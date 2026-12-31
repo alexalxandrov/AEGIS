@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import ipaddress
 import sqlite3
 import sys
 import tempfile
@@ -22,6 +23,18 @@ REQUIRED_TABLES = {
     "organization", "asset", "observation", "finding", "task",
     "scan_run", "scan_task", "source_health",
 }
+
+
+def _is_loopback_bind_host(host: str) -> bool:
+    value = str(host or "").strip().casefold()
+    if value == "localhost":
+        return True
+    if value.startswith("[") and value.endswith("]"):
+        value = value[1:-1]
+    try:
+        return ipaddress.ip_address(value).is_loopback
+    except ValueError:
+        return False
 
 
 def _check(name: str, status: str, detail: str, *, critical: bool = False) -> dict[str, Any]:
@@ -48,6 +61,18 @@ def run_doctor(
         "python",
         "ok" if sys.version_info >= (3, 11) else "warning",
         f"Python {sys.version.split()[0]} (CI-supported baseline: 3.11+)",
+    ))
+    bind_host = str(config.BIND_HOST)
+    bind_is_loopback = _is_loopback_bind_host(bind_host)
+    checks.append(_check(
+        "api_bind",
+        "ok" if bind_is_loopback else "warning",
+        (
+            f"API bind {bind_host!r} is loopback-only."
+            if bind_is_loopback else
+            f"API bind {bind_host!r} is non-loopback and AEGIS has no built-in authentication. "
+            "Use only behind a trusted private network/tunnel, firewall and external auth boundary."
+        ),
     ))
     missing = [
         package for package in ("fastapi", "pydantic", "uvicorn")

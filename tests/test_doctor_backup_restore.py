@@ -118,3 +118,24 @@ def test_restore_is_to_new_path_and_does_not_mutate_source_backup(tmp_path):
     restored = tmp_path / "restored.sqlite3"
     backup.restore_database(backup_path, restored)
     assert backup_path.read_bytes() == before
+
+
+def test_doctor_warns_for_non_loopback_unauthenticated_api_bind(tmp_path, monkeypatch):
+    database = tmp_path / "aegis.db"
+    connection = _database(database)
+    connection.close()
+    monkeypatch.setattr("aegis.doctor.config.BIND_HOST", "0.0.0.0")
+    result = doctor.run_doctor(database_path=database, data_dir=tmp_path)
+    check = next(item for item in result["checks"] if item["name"] == "api_bind")
+    assert check["status"] == "warning"
+    assert "no built-in authentication" in check["detail"]
+
+
+def test_cli_requires_explicit_opt_in_for_non_loopback_bind():
+    from aegis.cli import _is_loopback_bind_host
+
+    assert _is_loopback_bind_host("127.0.0.1") is True
+    assert _is_loopback_bind_host("::1") is True
+    assert _is_loopback_bind_host("localhost") is True
+    assert _is_loopback_bind_host("0.0.0.0") is False
+    assert _is_loopback_bind_host("192.0.2.10") is False

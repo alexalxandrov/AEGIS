@@ -1,4 +1,4 @@
-import argparse, json, sys, urllib.request, socket
+import argparse, ipaddress, json, sys, urllib.request, socket
 # Keep optional runtime dependencies lazy.
 from . import config, db, scope, __version__, ai_analyst, ai_advanced, runner
 
@@ -150,6 +150,18 @@ def cmd_tools(a):
         print(f"          {row['auth']}")
 
 
+def _is_loopback_bind_host(host: str) -> bool:
+    value = str(host or "").strip().casefold()
+    if value == "localhost":
+        return True
+    if value.startswith("[") and value.endswith("]"):
+        value = value[1:-1]
+    try:
+        return ipaddress.ip_address(value).is_loopback
+    except ValueError:
+        return False
+
+
 def cmd_serve(a):
     try:
         import uvicorn
@@ -166,6 +178,18 @@ def cmd_serve(a):
         connection.close()
     host = a.host or config.BIND_HOST
     port = a.port or config.BIND_PORT
+    if not _is_loopback_bind_host(host):
+        if not bool(getattr(a, "allow_remote_bind", False)):
+            raise SystemExit(
+                "Refusing non-loopback API bind: AEGIS has no built-in user authentication. "
+                "Use loopback, or explicitly pass --allow-remote-bind only behind a trusted "
+                "private network/tunnel, host firewall and external authentication boundary."
+            )
+        print(
+            "SECURITY WARNING: AEGIS API has no built-in authentication. "
+            "Do not expose this bind to the public Internet; use a trusted private "
+            "network/tunnel, firewall and external authentication boundary."
+        )
     print(f"AEGIS API: http://{host}:{port}")
     print(f"API docs: http://{host}:{port}/api/docs")
     uvicorn.run(app, host=host, port=port, log_level="info")
@@ -585,6 +609,11 @@ def main():
     command = subparsers.add_parser("serve")
     command.add_argument("--host", default=None)
     command.add_argument("--port", type=int, default=None)
+    command.add_argument(
+        "--allow-remote-bind",
+        action="store_true",
+        help="explicitly allow non-loopback bind (requires external auth, private network and firewall)",
+    )
     command.set_defaults(f=cmd_serve)
 
     command = subparsers.add_parser("digest")
