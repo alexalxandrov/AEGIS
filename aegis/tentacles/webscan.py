@@ -7,6 +7,8 @@ from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
+from ..http_security import UnsafeHTTPURL, normalize_http_url
+
 logger = logging.getLogger("aegis.tentacles.webscan")
 
 SAFE_HEADERS = {
@@ -22,18 +24,11 @@ __all__ = ["scan"]
 def scan(url: str):
     """Return a bounded allowlist of headers from one HEAD request."""
     try:
-        parsed = urlsplit(str(url or "").strip())
-        if (
-            parsed.scheme not in {"http", "https"}
-            or not parsed.hostname
-            or parsed.username is not None
-            or parsed.password is not None
-        ):
-            return {"error": "invalid_http_target"}
-        safe_url = urlunsplit(
-            (parsed.scheme, parsed.netloc, parsed.path or "/", "", "")
-        )
-        response = httpx.head(safe_url, timeout=10, follow_redirects=False)
+        safe_url = normalize_http_url(str(url or ""), allow_path=True)
+        with httpx.Client(
+            timeout=10, follow_redirects=False, trust_env=False
+        ) as client:
+            response = client.head(safe_url)
         headers = {
             key.lower(): str(value)[:4096]
             for key, value in response.headers.items()
@@ -49,6 +44,8 @@ def scan(url: str):
             "content_length": headers.get("content-length"),
             "body_downloaded": False,
         }
+    except UnsafeHTTPURL as exc:
+        return {"error": str(exc)}
     except Exception as exc:
         logger.warning("webscan HEAD error: %s", type(exc).__name__)
         return {"error": type(exc).__name__}
