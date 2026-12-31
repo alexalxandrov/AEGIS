@@ -292,6 +292,11 @@ class AEGISEngine:
                     str(key),
                     value,
                     source_class=source_class,
+                    evidence_class=getattr(tentacle_cls, "evidence_class", None),
+                    confidence=getattr(tentacle_cls, "evidence_confidence", 0.5),
+                    attribution_confidence=getattr(
+                        tentacle_cls, "attribution_confidence", 0.0
+                    ),
                 )
             self.db.execute(
                 """UPDATE asset
