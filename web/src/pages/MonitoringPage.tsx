@@ -21,6 +21,11 @@ export function MonitoringPage() {
     queryFn: () => api.listMonitoringSchedules(orgId),
     refetchInterval: 30000,
   });
+  const serviceAvailability = useQuery({
+    queryKey: ["service-availability", orgId, hours],
+    queryFn: () => api.serviceAvailability(orgId, hours, 500),
+    refetchInterval: 30000,
+  });
   const workerHealth = useQuery({
     queryKey: ["worker-health"],
     queryFn: () => api.workerHealth(),
@@ -145,6 +150,52 @@ export function MonitoringPage() {
           </>
         )}
       </section>
+      <section className="panel p-4 space-y-3">
+        <div>
+          <h2 className="text-base font-semibold">Service availability and latency</h2>
+          <p className="text-xs text-[var(--text-muted)]">
+            Measured TCP/TLS samples only. This is the share of observed probes, not synthetic uptime between scans.
+          </p>
+        </div>
+        {serviceAvailability.isLoading && <Skeleton className="h-20" />}
+        {serviceAvailability.isError && (
+          <ErrorState message="Could not load service availability" onRetry={() => serviceAvailability.refetch()} />
+        )}
+        {serviceAvailability.data && (
+          <>
+            <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
+              <div><p className="label">Samples</p><p className="text-xl font-semibold tabular-nums">{serviceAvailability.data.summary.sample_count}</p></div>
+              <div><p className="label">Reachable samples</p><p className="text-xl font-semibold tabular-nums">{serviceAvailability.data.summary.availability_percent == null ? "—" : `${serviceAvailability.data.summary.availability_percent.toFixed(1)}%`}</p></div>
+              <div><p className="label">p50 probe</p><p className="text-xl font-semibold tabular-nums">{serviceAvailability.data.summary.p50_ms == null ? "—" : `${serviceAvailability.data.summary.p50_ms.toFixed(1)} ms`}</p></div>
+              <div><p className="label">p95 probe</p><p className="text-xl font-semibold tabular-nums">{serviceAvailability.data.summary.p95_ms == null ? "—" : `${serviceAvailability.data.summary.p95_ms.toFixed(1)} ms`}</p></div>
+              <div><p className="label">TLS invalid / error</p><p className="text-xl font-semibold tabular-nums">{serviceAvailability.data.summary.tls_invalid_count} / {serviceAvailability.data.summary.tls_error_count}</p></div>
+            </div>
+            {serviceAvailability.data.truncated && (
+              <p className="text-xs text-amber-300">Showing the latest 500 samples; summary is calculated over the returned sample window.</p>
+            )}
+            {serviceAvailability.data.services.length === 0 && (
+              <EmptyState title="No service probes recorded" description="Samples appear after a scheduled or operator-started VERIFIED-only TCP/TLS check." />
+            )}
+            {serviceAvailability.data.services.map((item) => (
+              <div key={item.service_asset_id} className="flex flex-wrap items-center gap-3 border-t border-[var(--border)] pt-3">
+                <div className="min-w-0 flex-1">
+                  <p className="text-sm font-mono break-all">{item.service_value}</p>
+                  <p className="text-xs text-[var(--text-muted)]">
+                    {item.sample_count} sample(s) · {item.reachable_count} reachable · last {formatTs(item.last_checked)}
+                  </p>
+                </div>
+                <Badge className={item.availability_percent == null ? "" : item.availability_percent >= 99 ? "text-accent" : "text-amber-300"}>
+                  {item.availability_percent == null ? "—" : `${item.availability_percent.toFixed(1)}% observed reachable`}
+                </Badge>
+                <span className="text-xs text-[var(--text-muted)]">
+                  p95 {item.p95_ms == null ? "—" : `${item.p95_ms.toFixed(1)} ms`}
+                </span>
+              </div>
+            ))}
+          </>
+        )}
+      </section>
+
       <section className="panel p-4 space-y-3">
         <div>
           <h2 className="text-base font-semibold">Scheduled monitoring</h2>
