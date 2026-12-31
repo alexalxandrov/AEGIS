@@ -3,6 +3,9 @@ import type {
   AIResponse,
   Asset,
   AssetDetail,
+  AssetAttributionChallenge,
+  AssetAttributionChallengeVerification,
+  AssetAttributionChallengeHistoryEvent,
   ChangeEvent,
   DiffResult,
   Exclusion,
@@ -97,6 +100,15 @@ export const api = {
     return request<Paginated<Asset>>(`/api/orgs/${orgId}/assets?${q}`);
   },
   getAsset: (id: number) => request<AssetDetail>(`/api/assets/${id}`),
+  createAttributionChallenge: (id: number) =>
+    request<AssetAttributionChallenge>(`/api/assets/${id}/attribution-challenges`, { method: "POST" }),
+  listAttributionChallenges: (id: number) =>
+    request<{ items: AssetAttributionChallenge[] }>(`/api/assets/${id}/attribution-challenges`),
+  verifyAttributionChallenge: (id: number) =>
+    request<AssetAttributionChallengeVerification>(`/api/attribution-challenges/${id}/verify`, { method: "POST" }),
+  attributionChallengeHistory: (id: number) =>
+    request<{ challenge_id: number; items: AssetAttributionChallengeHistoryEvent[] }>(`/api/attribution-challenges/${id}/history`),
+
   setAssetScope: (id: number, body: { scope: string; note?: string; method?: string }) =>
     request<Asset>(`/api/assets/${id}/scope`, { method: "POST", body: JSON.stringify(body) }),
 
