@@ -85,6 +85,7 @@ export function AssetsPage() {
                 <th className="px-3 py-2">Kind</th>
                 <th className="px-3 py-2">Value</th>
                 <th className="px-3 py-2">Scope</th>
+                <th className="px-3 py-2">Existence / attribution index</th>
                 <th className="px-3 py-2">Last seen</th>
               </tr>
             </thead>
@@ -99,6 +100,9 @@ export function AssetsPage() {
                   </td>
                   <td className="px-3 py-2">
                     <Badge className={scopeColor(a.scope)}>{a.scope}</Badge>
+                  </td>
+                  <td className="px-3 py-2 text-xs tabular-nums text-[var(--text-muted)]">
+                    E {((a.existence_conf ?? 0) * 100).toFixed(0)} · A {((a.attribution_conf ?? 0) * 100).toFixed(0)}
                   </td>
                   <td className="px-3 py-2 text-[var(--text-muted)]">{formatTs(a.last_seen)}</td>
                 </tr>
