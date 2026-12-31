@@ -1551,6 +1551,11 @@ def create_app() -> FastAPI:
                 raise HTTPException(status_code=404, detail="Service asset not found")
             clauses.append("(s.service_asset_id=? OR s.certificate_asset_id=?)")
             params.extend([int(asset_id), int(asset_id)])
+        total_sample_count = int(connection.execute(
+            f"""SELECT COUNT(*) FROM service_availability_sample s
+                WHERE {' AND '.join(clauses)}""",
+            params,
+        ).fetchone()[0])
         rows = connection.execute(
             f"""SELECT s.id,s.service_asset_id,s.certificate_asset_id,s.run_id,
                        s.sample_kind,s.checked,s.reachable,s.probe_duration_ms,
@@ -1603,7 +1608,8 @@ def create_app() -> FastAPI:
             "summary": summary(samples),
             "services": services,
             "samples": samples,
-            "truncated": len(samples) >= int(limit),
+            "total_sample_count": total_sample_count,
+            "truncated": total_sample_count > len(samples),
         }
 
     @app.get("/api/orgs/{org_id}/monitoring-schedules")
