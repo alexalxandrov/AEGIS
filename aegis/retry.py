@@ -76,9 +76,18 @@ def is_transient_exception(exc: BaseException) -> bool:
             return True
         if isinstance(exc, socket.gaierror) and getattr(exc, "errno", None) == getattr(socket, "EAI_AGAIN", None):
             return True
+    try:
+        import dns.exception
+        import dns.resolver
+        if isinstance(exc, (dns.exception.Timeout, dns.resolver.NoNameservers)):
+            return True
+    except Exception:
+        pass
     module = type(exc).__module__
     name = type(exc).__name__
-    if module.startswith("dns.") and name in {"Timeout", "LifetimeTimeout", "NoNameservers"}:
+    if module.startswith("dns.") and name.casefold() in {
+        "timeout", "lifetimetimeout", "nonameservers"
+    }:
         return True
     response = getattr(exc, "response", None)
     status_code = getattr(response, "status_code", None)
