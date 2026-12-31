@@ -1,6 +1,7 @@
 """Conservative evidence-class confidence aggregation and persistence."""
 from __future__ import annotations
 
+import time
 from aegis import db, store
 from aegis.confidence import (
     aggregate_asset_confidence,
@@ -55,8 +56,9 @@ def test_store_path_recomputes_confidence_and_repeat_poll_is_idempotent():
     connection = db.connect(":memory:")
     try:
         org_id = connection.execute(
-            "SELECT id FROM organization LIMIT 1"
-        ).fetchone()["id"]
+            "INSERT INTO organization(name,created) VALUES(?,?)",
+            ("confidence-test-1", time.time()),
+        ).lastrowid
         asset_id, _ = db.insert_asset(
             connection, int(org_id), "domain", "confidence.example"
         )
@@ -103,8 +105,9 @@ def test_database_path_persists_explicit_evidence_class_and_direct_attribution()
     connection = db.connect(":memory:")
     try:
         org_id = connection.execute(
-            "SELECT id FROM organization LIMIT 1"
-        ).fetchone()["id"]
+            "INSERT INTO organization(name,created) VALUES(?,?)",
+            ("confidence-test-2", time.time()),
+        ).lastrowid
         asset_id, _ = db.insert_asset(
             connection, int(org_id), "domain", "explicit-confidence.example"
         )
@@ -141,8 +144,9 @@ def test_direct_db_observation_uses_only_reviewed_source_classification():
     connection = db.connect(":memory:")
     try:
         org_id = connection.execute(
-            "SELECT id FROM organization LIMIT 1"
-        ).fetchone()["id"]
+            "INSERT INTO organization(name,created) VALUES(?,?)",
+            ("confidence-test-3", time.time()),
+        ).lastrowid
         asset_id, _ = db.insert_asset(
             connection, int(org_id), "domain", "direct-db.example"
         )
@@ -181,8 +185,9 @@ def test_repeated_observation_without_new_ttl_does_not_clear_existing_ttl():
     connection = db.connect(":memory:")
     try:
         org_id = connection.execute(
-            "SELECT id FROM organization LIMIT 1"
-        ).fetchone()["id"]
+            "INSERT INTO organization(name,created) VALUES(?,?)",
+            ("confidence-test-4", time.time()),
+        ).lastrowid
         asset_id, _ = db.insert_asset(
             connection, int(org_id), "domain", "ttl-preservation.example"
         )
