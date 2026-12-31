@@ -144,7 +144,8 @@ def test_mixed_resolver_timeout_after_retry_is_not_authoritative_absence():
         "192.0.2.54": "timeout",
     }
     assert result["agree"] is False
-    assert len(calls) == 3
+    assert calls == {"system": 1, "192.0.2.54": 2}
+    assert sum(calls.values()) == 3
 
 
 def test_retry_classifier_is_narrow():
