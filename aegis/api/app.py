@@ -20,7 +20,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from .. import ai_advanced, ai_analyst, baseline, config, db, diff, exclusions, graph, jobs, risk_engine, scope, sources, store
+from .. import ai_advanced, ai_analyst, attribution, baseline, config, db, diff, exclusions, graph, jobs, risk_engine, scope, sources, store
 
 
 class OrganizationCreate(BaseModel):
@@ -560,6 +560,66 @@ def create_app() -> FastAPI:
         return {
             "total": total, "page": page, "page_size": page_size,
             "items": [dict(row) for row in rows],
+        }
+
+    @app.post("/api/assets/{asset_id}/attribution-challenges", status_code=201)
+    def create_asset_attribution_challenge(
+        asset_id: int, connection=Depends(get_db)
+    ):
+        _asset_or_404(connection, asset_id)
+        try:
+            result = attribution.create_dns_control_challenge(connection, asset_id)
+            connection.commit()
+            return result
+        except attribution.AttributionChallengeError as exc:
+            connection.rollback()
+            status = 404 if exc.code == "asset_not_found" else 409 if exc.code in {
+                "challenge_already_pending", "asset_excluded", "verified_scope_required"
+            } else 422
+            raise HTTPException(status_code=status, detail={"code": exc.code, "message": str(exc)}) from exc
+
+    @app.post("/api/attribution-challenges/{challenge_id}/verify")
+    def verify_asset_attribution_challenge(
+        challenge_id: int, connection=Depends(get_db)
+    ):
+        try:
+            result = attribution.verify_dns_control_challenge(
+                connection, challenge_id, resolvers=list(config.DNS_RESOLVERS)
+            )
+            connection.commit()
+            return result
+        except attribution.AttributionChallengeError as exc:
+            connection.rollback()
+            status = 404 if exc.code == "challenge_not_found" else 429 if exc.code == "verification_rate_limited" else 409
+            raise HTTPException(status_code=status, detail={"code": exc.code, "message": str(exc)}) from exc
+
+    @app.get("/api/assets/{asset_id}/attribution-challenges")
+    def list_asset_attribution_challenges(
+        asset_id: int, connection=Depends(get_db)
+    ):
+        _asset_or_404(connection, asset_id)
+        rows = connection.execute(
+            """SELECT id,org_id,asset_id,txt_name,status,created,expires_at,
+                      last_checked,verified_at,evidence_observation_id
+               FROM asset_attribution_challenge
+               WHERE asset_id=? ORDER BY id DESC LIMIT 50""",
+            (int(asset_id),),
+        ).fetchall()
+        return {"items": [dict(row) for row in rows]}
+
+    @app.get("/api/attribution-challenges/{challenge_id}/history")
+    def get_attribution_challenge_history(
+        challenge_id: int, connection=Depends(get_db)
+    ):
+        exists = connection.execute(
+            "SELECT 1 FROM asset_attribution_challenge WHERE id=?",
+            (int(challenge_id),),
+        ).fetchone()
+        if exists is None:
+            raise HTTPException(status_code=404, detail="Attribution challenge not found")
+        return {
+            "challenge_id": int(challenge_id),
+            "items": attribution.challenge_history(connection, challenge_id),
         }
 
     @app.get("/api/assets/{asset_id}")
