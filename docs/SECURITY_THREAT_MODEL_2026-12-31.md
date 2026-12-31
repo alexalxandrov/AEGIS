@@ -96,3 +96,12 @@ This review has not run:
 - live Ollama or notification tests.
 
 Keep Roadmap stage 16 **PARTIAL / UNVERIFIED**. A green CI run proves regression tests in the CI environment; it does not constitute a security certification or release approval.
+
+
+## 7. Direct DNS control attribution challenge
+
+The current branch adds an opt-in DNS TXT challenge for a specific domain asset. It requires VERIFIED scope and a non-excluded domain before issuance and repeats those checks immediately before verification. The raw nonce is returned once; only a SHA-256 digest is stored. Verification requires the exact nonce to be observed consistently by at least two configured resolvers with no failed/partial resolver result. Audit history is append-only and excludes the raw token.
+
+This is direct technical evidence of control over the DNS name at the time of verification. It is not proof of legal ownership, corporate identity, ownership of the registrable domain, or attribution of associated IPs/subdomains. Evidence class is separate from DNS A/AAAA and CT, and its attribution contribution expires no later than one hour (or the shorter TXT TTL). Reverification is rate-limited; mismatch or resolver disagreement remains inconclusive.
+
+The challenge flow is still subject to the broader unresolved risks in this threat model: DNS resolver trust/poisoning, provider account compromise, unauthenticated local API access, database file access and semantic/organizational interpretation of technical control.
