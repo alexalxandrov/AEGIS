@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sqlite3
 import unittest
 from unittest.mock import patch
 
@@ -197,8 +198,8 @@ class SourceRegistryHealthTests(unittest.TestCase):
         ):
             rows = sources.refresh(self.connection, registry=registry, network=True)
         by_name = {item["name"]: item for item in rows}
-        self.assertEqual(by_name["Broken adapter"]["health_status"], "unavailable")
-        self.assertEqual(by_name["Healthy adapter"]["health_status"], "healthy")
+        self.assertEqual(by_name["Broken adapter"]["health_event"]["status"], "unavailable")
+        self.assertEqual(by_name["Healthy adapter"]["health_event"]["status"], "healthy")
         self.assertEqual(
             self.connection.execute(
                 "SELECT COUNT(*) FROM source_health_event"
