@@ -150,5 +150,6 @@ def test_mixed_resolver_timeout_after_retry_is_not_authoritative_absence():
 def test_retry_classifier_is_narrow():
     assert is_transient_exception(TimeoutError())
     assert is_transient_exception(ConnectionError())
+    assert is_transient_exception(dns_exception.Timeout())
     assert not is_transient_exception(ValueError())
     assert not is_transient_exception(dns_resolver.NXDOMAIN())
