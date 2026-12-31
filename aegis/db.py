@@ -18,7 +18,7 @@ from . import config
 from .finding_identity import DEFAULT_RULE_VERSION, finding_identity_key
 from .finding_rules import resolve_classification
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS organization (
@@ -748,6 +748,8 @@ def migrate(conn: sqlite3.Connection) -> None:
         "source_class": "TEXT", "confidence": "REAL NOT NULL DEFAULT 0.5",
         "evidence_ref": "TEXT", "evidence_hash": "TEXT", "first_seen": "REAL",
         "last_confirmed": "REAL", "ttl": "REAL",
+        "evidence_class": "TEXT",
+        "attribution_confidence": "REAL NOT NULL DEFAULT 0",
     })
     _add_columns(conn, "task", {
         "attempts": "INTEGER NOT NULL DEFAULT 0", "created": "REAL",
@@ -1040,13 +1042,17 @@ def insert_asset(
 def insert_observation(
     conn: sqlite3.Connection, asset_id: int, source: str, key: str, value: Any,
     *, source_class: str | None = None, confidence: float = 0.5,
+    evidence_class: str | None = None, attribution_confidence: float = 0.0,
     evidence_ref: str | None = None, ttl: float | None = None,
 ) -> bool:
-    """Append only changes; identical polls refresh last_confirmed.
+    """Append only changes and recompute conservative confidence indices."""
+    from .confidence import (
+        normalize_evidence_class, normalize_score, refresh_asset_confidence,
+    )
 
-    Database errors intentionally propagate to the caller. Returning a success
-    value after a failed SQLite write would break AEGIS evidence integrity.
-    """
+    confidence_value = normalize_score(confidence, default=0.0)
+    attribution_value = normalize_score(attribution_confidence, default=0.0)
+    evidence_group = normalize_evidence_class(evidence_class)
     if ttl is not None:
         if isinstance(ttl, bool):
             raise ValueError("observation TTL must be a finite non-negative number of seconds")
@@ -1060,7 +1066,7 @@ def insert_observation(
         value, sort_keys=True, ensure_ascii=False, default=str
     )
     digest = hashlib.sha256(serialized.encode("utf-8")).hexdigest()
-    now = time.time()
+    observed_at = time.time()
     previous = conn.execute(
         """SELECT id,evidence_hash,value FROM observation
            WHERE asset_id=? AND source=? AND key=? ORDER BY id DESC LIMIT 1""",
@@ -1070,24 +1076,30 @@ def insert_observation(
         previous["evidence_hash"] == digest
         or (previous["evidence_hash"] is None and previous["value"] == serialized)
     ):
-        if ttl is None:
-            conn.execute(
-                "UPDATE observation SET last_confirmed=? WHERE id=?",
-                (now, previous["id"]),
-            )
-        else:
-            conn.execute(
-                "UPDATE observation SET last_confirmed=?,ttl=? WHERE id=?",
-                (now, ttl, previous["id"]),
-            )
+        conn.execute(
+            """UPDATE observation
+               SET last_confirmed=?,ttl=?,source_class=?,confidence=?,
+                   evidence_class=?,attribution_confidence=?
+               WHERE id=?""",
+            (
+                observed_at, ttl, source_class, confidence_value,
+                evidence_group, attribution_value, previous["id"],
+            ),
+        )
+        refresh_asset_confidence(conn, int(asset_id), now=observed_at)
         return False
     conn.execute(
         """INSERT INTO observation
-           (asset_id,source,source_class,key,value,confidence,evidence_ref,evidence_hash,
-            first_seen,last_confirmed,ttl) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
-        (asset_id, source, source_class, key, serialized, confidence,
-         evidence_ref, digest, now, now, ttl),
+           (asset_id,source,source_class,key,value,confidence,evidence_class,
+            attribution_confidence,evidence_ref,evidence_hash,first_seen,last_confirmed,ttl)
+           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (
+            asset_id, source, source_class, key, serialized, confidence_value,
+            evidence_group, attribution_value, evidence_ref, digest,
+            observed_at, observed_at, ttl,
+        ),
     )
+    refresh_asset_confidence(conn, int(asset_id), now=observed_at)
     return True
 
 
