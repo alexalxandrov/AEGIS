@@ -1087,7 +1087,7 @@ def insert_observation(
     ):
         conn.execute(
             """UPDATE observation
-               SET last_confirmed=?,ttl=?,source_class=?,confidence=?,
+               SET last_confirmed=?,ttl=COALESCE(?,ttl),source_class=?,confidence=?,
                    evidence_class=?,attribution_confidence=?
                WHERE id=?""",
             (
