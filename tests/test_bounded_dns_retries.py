@@ -91,7 +91,7 @@ def test_dns_resolver_temporary_timeout_recovers_on_single_retry():
     assert result["values"] == ["192.0.2.10"]
     assert result["errors"] == {}
     assert result["agree"] is True
-    assert result["retry_attempts"] == {"system": 1}
+    assert result["retry_attempts"] == {"192.0.2.53": 1}
     assert len(calls) == 2
     assert sleeps == [0.15]
 
@@ -124,7 +124,7 @@ def test_dns_persistent_timeout_returns_unknown_not_negative_proof():
         query_fn=timeout, sleep_fn=lambda _delay: None,
     )
     assert result["errors"] == {"system": "timeout"}
-    assert result["retry_attempts"] == {"192.0.2.53": 1}
+    assert result["retry_attempts"] == {"system": 1}
     assert result["agree"] is False
     assert len(calls) == 2
 
