@@ -319,6 +319,48 @@ export interface WorkerHealth {
   };
 }
 
+export interface ServiceAvailabilitySample {
+  id: number;
+  service_asset_id: number;
+  certificate_asset_id: number | null;
+  run_id: number | null;
+  sample_kind: "service" | "certificate";
+  checked: number;
+  reachable: number;
+  probe_duration_ms: number;
+  tls_state: "not_checked" | "valid" | "invalid" | "error";
+  error_class: string | null;
+  service_value: string;
+}
+
+export interface ServiceAvailabilitySummary {
+  sample_count: number;
+  reachable_count: number;
+  unreachable_count: number;
+  availability_percent: number | null;
+  p50_ms: number | null;
+  p95_ms: number | null;
+  tls_invalid_count: number;
+  tls_error_count: number;
+  error_count: number;
+  last_checked: number | null;
+}
+
+export interface ServiceAvailabilityService extends ServiceAvailabilitySummary {
+  service_asset_id: number;
+  service_value: string;
+}
+
+export interface ServiceAvailabilityResponse {
+  org_id: number;
+  window_hours: number;
+  summary: ServiceAvailabilitySummary;
+  services: ServiceAvailabilityService[];
+  samples: ServiceAvailabilitySample[];
+  total_sample_count: number;
+  truncated: boolean;
+}
+
 export interface MonitoringSchedule {
   id: number;
   org_id: number;
