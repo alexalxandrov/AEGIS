@@ -557,3 +557,48 @@ export interface ScanCompare {
   run_a: ScanRun;
   run_b: ScanRun;
 }
+
+
+export interface AssetAttributionChallenge {
+  id: number;
+  asset_id: number;
+  domain?: string;
+  txt_name: string;
+  txt_value?: string;
+  status: "pending" | "verified" | "expired" | "revoked";
+  created: number;
+  expires_at: number;
+  last_checked?: number | null;
+  verified_at?: number | null;
+  evidence_observation_id?: number | null;
+  token_returned_once?: boolean;
+  warning?: string;
+}
+
+export interface AssetAttributionChallengeVerification {
+  challenge_id: number;
+  asset_id?: number;
+  status: string;
+  verified: boolean;
+  reason?: string;
+  evidence_observation_id?: number;
+  existence_confidence?: number;
+  attribution_confidence?: number;
+  confidence_ttl_seconds?: number;
+  message?: string;
+  matched_resolver_count?: number;
+  resolver_count?: number;
+}
+
+export interface AssetAttributionChallengeHistoryEvent {
+  id: number;
+  challenge_id: number;
+  org_id: number;
+  asset_id: number;
+  observed_at: number;
+  event_type: string;
+  outcome: string;
+  resolver_count: number;
+  evidence_observation_id: number | null;
+  details: Record<string, unknown>;
+}

@@ -7,6 +7,7 @@ subdomains/IPs. The raw nonce is returned once and only its hash is stored.
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import hmac
 import json
 import re
@@ -39,6 +40,12 @@ def _normalise_domain(value: str) -> str:
     except UnicodeError as exc:
         raise AttributionChallengeError("invalid_domain", "Domain IDNA normalization failed.") from exc
     labels = domain.split(".")
+    try:
+        ipaddress.ip_address(domain)
+    except ValueError:
+        pass
+    else:
+        raise AttributionChallengeError("domain_required", "IP literals are not domain-control challenges.")
     if len(labels) < 2 or any(
         not label or len(label) > 63
         or not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?", label)
