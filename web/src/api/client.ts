@@ -23,6 +23,7 @@ import type {
   Seed,
   Settings,
   SourceRegistry,
+  SourceHealthHistory,
   SystemInfo,
   OllamaStatus,
   MonitoringSchedule,
@@ -187,6 +188,10 @@ export const api = {
   cancelScan: (id: number) => request<ScanRun>(`/api/scans/${id}/cancel`, { method: "POST" }),
 
   listSources: () => request<SourceRegistry[]>("/api/sources"),
+  sourceHealthHistory: (name: string, limit = 50) =>
+    request<SourceHealthHistory>(
+      `/api/sources/${encodeURIComponent(name)}/health-history?limit=${limit}`,
+    ),
   refreshSources: (network = true) =>
     request<{ results: unknown; sources: SourceRegistry[] }>(
       `/api/sources/refresh?network=${network ? "true" : "false"}`,
