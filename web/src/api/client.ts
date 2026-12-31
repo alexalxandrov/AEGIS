@@ -27,6 +27,7 @@ import type {
   SystemInfo,
   OllamaStatus,
   MonitoringSchedule,
+  ServiceAvailabilityResponse,
   WorkerHealth,
 } from "./types";
 
@@ -161,6 +162,10 @@ export const api = {
     }),
   listMonitoringSchedules: (orgId: number) =>
     request<MonitoringSchedule[]>(`/api/orgs/${orgId}/monitoring-schedules`),
+  serviceAvailability: (orgId: number, hours = 168, limit = 250) =>
+    request<ServiceAvailabilityResponse>(
+      `/api/orgs/${orgId}/service-availability?hours=${hours}&limit=${limit}`,
+    ),
   createMonitoringSchedule: (assetId: number, body: { cadence_tier: string; mode: string }) =>
     request<MonitoringSchedule>(`/api/assets/${assetId}/monitoring-schedule`, {
       method: "POST", body: JSON.stringify(body),

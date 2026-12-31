@@ -18,7 +18,7 @@ from . import config
 from .finding_identity import DEFAULT_RULE_VERSION, finding_identity_key
 from .finding_rules import resolve_classification
 
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS organization (
@@ -263,6 +263,27 @@ CREATE TABLE IF NOT EXISTS notification_outbox (
     last_error TEXT,
     UNIQUE(channel,dedupe_key)
 );
+CREATE TABLE IF NOT EXISTS service_availability_sample (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    org_id INTEGER NOT NULL,
+    service_asset_id INTEGER NOT NULL,
+    certificate_asset_id INTEGER,
+    run_id INTEGER,
+    sample_kind TEXT NOT NULL CHECK(sample_kind IN ('service','certificate')),
+    checked REAL NOT NULL,
+    reachable INTEGER NOT NULL CHECK(reachable IN (0,1)),
+    probe_duration_ms REAL NOT NULL CHECK(probe_duration_ms >= 0),
+    tls_state TEXT NOT NULL CHECK(tls_state IN (
+        'not_checked','valid','invalid','error'
+    )),
+    error_class TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_service_availability_org_checked
+    ON service_availability_sample(org_id,checked DESC,id DESC);
+CREATE INDEX IF NOT EXISTS ix_service_availability_asset_checked
+    ON service_availability_sample(service_asset_id,checked DESC,id DESC);
+CREATE INDEX IF NOT EXISTS ix_service_availability_run
+    ON service_availability_sample(run_id,id);
 CREATE INDEX IF NOT EXISTS ix_notification_outbox_due
     ON notification_outbox(status,run_after,lease_until,id);
 """
@@ -854,6 +875,20 @@ def migrate(conn: sqlite3.Connection) -> None:
     
     _ensure_finding_history(conn)
     _ensure_source_evaluation_guards(conn)
+    conn.execute("DROP TRIGGER IF EXISTS trg_service_availability_sample_immutable_update")
+    conn.execute("DROP TRIGGER IF EXISTS trg_service_availability_sample_immutable_delete")
+    conn.execute(
+        """CREATE TRIGGER trg_service_availability_sample_immutable_update
+           BEFORE UPDATE ON service_availability_sample BEGIN
+               SELECT RAISE(ABORT,'service_availability_sample is append-only');
+           END"""
+    )
+    conn.execute(
+        """CREATE TRIGGER trg_service_availability_sample_immutable_delete
+           BEFORE DELETE ON service_availability_sample BEGIN
+               SELECT RAISE(ABORT,'service_availability_sample is append-only');
+           END"""
+    )
     conn.execute("DROP TRIGGER IF EXISTS trg_source_health_event_immutable_update")
     conn.execute("DROP TRIGGER IF EXISTS trg_source_health_event_immutable_delete")
     conn.execute(

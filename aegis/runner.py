@@ -322,7 +322,22 @@ def _inventory_asset_rows(
 
 
 
-def _run_service_monitoring(conn, org_id: int, asset_ids: list[int] | None) -> dict:
+def _service_tls_state(result: dict) -> tuple[str, str | None]:
+    tls = result.get("tls")
+    if tls is None:
+        return "not_checked", result.get("error")
+    if tls.get("valid") is True:
+        return "valid", None
+    if tls.get("verification_error"):
+        return "invalid", "SSLCertVerificationError"
+    if tls.get("error") or tls.get("inspection_error"):
+        return "error", str(tls.get("error") or tls.get("inspection_error"))[:80]
+    return "invalid", "TLSValidationFailed"
+
+
+def _run_service_monitoring(
+    conn, org_id: int, asset_ids: list[int] | None, *, run_id: int | None = None,
+) -> dict:
     """Run real TCP/TLS checks for explicitly selected, VERIFIED service endpoints."""
     import json
     from .tentacles.tls import probe_service
@@ -411,8 +426,28 @@ def _run_service_monitoring(conn, org_id: int, asset_ids: list[int] | None) -> d
                 (int(parent["id"]), org_id),
             ).fetchall()
             server_name = str(sni_rows[0]["value"]) if len(sni_rows) == 1 else None
+            probe_started = time.monotonic()
             result = probe_service(
                 host, port, server_name=server_name, force_tls=target_kind == "certificate",
+            )
+            probe_duration_ms = max(0.0, (time.monotonic() - probe_started) * 1000.0)
+            tls_state, tls_error_class = _service_tls_state(result)
+            error_class = (
+                str(result.get("error") or tls_error_class or "")[:80] or None
+            )
+            conn.execute(
+                """INSERT INTO service_availability_sample(
+                       org_id,service_asset_id,certificate_asset_id,run_id,
+                       sample_kind,checked,reachable,probe_duration_ms,tls_state,
+                       error_class
+                   ) VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    int(org_id), int(service_id),
+                    int(target_id) if target_kind == "certificate" else None,
+                    int(run_id) if run_id is not None else None,
+                    target_kind, time.time(), int(bool(result.get("reachable"))),
+                    probe_duration_ms, tls_state, error_class,
+                ),
             )
             if target_kind == "certificate":
                 observed = ((result.get("tls") or {}).get("sha256_fingerprint") or "").lower()
@@ -917,6 +952,7 @@ def run_org(
     real_sources: bool = False,
     enabled_sources: set[str] | None = None,
     asset_ids: list[int] | None = None,
+    run_id: int | None = None,
 ):
     """Collect data for assets belonging to *org_name*. Active probes are opt-in.
 
@@ -1917,7 +1953,9 @@ def run_org(
                 logger.exception("SSLBL certificate correlation failed")
 
     if allow_active and _source_enabled(enabled_sources, "service_probe"):
-        service_stats = _run_service_monitoring(conn, int(org_id), asset_ids)
+        service_stats = _run_service_monitoring(
+            conn, int(org_id), asset_ids, run_id=run_id
+        )
         total_stats["obs_new"] += service_stats.get("obs_new", 0)
         total_stats["assets_new"] += service_stats.get("assets_new", 0)
         total_stats["services_checked"] = service_stats["services_checked"]
@@ -1954,6 +1992,7 @@ def probe_org(
     real_sources: bool = False,
     enabled_sources: set[str] | None = None,
     asset_ids: list[int] | None = None,
+    run_id: int | None = None,
 ):
     """Run passive collectors across inventory and active collectors only for VERIFIED assets.
 
@@ -1978,4 +2017,5 @@ def probe_org(
         real_sources=real_sources,
         enabled_sources=enabled_sources,
         asset_ids=asset_ids,
+        run_id=run_id,
     )

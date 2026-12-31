@@ -1479,6 +1479,7 @@ def execute_run(run_id: int):
                         real_sources=True,
                         enabled_sources=set(srcs),
                         asset_ids=asset_ids,
+                        run_id=int(run_id),
                     )
                     _assert_worker_lease(c, int(payload_row["id"]), lease_token, lease_lost)
                     for name, ids in (st.get("source_asset_ids") or {}).items():
@@ -1551,6 +1552,7 @@ def execute_run(run_id: int):
                         limit=limit,
                         enabled_sources=set(active_sources),
                         asset_ids=asset_ids,
+                        run_id=int(run_id),
                     )
                     _assert_worker_lease(c, int(payload_row["id"]), lease_token, lease_lost)
                     for name, ids in (st.get("source_asset_ids") or {}).items():
@@ -1600,6 +1602,7 @@ def execute_run(run_id: int):
                         real_sources=True,
                         enabled_sources={"sslbl_cert"},
                         asset_ids=asset_ids,
+                        run_id=int(run_id),
                     )
                     for name, ids in (sslbl_stats.get("source_asset_ids") or {}).items():
                         if isinstance(ids, (list, tuple, set)):
