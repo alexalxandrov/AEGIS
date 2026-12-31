@@ -135,3 +135,43 @@ def test_database_path_persists_explicit_evidence_class_and_direct_attribution()
         assert asset["attribution_conf"] == 0.75
     finally:
         connection.close()
+
+
+def test_direct_db_observation_uses_only_reviewed_source_classification():
+    connection = db.connect(":memory:")
+    try:
+        org_id = connection.execute(
+            "SELECT id FROM organization LIMIT 1"
+        ).fetchone()["id"]
+        asset_id, _ = db.insert_asset(
+            connection, int(org_id), "domain", "direct-db.example"
+        )
+        db.insert_observation(
+            connection, asset_id, "dns_A", "A", "192.0.2.44"
+        )
+        classified = connection.execute(
+            "SELECT evidence_class,confidence,attribution_confidence FROM observation WHERE asset_id=?",
+            (asset_id,),
+        ).fetchone()
+        assert classified["evidence_class"] == "dns_resolver_observation"
+        assert classified["confidence"] == 0.8
+        assert classified["attribution_confidence"] == 0.0
+
+        unknown_asset, _ = db.insert_asset(
+            connection, int(org_id), "domain", "unknown-source.example"
+        )
+        db.insert_observation(
+            connection, unknown_asset, "unreviewed_provider", "record", "value",
+        )
+        unclassified = connection.execute(
+            "SELECT evidence_class FROM observation WHERE asset_id=?",
+            (unknown_asset,),
+        ).fetchone()
+        assert unclassified["evidence_class"] is None
+        score = connection.execute(
+            "SELECT existence_conf,attribution_conf FROM asset WHERE id=?",
+            (unknown_asset,),
+        ).fetchone()
+        assert tuple(score) == (0.0, 0.0)
+    finally:
+        connection.close()
