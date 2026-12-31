@@ -8,6 +8,7 @@ from typing import Dict
 
 import httpx
 
+from ..http_security import UnsafeHTTPURL, normalize_http_url
 from .base import BaseTentacle
 
 log = logging.getLogger("aegis.tentacles.http")
@@ -34,14 +35,19 @@ class HTTPTentacle(BaseTentacle):
     requires_scope = True
 
     def run(self, target: str) -> Dict[str, str]:
-        url = f"http://{str(target).strip().rstrip('/')}/"
         timeout = float(self.config.get("HTTP_TIMEOUT", 10)) if self.config else 10.0
         result: Dict[str, str] = {}
         try:
+            url = normalize_http_url(
+                str(target).strip().rstrip("/"),
+                default_scheme="http",
+                allow_path=False,
+            )
             with httpx.Client(
                 http2=True,
                 timeout=timeout,
                 follow_redirects=False,
+                trust_env=False,
             ) as client:
                 # 405 is recorded. A GET fallback is deliberately forbidden.
                 response = client.head(url)
@@ -56,9 +62,12 @@ class HTTPTentacle(BaseTentacle):
                     "http_headers": json.dumps(headers, ensure_ascii=False),
                     "http_body_downloaded": "false",
                 }
+        except UnsafeHTTPURL as exc:
+            result = {"http_error": str(exc)}
         except Exception as exc:
-            log.debug("HTTP HEAD probe failed for %s – %s", target, exc)
-            result = {"http_error": f"{type(exc).__name__}: {str(exc)[:240]}"}
+            # Avoid echoing target URLs or request details into logs.
+            log.debug("HTTP HEAD probe failed: %s", type(exc).__name__)
+            result = {"http_error": type(exc).__name__}
         return {"http_info": json.dumps(result, ensure_ascii=False)}
 
 
