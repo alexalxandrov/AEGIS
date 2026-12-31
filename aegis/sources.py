@@ -484,9 +484,134 @@ def check_source(source: Dict[str, Any], timeout: float = 8.0) -> tuple[bool, st
     return _http_check(str(url), timeout)
 
 
+def source_contract(source: Dict[str, Any]) -> Dict[str, Any]:
+    """Report source-contract completeness without inventing missing policy data."""
+    meta = source.get("meta") if isinstance(source.get("meta"), dict) else {}
+    missing: list[str] = []
+    if not str(source.get("name") or "").strip():
+        missing.append("name")
+    if not str(source.get("category") or "").strip():
+        missing.append("category")
+    mode = str(source.get("mode") or "").strip().lower()
+    if mode not in {"local", "passive", "active"}:
+        missing.append("valid_mode")
+    if not str(source.get("license_note") or "").strip():
+        missing.append("license_or_terms_note")
+    capabilities = source.get("capabilities")
+    if not isinstance(capabilities, (list, tuple)) or not capabilities:
+        missing.append("capabilities")
+
+    health_defined = bool(
+        meta.get("collector") or meta.get("fixture") or source.get("url")
+        or meta.get("health_strategy") or meta.get("check")
+    )
+    if not health_defined:
+        missing.append("health_strategy")
+
+    refresh_defined = any(
+        key in meta for key in (
+            "cache_ttl_seconds", "min_refresh_seconds",
+            "publisher_min_refresh_seconds", "refresh_interval_seconds",
+            "manual_refresh", "refresh_policy", "incremental",
+        )
+    ) or mode == "local"
+    if not refresh_defined:
+        missing.append("refresh_policy")
+
+    rate_defined = any(
+        key in meta for key in (
+            "rate_limit", "rate_limit_rps", "min_interval_seconds",
+            "publisher_min_refresh_seconds", "min_refresh_seconds",
+        )
+    )
+    if not rate_defined and mode != "local":
+        missing.append("rate_limit_or_publisher_interval")
+
+    retry_defined = any(
+        key in meta for key in (
+            "retry_policy", "retry_max_attempts", "uses_shared_backoff",
+        )
+    )
+    if not retry_defined:
+        missing.append("retry_policy")
+
+    terms_reviewed = bool(
+        meta.get("license_reviewed_at") or meta.get("terms_reviewed_at")
+    )
+    if not terms_reviewed:
+        missing.append("terms_review_date")
+
+    return {
+        "status": "complete" if not missing else "partial",
+        "complete": not missing,
+        "missing": missing,
+        "health_strategy": (
+            meta.get("health_strategy")
+            or ("local_snapshot_or_capability" if mode == "local"
+                else "fixed_fixture_or_public_metadata" if mode == "passive"
+                else "local_capability_only")
+            if health_defined else None
+        ),
+        "timeout_seconds": meta.get("timeout_seconds", config.HTTP_TIMEOUT),
+        "refresh_policy": (
+            meta.get("refresh_policy")
+            or meta.get("cache_ttl_seconds")
+            or meta.get("min_refresh_seconds")
+            or meta.get("publisher_min_refresh_seconds")
+            or ("operator_managed" if mode == "local" else None)
+        ),
+        "retry_policy": meta.get("retry_policy"),
+        "terms_reviewed_at": meta.get("license_reviewed_at") or meta.get("terms_reviewed_at"),
+    }
+
+
+def _health_failure_class(note: str) -> str:
+    value = str(note or "").casefold()
+    if "429" in value or "rate limit" in value or "ratelimit" in value or "retry-after" in value:
+        return "rate_limited"
+    if "timeout" in value or "timed out" in value:
+        return "timeout"
+    if "ssl" in value or "certificate" in value or "tls" in value:
+        return "tls_error"
+    if "http " in value or "status" in value:
+        return "http_error"
+    if "missing" in value or "not installed" in value or "not configured" in value:
+        return "dependency_or_configuration"
+    if "stale" in value or "partial" in value or "incomplete" in value:
+        return "stale_or_partial_data"
+    return "adapter_unavailable"
+
+
+def _health_status(ok: bool, note: str) -> str:
+    if ok:
+        return "healthy"
+    value = str(note or "").casefold()
+    if any(marker in value for marker in ("stale", "partial", "incomplete", "using cached")):
+        return "degraded"
+    return "unavailable"
+
+
+def _health_check_mode(source: Dict[str, Any]) -> str:
+    mode = str(source.get("mode") or "passive").lower()
+    if mode == "local":
+        return "local_snapshot_or_capability"
+    if mode == "active":
+        return "local_capability_only"
+    return "fixed_fixture_or_public_metadata"
+
+
 def _save_health(
-    conn: sqlite3.Connection, source_name: str, ok: bool, note: str, checked: float
+    conn: sqlite3.Connection,
+    source_name: str,
+    ok: bool,
+    note: str,
+    checked: float,
+    *,
+    latency_ms: float | None = None,
+    check_mode: str = "unknown",
+    failure_class: str | None = None,
 ) -> None:
+    status = _health_status(ok, note)
     conn.execute(
         """
         UPDATE source_registry
@@ -504,6 +629,18 @@ def _save_health(
         """,
         (source_name, int(ok), checked, note),
     )
+    conn.execute(
+        """INSERT INTO source_health_event(
+               source,checked,status,ok,latency_ms,check_mode,failure_class,note
+           ) VALUES(?,?,?,?,?,?,?,?)""",
+        (
+            source_name, float(checked), status, int(ok),
+            max(0.0, float(latency_ms)) if latency_ms is not None else None,
+            str(check_mode or "unknown"),
+            failure_class or (None if ok else _health_failure_class(note)),
+            str(note or "")[:500],
+        ),
+    )
 
 
 def refresh(
@@ -516,16 +653,29 @@ def refresh(
     """Refresh metadata; optional network mode checks documented passive APIs.
 
     network=False performs no network calls. Network checks use fixed example
-    fixtures and never contact assets added by the operator.
+    fixtures and never contact assets added by the operator. Unexpected adapter
+    exceptions are isolated per source and written as a failed health event.
     """
     entries = list(REGISTRY if registry is None else registry)
     ensure_registry(conn, entries)
     if network:
         for source in entries:
-            # Passive services use fixed public fixtures; active collectors
-            # only inspect local dependencies/binaries and never probe targets.
-            ok, note = check_source(source, timeout=timeout)
-            _save_health(conn, source["name"], ok, note, time.time())
+            started = time.monotonic()
+            try:
+                # Active sources are checked through local capability detection,
+                # never by probing an operator target.
+                ok, note = check_source(source, timeout=timeout)
+            except Exception as exc:
+                ok = False
+                note = f"{type(exc).__name__}: source health adapter raised unexpectedly"
+            latency_ms = (time.monotonic() - started) * 1000.0
+            failure_class = None if ok else _health_failure_class(note)
+            _save_health(
+                conn, source["name"], bool(ok), str(note)[:500], time.time(),
+                latency_ms=latency_ms,
+                check_mode=_health_check_mode(source),
+                failure_class=failure_class,
+            )
         conn.commit()
     return list_sources(conn)
 
@@ -549,5 +699,52 @@ def list_sources(conn: sqlite3.Connection) -> List[Dict[str, Any]]:
             item["meta"] = json.loads(item.get("meta_json") or "{}")
         except (TypeError, json.JSONDecodeError):
             item["meta"] = {}
+        latest_event = conn.execute(
+            """SELECT id,status,latency_ms,check_mode,failure_class
+               FROM source_health_event
+               WHERE source=? ORDER BY checked DESC,id DESC LIMIT 1""",
+            (item["name"],),
+        ).fetchone()
+        item["health_event"] = dict(latest_event) if latest_event else None
+        item["contract"] = source_contract({
+            "name": item.get("name"),
+            "category": item.get("category"),
+            "mode": item.get("mode"),
+            "license_note": item.get("license_note"),
+            "capabilities": item.get("capabilities"),
+            "url": item.get("meta", {}).get("health_url"),
+            "meta": item.get("meta"),
+        })
         result.append(item)
     return result
+
+
+def list_health_history(
+    conn: sqlite3.Connection,
+    source_name: str,
+    *,
+    limit: int = 50,
+    before_id: int | None = None,
+) -> dict[str, Any]:
+    bounded = max(1, min(int(limit), 250))
+    params: list[Any] = [str(source_name)]
+    condition = "source=?"
+    if before_id is not None:
+        condition += " AND id<?"
+        params.append(int(before_id))
+    rows = conn.execute(
+        f"""SELECT id,source,checked,status,ok,latency_ms,check_mode,
+                   failure_class,note
+            FROM source_health_event
+            WHERE {condition}
+            ORDER BY id DESC LIMIT ?""",
+        (*params, bounded + 1),
+    ).fetchall()
+    items = [dict(row) for row in rows[:bounded]]
+    return {
+        "source": str(source_name),
+        "items": items,
+        "limit": bounded,
+        "has_more": len(rows) > bounded,
+        "next_before_id": items[-1]["id"] if len(rows) > bounded and items else None,
+    }
