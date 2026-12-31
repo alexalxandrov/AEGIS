@@ -1529,6 +1529,83 @@ def create_app() -> FastAPI:
         jobs.start_run_async(run_id)
         return jobs.get_run(connection, run_id)
 
+    @app.get("/api/orgs/{org_id}/service-availability")
+    def get_service_availability(
+        org_id: int,
+        hours: int = Query(default=168, ge=1, le=8760),
+        asset_id: int | None = Query(default=None, ge=1),
+        limit: int = Query(default=250, ge=1, le=1000),
+        connection=Depends(get_db),
+    ):
+        """Return measured TCP/TLS samples; this is not a synthetic uptime estimate."""
+        _org_or_404(connection, org_id)
+        since = time.time() - int(hours) * 3600
+        clauses = ["s.org_id=?", "s.checked>=?"]
+        params: list[Any] = [int(org_id), since]
+        if asset_id is not None:
+            asset = connection.execute(
+                "SELECT id FROM asset WHERE id=? AND org_id=? AND kind IN ('service','certificate')",
+                (int(asset_id), int(org_id)),
+            ).fetchone()
+            if asset is None:
+                raise HTTPException(status_code=404, detail="Service asset not found")
+            clauses.append("(s.service_asset_id=? OR s.certificate_asset_id=?)")
+            params.extend([int(asset_id), int(asset_id)])
+        rows = connection.execute(
+            f"""SELECT s.id,s.service_asset_id,s.certificate_asset_id,s.run_id,
+                       s.sample_kind,s.checked,s.reachable,s.probe_duration_ms,
+                       s.tls_state,s.error_class,a.value service_value
+                FROM service_availability_sample s
+                JOIN asset a ON a.id=s.service_asset_id
+                WHERE {' AND '.join(clauses)}
+                ORDER BY s.checked DESC,s.id DESC LIMIT ?""",
+            [*params, int(limit)],
+        ).fetchall()
+        samples = [dict(row) for row in rows]
+
+        def percentile(values: list[float], fraction: float) -> float | None:
+            if not values:
+                return None
+            ordered = sorted(float(value) for value in values)
+            index = max(0, min(len(ordered) - 1, math.ceil(fraction * len(ordered)) - 1))
+            return round(ordered[index], 2)
+
+        def summary(items: list[dict]) -> dict:
+            durations = [float(item["probe_duration_ms"]) for item in items]
+            reachable_count = sum(bool(item["reachable"]) for item in items)
+            count = len(items)
+            return {
+                "sample_count": count,
+                "reachable_count": reachable_count,
+                "unreachable_count": count - reachable_count,
+                "availability_percent": round(100.0 * reachable_count / count, 2) if count else None,
+                "p50_ms": percentile(durations, 0.50),
+                "p95_ms": percentile(durations, 0.95),
+                "tls_invalid_count": sum(item["tls_state"] == "invalid" for item in items),
+                "tls_error_count": sum(item["tls_state"] == "error" for item in items),
+                "error_count": sum(bool(item["error_class"]) for item in items),
+                "last_checked": max((float(item["checked"]) for item in items), default=None),
+            }
+
+        grouped: dict[int, list[dict]] = {}
+        for item in samples:
+            grouped.setdefault(int(item["service_asset_id"]), []).append(item)
+        services = []
+        for service_id, items in sorted(grouped.items(), key=lambda pair: pair[1][0]["service_value"]):
+            services.append({
+                "service_asset_id": service_id,
+                "service_value": items[0]["service_value"],
+                **summary(items),
+            })
+        return {
+            "org_id": int(org_id),
+            "window_hours": int(hours),
+            "summary": summary(samples),
+            "services": services,
+            "samples": samples,
+            "truncated": len(samples) >= int(limit),
+        }
+
     @app.get("/api/orgs/{org_id}/monitoring-schedules")
     def list_monitoring_schedules_route(org_id: int, connection=Depends(get_db)):
         _org_or_404(connection, org_id)
