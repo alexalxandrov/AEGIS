@@ -10,7 +10,7 @@ def test_crawler_rejects_unsupported_scheme_without_network():
     with patch("aegis.tentacles.crawler.httpx.Client") as client:
         result = crawler.run("ftp://example.com/")
     client.assert_not_called()
-    assert result["crawler_error"] == "unsupported_scheme"
+    assert result["crawler_error"] == "unsupported_url_scheme"
 
 
 def test_crawler_rejects_userinfo_without_network():
