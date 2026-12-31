@@ -45,7 +45,7 @@ def test_challenge_returns_nonce_once_and_stores_only_hash():
         ).fetchone()
         assert token not in event["details_json"]
         assert challenge["token_returned_once"] is True
-        assert challenge["expires_at"] == 100 + attribution.CHALLENGE_TTL
+        assert challenge["expires_at"] == 100 + attribution.CHALLENGE_TTL_SECONDS
     finally:
         connection.close()
 
