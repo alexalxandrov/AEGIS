@@ -116,7 +116,7 @@ def test_dns_persistent_timeout_returns_unknown_not_negative_proof():
         calls.append(1)
         raise dns_exception.Timeout()
 
-    result = dns.resolve(
+    result = dns_tentacle.resolve(
         "timeout.example", "A", ["system"],
         query_fn=timeout, sleep_fn=lambda _delay: None,
     )
@@ -132,10 +132,10 @@ def test_mixed_resolver_timeout_after_retry_is_not_authoritative_absence():
     def query(_name, _rtype, resolver):
         calls[resolver] = calls.get(resolver, 0) + 1
         if resolver == "192.0.2.54":
-            raise dns.exception.Timeout()
-        raise dns.resolver.NXDOMAIN()
+            raise dns_exception.Timeout()
+        raise dns_resolver.NXDOMAIN()
 
-    result = dns.resolve(
+    result = dns_tentacle.resolve(
         "mixed.example", "A", ["system", "192.0.2.54"],
         query_fn=query, sleep_fn=lambda _delay: None,
     )
