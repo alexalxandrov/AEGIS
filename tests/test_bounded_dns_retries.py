@@ -1,8 +1,5 @@
 from __future__ import annotations
 
-import socket
-import urllib.error
-
 import dns.exception as dns_exception
 import dns.resolver as dns_resolver
 
@@ -103,7 +100,7 @@ def test_dns_nxdomain_and_nodata_are_not_retried():
         calls.append(1)
         raise dns_resolver.NXDOMAIN()
 
-    result = dns.resolve(
+    result = dns_tentacle.resolve(
         "negative.example", "A", ["system"],
         query_fn=nxdomain, sleep_fn=lambda _delay: None,
     )
@@ -117,7 +114,7 @@ def test_dns_persistent_timeout_returns_unknown_not_negative_proof():
 
     def timeout(_name, _rtype, _resolver):
         calls.append(1)
-        raise dns.exception.Timeout()
+        raise dns_exception.Timeout()
 
     result = dns.resolve(
         "timeout.example", "A", ["system"],
