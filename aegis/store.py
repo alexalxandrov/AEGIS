@@ -184,7 +184,7 @@ def observe_with_id(
     if last and last["evidence_hash"] == h:
         c.execute(
             """UPDATE observation
-               SET last_confirmed=?,ttl=?,evidence_class=?,confidence=?,
+               SET last_confirmed=?,ttl=COALESCE(?,ttl),evidence_class=?,confidence=?,
                    attribution_confidence=?
                WHERE id=?""",
             (
