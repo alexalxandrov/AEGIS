@@ -1,4 +1,4 @@
-import argparse, json, sys, urllib.request, socket
+import argparse, ipaddress, json, sys, urllib.request, socket
 # Keep optional runtime dependencies lazy.
 from . import config, db, scope, __version__, ai_analyst, ai_advanced, runner
 
